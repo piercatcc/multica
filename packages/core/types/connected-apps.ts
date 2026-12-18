@@ -97,7 +97,7 @@ export interface AppCatalogEntry {
   allowed?: boolean;
   /** "key" when connecting asks the member for an API key or token. */
   connect_method?: "oauth" | "key";
-  /** Non-Composio app backend ("multica_remote" | "multica_cli"). */
+  /** Connected app backend ("multica_remote" | "multica_cli"). */
   provider?: string;
 }
 
@@ -165,8 +165,7 @@ export type AppCallOutcome =
   | "pending"
   | "approved"
   | "rejected"
-  | "rate_limited"
-  | "quota_exceeded";
+  | "rate_limited";
 
 /** One call an issue's runs made through an app. */
 export interface IssueAppCall {
@@ -274,4 +273,8 @@ export interface AppRequestChangedPayload {
   issue_id: string | null;
   chat_session_id: string | null;
   status: string;
+}
+
+export interface AppConnectInitResponse {
+  redirect_url: string;
 }

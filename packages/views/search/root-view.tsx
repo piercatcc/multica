@@ -2,16 +2,14 @@
 
 import type { ReactNode } from "react";
 import { Clock, FileText, Layers, Loader2, Lock, MessageSquare, Sparkles, SquarePen, UserPlus, Zap, type IconComponent } from "@multica/ui/icons";
-import { Command as CommandPrimitive } from "cmdk";
 import { useQuery } from "@tanstack/react-query";
+import { Command as CommandPrimitive } from "cmdk";
 import { useCommandFrecencyStore } from "@multica/core/command-bar";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { inboxUnreadSummaryOptions, unreadWorkspaceIds } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
 import { issueViewTarget } from "@multica/core/issue-views/view-target";
-import { paths, useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
+import { useWorkspacePaths, issueRouteRef } from "@multica/core/paths";
 import { projectListOptions } from "@multica/core/projects/queries";
-import type { InboxWorkspaceUnread } from "@multica/core/types";
 import { openCreateIssueWithPreference } from "@multica/core/issues/stores";
 import { useModalStore } from "@multica/core/modals";
 import { useIsGuest } from "@multica/core/permissions";
@@ -20,7 +18,6 @@ import { ActorAvatar } from "../common/actor-avatar";
 import { BUILTIN_VIEW_ICON, useBuiltinViewNavigation } from "../issue-views/builtin-views";
 import { routeIconForPath } from "../layout/route-icon-components";
 import { ProjectIcon } from "../projects/components/project-icon";
-import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { useT } from "../i18n";
 import { HighlightText } from "./highlight-text";
 import { stripMentionMarkdown } from "../issues/utils/strip-mention-markdown";
@@ -32,7 +29,6 @@ import type { IssueTarget } from "./types";
 import type { PaletteView } from "./use-object-search";
 import type { BestMatch, HandToAgentSeed, RootModel } from "./use-root-model";
 
-const EMPTY_UNREAD_SUMMARY: InboxWorkspaceUnread[] = [];
 
 // Group render order when scores tie. Lower first.
 const TYPE_ORDER = [
@@ -42,14 +38,12 @@ const TYPE_ORDER = [
   "commands",
   "agents",
   "squads",
-  "members",
   "docs",
   "projects",
   "issues",
   "autopilots",
   "chats",
   "skills",
-  "workspaces",
 ] as const;
 
 interface RankedGroup {
@@ -63,8 +57,6 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
   const { t } = useT("search");
   const palette = usePalette();
   const p = useWorkspacePaths();
-  const { data: unreadSummary = EMPTY_UNREAD_SUMMARY } = useQuery(inboxUnreadSummaryOptions());
-  const unreadWsIds = unreadWorkspaceIds(unreadSummary);
   // A guest (MUL-9420) can neither create issues, assign them nor hand work to an agent.
   const guest = useIsGuest(useWorkspaceId());
   const { server, partitioned, objects, text } = model;
@@ -79,7 +71,6 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
     if (!best || best.type !== type) return false;
     if (best.type === "agent") return best.entry.agent.id === id;
     if (best.type === "squad") return best.entry.squad.id === id;
-    if (best.type === "member") return best.member.user_id === id;
     return best.project.id === id;
   };
 
@@ -206,35 +197,6 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
       ),
     });
   }
-  const members = objects.members.filter((hit) => !isBest("member", hit.item.user_id));
-  if (members.length > 0) {
-    groups.push({
-      key: "members",
-      type: "members",
-      score: members[0]!.score,
-      node: (
-        <PaletteGroup key="members" heading={t(($) => $.groups.members)}>
-          {members.map(({ item: member }) => (
-            <ActorRow
-              key={member.user_id}
-              value={`member:${member.user_id}`}
-              actorType="member"
-              actorId={member.user_id}
-              name={member.name}
-              query={query}
-              onSelect={() => palette.navigate(p.memberDetail(member.user_id))}
-              detail={
-                <span className="text-caption text-muted-foreground">
-                  <HighlightText text={member.email} query={query} />
-                </span>
-              }
-            />
-          ))}
-        </PaletteGroup>
-      ),
-    });
-  }
-
   /*
     Render order keeps the cross-type cancelled partition (MUL-5824): live
     projects and live issues rank with everything else, and one trailing
@@ -388,40 +350,6 @@ export function RootView({ model, rawQuery }: { model: RootModel; rawQuery: stri
       ),
     });
   }
-  if (objects.workspaces.length > 0) {
-    groups.push({
-      key: "workspaces",
-      type: "workspaces",
-      score: objects.workspaces[0]!.score,
-      node: (
-        <PaletteGroup key="workspaces" heading={t(($) => $.groups.workspaces)}>
-          {objects.workspaces.map(({ item: ws }) => (
-            <CommandPrimitive.Item
-              data-mc="palette-item"
-              data-type="workspace"
-              key={ws.id}
-              value={`workspace:${ws.id}`}
-              // Web lands on the target's Issues; the desktop adapter reads
-              // this same push as "resume the workspace's last active tab".
-              onSelect={() => palette.navigate(paths.workspace(ws.slug).issues())}
-              className={ROW_CLASS}
-            >
-              <WorkspaceAvatar name={ws.name} avatarUrl={ws.avatar_url} size="sm" />
-              <span className="min-w-0 flex-1 truncate">
-                <HighlightText text={ws.name} query={query} />
-              </span>
-              {/* Same dot the sidebar switcher puts on a workspace with
-                  unread inbox items. */}
-              {unreadWsIds.has(ws.id) && (
-                <span data-testid="workspace-unread-dot" className="size-2 shrink-0 rounded-full bg-brand" />
-              )}
-            </CommandPrimitive.Item>
-          ))}
-        </PaletteGroup>
-      ),
-    });
-  }
-
   groups.sort(
     (a, b) => b.score - a.score || TYPE_ORDER.indexOf(a.type) - TYPE_ORDER.indexOf(b.type),
   );
@@ -640,27 +568,6 @@ function BestMatchGroups({
         icon: UserPlus,
       });
     }
-  } else if (best.type === "member") {
-    const { member } = best;
-    row = (
-      <ActorRow
-        value={`best:member:${member.user_id}`}
-        actorType="member"
-        actorId={member.user_id}
-        name={member.name}
-        query={query}
-        onSelect={() => palette.navigate(p.memberDetail(member.user_id))}
-        detail={<span className="text-caption text-muted-foreground">{member.email}</span>}
-        trailing={<RowHint>{t(($) => $.types.member)}</RowHint>}
-      />
-    );
-    if (target && subject) {
-      actions.push({
-        id: "assign",
-        label: t(($) => $.best.assign, { subject, name: member.name }),
-        icon: UserPlus,
-      });
-    }
   } else {
     const { project } = best;
     row = (
@@ -736,7 +643,6 @@ function AssignActionRow({
         palette.close();
         if (best.type === "agent") writer.assign("agent", best.entry.agent.id);
         else if (best.type === "squad") writer.assign("squad", best.entry.squad.id);
-        else if (best.type === "member") writer.assign("member", best.member.user_id);
       }}
       className={ROW_CLASS}
     >
@@ -903,4 +809,3 @@ function EmptyState({ model }: { model: RootModel }) {
     </>
   );
 }
-

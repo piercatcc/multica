@@ -41,7 +41,7 @@ import type {
   LarkDomainPreset,
   LarkRegisterBeginResponse,
 } from "@multica/core/types";
-import { ComposioToolkitLogo } from "./composio-toolkit-logo";
+import { AppLogo } from "./app-logo";
 import { useViewerAppsOverview } from "./use-viewer-apps-overview";
 import { useT } from "../i18n";
 
@@ -368,7 +368,7 @@ export function ConnectLarkAppDialog({
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 pr-6 leading-snug">
-                <ComposioToolkitLogo slug="feishu" name={name} className="size-5" />
+                <AppLogo slug="feishu" name={name} className="size-5" />
                 {t(($) => $.connected_apps.disclosure.title, { app: name })}
               </DialogTitle>
               <DialogDescription>
@@ -477,7 +477,7 @@ export function ConnectLarkAppDialog({
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 pr-6 leading-snug">
-                <ComposioToolkitLogo slug="feishu" name={name} className="size-5" />
+                <AppLogo slug="feishu" name={name} className="size-5" />
                 {brand === "lark"
                   ? t(($) => $.connected_apps.lark_connect.register_title_lark)
                   : t(($) => $.connected_apps.lark_connect.register_title_feishu)}
@@ -530,7 +530,7 @@ export function ConnectLarkAppDialog({
           <>
             <DialogHeader>
               <DialogTitle className="flex items-center gap-2 pr-6 leading-snug">
-                <ComposioToolkitLogo slug="feishu" name={name} className="size-5" />
+                <AppLogo slug="feishu" name={name} className="size-5" />
                 {t(($) => $.connected_apps.lark_connect.auth_title)}
               </DialogTitle>
               <DialogDescription>

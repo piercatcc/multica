@@ -5,8 +5,6 @@ import { useQuery } from "@tanstack/react-query";
 import {
   Archive,
   ArchiveRestore,
-  Globe,
-  Lock,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -88,42 +86,6 @@ function daysSince(iso: string | null): number | null {
 
 type QuickActionsT = ReturnType<typeof useT<"settings">>["t"];
 
-function VisibilityBadge({ action, t }: { action: QuickAction; t: QuickActionsT }) {
-  // Server-driven enum: an unknown value must land on a generic fallback
-  // rather than rendering nothing (API compatibility rule).
-  switch (action.visibility) {
-    case "public":
-      return (
-        <Badge variant="secondary" className="gap-1 font-normal">
-          <Globe className="size-3" />
-          {t(($) => $.quick_actions.visibility_public)}
-        </Badge>
-      );
-    case "private":
-      return (
-        <Badge variant="outline" className="gap-1 font-normal">
-          <Lock className="size-3" />
-          {t(($) => $.quick_actions.visibility_private)}
-        </Badge>
-      );
-    default:
-      return (
-        <Badge variant="outline" className="font-normal">
-          {action.visibility}
-        </Badge>
-      );
-  }
-}
-
-/**
- * The bound target plus its CURRENT reachability, as plain metadata.
- *
- * This replaces a derived "broken" flag: a `public` action whose agent has
- * since gone private simply reads wrong here — public badge, "private" target
- * — without a bespoke error state to maintain. The cost is that nobody is
- * actively notified; that trade was made deliberately (drift is rare and the
- * failure is loud at click time, not silent).
- */
 function TargetLine({ action, t }: { action: QuickAction; t: QuickActionsT }) {
   if (action.assignee_type === "") {
     return <span>{t(($) => $.quick_actions.no_target)}</span>;
@@ -136,14 +98,7 @@ function TargetLine({ action, t }: { action: QuickAction; t: QuickActionsT }) {
       </span>
     );
   }
-  const mismatched = action.visibility === "public" && action.target_public !== true;
-  return (
-    <span className={cn("inline-flex items-center gap-1", mismatched && "text-warning")}>
-      {mismatched ? <TriangleAlert className="size-3" /> : null}
-      {action.target_name}
-      {action.target_public !== true ? ` · ${t(($) => $.quick_actions.target_private)}` : ""}
-    </span>
-  );
+  return <span>{action.target_name}</span>;
 }
 
 export function QuickActionsTab() {
@@ -228,11 +183,10 @@ export function QuickActionsTab() {
           </Button>
         </div>
 
-        <CatalogTable columns="minmax(10rem,1fr) minmax(9rem,1fr) 6rem 5rem 7rem">
+        <CatalogTable columns="minmax(10rem,1fr) minmax(9rem,1fr) 5rem 7rem">
           <CatalogHeader>
             <span>{t(($) => $.quick_actions.columns.name)}</span>
             <span>{t(($) => $.quick_actions.columns.target)}</span>
-            <span>{t(($) => $.quick_actions.columns.visibility)}</span>
             <span>{t(($) => $.quick_actions.columns.usage)}</span>
             <span>{t(($) => $.quick_actions.columns.updated)}</span>
           </CatalogHeader>
@@ -278,9 +232,6 @@ export function QuickActionsTab() {
                       <>
                         <div className="min-w-0 max-w-full truncate">
                           <TargetLine action={action} t={t} />
-                        </div>
-                        <div className="min-w-0">
-                          <VisibilityBadge action={action} t={t} />
                         </div>
                         <span className={cn("tabular-nums", stale && "text-warning")}>
                           {action.use_count === 0
@@ -359,7 +310,6 @@ export function QuickActionsTab() {
               assignee_type: form.assigneeId ? form.assigneeType : "",
               assignee_id: form.assigneeId,
               prompt: form.prompt,
-              visibility: form.visibility,
             });
           } else {
             await createMutation.mutateAsync({
@@ -368,7 +318,6 @@ export function QuickActionsTab() {
               assignee_type: form.assigneeId ? form.assigneeType : "",
               assignee_id: form.assigneeId,
               prompt: form.prompt,
-              visibility: form.visibility,
             });
           }
         }}

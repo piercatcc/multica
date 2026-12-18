@@ -52,10 +52,9 @@ import { useT } from "../i18n";
 import { BUILTIN_VIEW_ICON, useBuiltinViewNavigation } from "./builtin-views";
 import { DeleteViewDialog } from "./delete-view-dialog";
 import { useIssueViewActions } from "./use-view-actions";
-import { ViewVisibilityMenuItems } from "./view-visibility-menu-items";
 
-type DirectoryScope = "all" | "builtin" | "mine" | "shared";
-const SCOPES: readonly DirectoryScope[] = ["all", "builtin", "mine", "shared"];
+type DirectoryScope = "all" | "builtin" | "mine";
+const SCOPES: readonly DirectoryScope[] = ["all", "builtin", "mine"];
 
 const EMPTY_VIEWS: IssueView[] = [];
 const WORKSPACE_SCOPE = { scope_type: "workspace" } as const;
@@ -91,24 +90,18 @@ export function AllViewsPage() {
     all: builtins.length + views.length,
     builtin: builtins.length,
     mine: views.filter((view) => view.owner_id === userId).length,
-    shared: views.filter((view) => view.visibility === "workspace").length,
   };
 
   const shownBuiltins = scope === "all" || scope === "builtin" ? builtins : [];
   const shownViews =
     scope === "builtin"
       ? []
-      : sortedViews.filter(
-          (view) =>
-            scope === "all" ||
-            (scope === "mine" ? view.owner_id === userId : view.visibility === "workspace"),
-        );
+      : sortedViews.filter((view) => scope === "all" || view.owner_id === userId);
 
   const scopeLabel: Record<DirectoryScope, string> = {
     all: t(($) => $.views.directory.scope_all),
     builtin: t(($) => $.views.directory.scope_builtin),
     mine: t(($) => $.views.directory.scope_mine),
-    shared: t(($) => $.views.directory.scope_shared),
   };
 
   const location = (view: IssueView) => {
@@ -176,18 +169,6 @@ export function AllViewsPage() {
           row.kind === "view" ? issueViewFilterCount(row.view.query, row.view.scope_variant) : 0;
         return count > 0 ? count : <CollectionEmptyValue />;
       },
-    },
-    {
-      key: "visibility",
-      header: t(($) => $.views.directory.col_visibility),
-      width: 136,
-      cell: (row) => (
-        <span className="truncate">
-          {row.kind === "view" && row.view.visibility !== "workspace"
-            ? t(($) => $.views.only_me)
-            : t(($) => $.views.workspace_members)}
-        </span>
-      ),
     },
     {
       key: "owner",
@@ -277,7 +258,6 @@ export function AllViewsPage() {
                 <Link2 className="size-3.5" />
                 {t(($) => $.views.copy_link)}
               </DropdownMenuItem>
-              <ViewVisibilityMenuItems view={view} actions={actions} />
               {actions.canManage(view) && (
                 <>
                   <DropdownMenuSeparator />

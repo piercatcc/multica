@@ -20,7 +20,6 @@ export const APP_MENU_COMMANDS = [
   "go-runtimes",
   "open-daemon-panel",
   "open-daemon-logs",
-  "open-updates-settings",
 ] as const;
 
 export type AppMenuCommand = (typeof APP_MENU_COMMANDS)[number];

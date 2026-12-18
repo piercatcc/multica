@@ -106,7 +106,7 @@ func TestGetIssueRoundTrips(t *testing.T) {
 		prefix   = "GetWorkspace"
 		token    = "GetTaskTokenByHash"
 		statuses = "ListIssueStatusEntries"
-		detail   = "GetIssueSourceContextByIssue+ListIssueBlockers+ListIssueDependents+ListLabelsForIssues+ListIssueReactions+ListAttachmentsByIssue"
+		detail   = "GetIssueSourceContextByIssue+ListIssueBlockers+ListIssueDependents+ListLabelsForIssues+ListAttachmentsByIssue"
 	)
 
 	plain := dbfx.Issue(t, "round trips plain")

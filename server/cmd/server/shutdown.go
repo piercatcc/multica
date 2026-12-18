@@ -45,7 +45,7 @@ type shutdownSequence struct {
 	StopHeartbeats func()
 
 	JoinWebhookWorker func()
-	JoinTelegram      func()
+	JoinWeixin        func()
 
 	// JoinChannelSupervisor waits for the per-installation goroutines so the
 	// lease renewer can issue a final release before exit; without it the next
@@ -70,7 +70,7 @@ func (s shutdownSequence) run() {
 		s.CancelWorkers,
 		s.StopHeartbeats,
 		s.JoinWebhookWorker,
-		s.JoinTelegram,
+		s.JoinWeixin,
 		s.JoinChannelSupervisor,
 		s.DrainChannelRouter,
 		s.StopMetricsServer,

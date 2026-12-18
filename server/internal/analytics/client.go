@@ -1,15 +1,6 @@
-// Package analytics provides a buffered PostHog client.
-// Product events go through metrics.RecordEvent; current server events are
-// metrics-only. The client remains available for non-metrics-only events.
-//
-// Capture never blocks request handlers: a bounded queue drops excess events,
-// and a worker sends batches. Empty POSTHOG_API_KEY selects a no-op client.
 package analytics
 
 import (
-	"log/slog"
-	"os"
-	"strings"
 	"time"
 )
 
@@ -56,66 +47,6 @@ type Client interface {
 	// Close drains pending events. Call once during graceful shutdown.
 	Close()
 }
-
-// NewFromEnv returns a Client configured from environment variables:
-//
-//   - POSTHOG_API_KEY: project API key. Empty → no-op client.
-//   - POSTHOG_HOST:    API host (default https://us.i.posthog.com).
-//   - ANALYTICS_ENVIRONMENT: production/staging/dev. Defaults from APP_ENV.
-//   - ANALYTICS_DISABLED: set to "true"/"1" to force a no-op client even
-//     when POSTHOG_API_KEY is set (useful for CI and self-hosted opt-out).
-func NewFromEnv() Client {
-	if isDisabled() {
-		slog.Info("analytics disabled via ANALYTICS_DISABLED")
-		return NoopClient{}
-	}
-	key := os.Getenv("POSTHOG_API_KEY")
-	if key == "" {
-		slog.Info("analytics: POSTHOG_API_KEY not set, using noop client")
-		return NoopClient{}
-	}
-	host := os.Getenv("POSTHOG_HOST")
-	if host == "" {
-		host = "https://us.i.posthog.com"
-	}
-	slog.Info("analytics: posthog client enabled", "host", host)
-	return NewPostHogClient(PostHogConfig{
-		APIKey:      key,
-		Host:        host,
-		Environment: EnvironmentFromEnv(),
-	})
-}
-
-func isDisabled() bool {
-	v := os.Getenv("ANALYTICS_DISABLED")
-	return v == "true" || v == "1"
-}
-
-func EnvironmentFromEnv() string {
-	if v := normalizeEnvironment(os.Getenv("ANALYTICS_ENVIRONMENT")); v != "" {
-		return v
-	}
-	if v := normalizeEnvironment(os.Getenv("APP_ENV")); v != "" {
-		return v
-	}
-	return "dev"
-}
-
-func normalizeEnvironment(v string) string {
-	switch strings.ToLower(strings.TrimSpace(v)) {
-	case "production", "prod":
-		return "production"
-	case "staging", "stage":
-		return "staging"
-	case "development", "dev", "test", "local":
-		return "dev"
-	default:
-		return ""
-	}
-}
-
-// NoopClient silently drops all events. Used in tests, in local dev when
-// POSTHOG_API_KEY is unset, and in self-hosted instances that opt out.
 type NoopClient struct{}
 
 func (NoopClient) Capture(Event) {}

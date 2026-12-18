@@ -5,9 +5,7 @@ import (
 	"log/slog"
 	"slices"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -44,25 +42,7 @@ import (
 // the requester (the admin doing the kick); for LeaveWorkspace it's the leaver
 // themselves.
 func (h *Handler) revokeAndRemoveMember(ctx context.Context, workspaceID, userID, memberID, archivedBy pgtype.UUID) (revocationResult, error) {
-	return h.revokeMember(ctx, workspaceID, userID, memberID, archivedBy, nil, "", memberLimit{})
-}
-
-// revokeAndDemoteToGuest is revokeAndRemoveMember for a member who becomes a
-// guest (MUL-9420): the same revocation, since a guest runs no agents, holds
-// no seat and sees only its projects, but the member row stays, with the
-// guest role and exactly guestProjects as its projects. fromRole is the role
-// the demotion was decided on: if the member no longer has it when the
-// transaction locks the row, nothing changes and errMemberRoleChanged is
-// returned. guestLimit is the guest slot the new guest takes (memberLimitFor
-// with the guest role); over an enforced limit nothing changes and
-// errGuestLimitReached is returned.
-func (h *Handler) revokeAndDemoteToGuest(ctx context.Context, workspaceID, userID, memberID, archivedBy pgtype.UUID, guestProjects []pgtype.UUID, fromRole string, guestLimit memberLimit) (revocationResult, error) {
-	return h.revokeMember(ctx, workspaceID, userID, memberID, archivedBy, guestProjects, fromRole, guestLimit)
-}
-
-func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberID, archivedBy pgtype.UUID, guestProjects []pgtype.UUID, fromRole string, guestLimit memberLimit) (revocationResult, error) {
 	var empty revocationResult
-	demote := guestProjects != nil
 
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
@@ -71,12 +51,6 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 	defer tx.Rollback(ctx)
 
 	qtx := h.Queries.WithTx(tx)
-
-	// A new guest takes a guest slot. The admission lock comes before every
-	// other lock, as on every admission path; it is a no-op for a removal.
-	if err := guestLimit.lock(ctx, qtx); err != nil {
-		return empty, err
-	}
 
 	// Taken before this tx touches member or issue_subscriber. The
 	// delegated auto-subscribe rule takes the same (workspace, user) lock, so
@@ -97,22 +71,6 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 	// owner row locks so a concurrent change to another owner is seen.
 	if err := lockOtherOwner(ctx, qtx, workspaceID, memberID); err != nil {
 		return empty, err
-	}
-
-	// A demotion re-checks the role under the row lock: a concurrent role
-	// change that committed first wins, and this one is refused.
-	var limitAdmission memberLimitAdmission
-	if demote {
-		if _, err := lockMemberRole(ctx, qtx, memberID, fromRole); err != nil {
-			return empty, err
-		}
-		if limitAdmission, err = guestLimit.admit(ctx, qtx); err != nil {
-			_ = tx.Rollback(ctx)
-			if isLimitReached(err) {
-				limitAdmission.record(ctx)
-			}
-			return empty, err
-		}
 	}
 
 	if _, err := qtx.LockRuntimeShareMemberRemoval(ctx, db.LockRuntimeShareMemberRemovalParams{
@@ -337,11 +295,6 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 	// never followed by a failed member-delete (which would leave the user
 	// still a member with a dead runtime), and a failed revoke never leaves
 	// the user out of the workspace with a still-online runtime.
-	if h.seatCapacityEnabled() {
-		if err := enqueueMemberCapacityRelease(ctx, qtx, uuid.UUID(workspaceID.Bytes), uuid.UUID(memberID.Bytes)); err != nil {
-			return empty, err
-		}
-	}
 	sharedRuntimes, err := qtx.ListSharedAgentRuntimesForUpdate(ctx, db.ListSharedAgentRuntimesForUpdateParams{
 		WorkspaceID: workspaceID, UserID: userID,
 	})
@@ -359,7 +312,7 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 			}
 			continue
 		}
-		if _, err := lockRuntimeRevocationPlan(ctx, qtx, rt); err != nil {
+		if err := lockRuntimeRevocationPlan(ctx, qtx, rt); err != nil {
 			return empty, err
 		}
 		_, teardown, readyChats, err := applyRuntimeAccessRevocation(ctx, qtx, rt)
@@ -372,26 +325,7 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 		result.ReadyChats = append(result.ReadyChats, readyChats...)
 	}
 
-	// No FK cascade (repo rule): a departing member leaves every private
-	// project in the workspace and stops watching every project. A new guest
-	// keeps its guest projects and the private projects hidden from the
-	// operator (guestProjectsToKeep).
-	if demote {
-		keep, err := guestProjectsToKeep(ctx, qtx, workspaceID, archivedBy, guestProjects)
-		if err != nil {
-			return empty, err
-		}
-		if _, err := qtx.RemoveUserFromProjectsExcept(ctx, db.RemoveUserFromProjectsExceptParams{
-			WorkspaceID: workspaceID, UserID: userID, KeepProjectIds: keep,
-		}); err != nil {
-			return empty, err
-		}
-		if _, err := qtx.AddUserToProjects(ctx, db.AddUserToProjectsParams{
-			WorkspaceID: workspaceID, UserID: userID, ProjectIds: guestProjects, AddedBy: archivedBy,
-		}); err != nil {
-			return empty, err
-		}
-	} else if err := qtx.DeleteProjectMembersByUser(ctx, db.DeleteProjectMembersByUserParams{
+	if err := qtx.DeleteProjectMembersByUser(ctx, db.DeleteProjectMembersByUserParams{
 		WorkspaceID: workspaceID, UserID: userID,
 	}); err != nil {
 		return empty, err
@@ -401,23 +335,13 @@ func (h *Handler) revokeMember(ctx context.Context, workspaceID, userID, memberI
 	}); err != nil {
 		return empty, err
 	}
-	if demote {
-		if _, err := qtx.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: memberID, Role: projectaccess.RoleGuest}); err != nil {
-			return empty, err
-		}
-		// The new guest no longer sees most of what its local search copy
-		// holds; make that copy rebuild.
-		if err := markSearchAccessChanged(ctx, qtx, workspaceID, userID); err != nil {
-			return empty, err
-		}
-	} else if err := qtx.DeleteMember(ctx, memberID); err != nil {
+	if err := qtx.DeleteMember(ctx, memberID); err != nil {
 		return empty, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return empty, err
 	}
-	limitAdmission.record(ctx)
 	// After commit, like publishRevocation: admins are told about what is
 	// still waiting only once the cancellations are final.
 	if h.ConnectedApps != nil {
@@ -541,4 +465,24 @@ func logRevocation(result revocationResult, workspaceID, userID string, attrs ..
 		"chat_wakeups_ended", result.Retired.EndedChatWakeups,
 	}
 	slog.Info("member runtimes revoked", append(base, attrs...)...)
+}
+
+// RevokeMembership retires a member's workspace assets and disconnects it after commit.
+func (h *Handler) RevokeMembership(ctx context.Context, workspaceID, userID, memberID pgtype.UUID) error {
+	result, err := h.revokeAndRemoveMember(ctx, workspaceID, userID, memberID, userID)
+	if err != nil {
+		return err
+	}
+	wsID, uid := uuidToString(workspaceID), uuidToString(userID)
+	h.Hub.DisconnectMember(wsID, uid, uuidToString(memberID))
+	h.MembershipCache.Invalidate(ctx, uid, wsID)
+	logRevocation(result, wsID, uid, "reason", "membership_revoked")
+	h.publishRevocation(ctx, result, wsID, "member", uid)
+	h.publish(protocol.EventMemberRemoved, wsID, "member", uid, map[string]any{
+		"member_id":    uuidToString(memberID),
+		"workspace_id": wsID,
+		"user_id":      uid,
+	})
+	h.notifyDaemonWorkspacesChanged(uid)
+	return nil
 }

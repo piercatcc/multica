@@ -14,16 +14,6 @@
     "standalone_only": "Standalone agents only",
     "squads_group": "Squads"
   },
-  "history_limit": {
-    "note": "Your plan covers the last {{days}} days. Upgrade to see earlier data. Nothing is deleted.",
-    "fell_back": "Showing the last {{days}} days — the limit for your current plan.",
-    "view_plans": "View plans",
-    "locked": "Not included in your plan",
-    "plan": {
-      "pro": "Pro",
-      "business": "Business"
-    }
-  },
   "kpi": {
     "cost_label": "Cost · {{days}}D",
     "tokens_label": "Tokens · {{days}}D",

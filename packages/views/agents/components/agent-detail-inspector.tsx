@@ -150,7 +150,6 @@ export function AgentDetailInspector({
   });
 
   const {
-    qoderRuntime,
     canDiscoverRuntimeModels,
     runtimeOptions,
     changeModel,
@@ -298,9 +297,6 @@ export function AgentDetailInspector({
 
           <SettingsSection
             title={t(($) => $.inspector.section_execution)}
-            description={
-              qoderRuntime ? t(($) => $.inspector.qoder_execution_note) : undefined
-            }
           >
             <SettingsCard>
               <SettingsRow
@@ -314,12 +310,10 @@ export function AgentDetailInspector({
                   runtimes={runtimeOptions}
                   members={members}
                   currentUserId={currentUserId}
-                  canEdit={canEdit && !qoderRuntime}
+                  canEdit={canEdit}
                   onChange={changeRuntime}
                 />
               </SettingsRow>
-              {qoderRuntime ? null : (
-                <>
                   <SettingsRow
                     label={t(($) => $.inspector.prop_model)}
                     size="select-wide"
@@ -358,8 +352,6 @@ export function AgentDetailInspector({
                       update({ service_tier: serviceTier })
                     }
                   />
-                </>
-              )}
               <SettingsRow
                 label={t(($) => $.inspector.prop_concurrency)}
                 size="select-wide"

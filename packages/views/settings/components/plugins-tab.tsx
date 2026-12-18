@@ -686,7 +686,7 @@ export function PluginsTab() {
 
   return (
     <SettingsTab title={t(($) => $.plugins.title)} scope="workspace">
-      {role && !canManage ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+      {role && !canManage ? <SettingsReadOnlyNotice /> : null}
 
       {canManage ? <PublishAndInstall wsId={wsId} canManage={canManage} /> : null}
 

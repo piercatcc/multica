@@ -12,10 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/events"
-	composiointeg "github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/util"
-	sdk "github.com/multica-ai/multica/server/pkg/composio"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -91,7 +89,6 @@ type Config struct {
 	// TxStarter writes an app an approval adds to an agent together with
 	// the agent's legacy allowlist. Without it, such approvals fail.
 	TxStarter TxStarter
-	Composio  *composiointeg.Service
 	// TokenSecret signs gateway tokens. Derive it with DeriveTokenSecret.
 	TokenSecret []byte
 	// PublicBaseURL is the API's public origin, e.g. "https://api.multica.ai".
@@ -105,9 +102,6 @@ type Config struct {
 	// Remote MCP apps are off unless both are set.
 	SecretBox Sealer
 	DB        TxStarter
-	// CallQuota meters the calls sent to Composio against the workspace's
-	// monthly allowance. Nil, as without Multica Cloud, meters nothing.
-	CallQuota CallQuota
 	// RemoteApps overrides BuiltinRemoteApps; RemoteUpstream and LarkUpstream
 	// override the network clients. All are for tests.
 	RemoteApps     []RemoteApp
@@ -119,22 +113,20 @@ type Config struct {
 type Service struct {
 	q          *db.Queries
 	tx         TxStarter
-	composio   *composiointeg.Service
 	secret     []byte
 	gatewayURL string
 	bus        *events.Bus
 	now        func() time.Time
 	resumer    Resumer
 	perMinute  int
-	quota      CallQuota
 	remote     *remoteSupport
 	lark       *larkSupport
 }
 
 // New returns a Service, or an error when a required dependency is missing.
 func New(cfg Config) (*Service, error) {
-	if cfg.Queries == nil || cfg.Composio == nil {
-		return nil, errors.New("connectedapps: queries and composio are required")
+	if cfg.Queries == nil {
+		return nil, errors.New("connectedapps: queries are required")
 	}
 	if len(cfg.TokenSecret) == 0 {
 		return nil, errors.New("connectedapps: token secret is required")
@@ -154,13 +146,11 @@ func New(cfg Config) (*Service, error) {
 	return &Service{
 		q:          cfg.Queries,
 		tx:         cfg.TxStarter,
-		composio:   cfg.Composio,
 		secret:     cfg.TokenSecret,
 		gatewayURL: base + GatewayPath,
 		bus:        cfg.Bus,
 		now:        now,
 		perMinute:  perMinute,
-		quota:      cfg.CallQuota,
 		remote:     newRemoteSupport(cfg, base),
 		lark:       newLarkSupport(cfg, base),
 	}, nil
@@ -178,6 +168,9 @@ type Catalog struct {
 
 // Allows reports whether the catalog permits slug.
 func (c Catalog) Allows(slug string) bool {
+	if !SupportedToolkit(slug) {
+		return false
+	}
 	switch c.Mode {
 	case CatalogCurated:
 		_, ok := Curated(slug)
@@ -225,17 +218,6 @@ func (s *Service) ClassOverrides(ctx context.Context, workspaceID pgtype.UUID, s
 	return out
 }
 
-// classify is Classify with the workspace's corrections applied first.
-func (s *Service) classify(ctx context.Context, workspaceID pgtype.UUID, slug string, tool *sdk.Tool) string {
-	class, err := s.q.GetAppToolClassOverride(ctx, db.GetAppToolClassOverrideParams{
-		WorkspaceID: workspaceID, ToolkitSlug: NormalizeSlug(slug), ToolSlug: strings.ToUpper(tool.Slug),
-	})
-	if err == nil {
-		return class
-	}
-	return Classify(slug, tool.Slug, tool.Tags)
-}
-
 type gatewayServer struct {
 	Type    string            `json:"type"`
 	URL     string            `json:"url"`
@@ -261,24 +243,14 @@ func (s *Service) BuildTaskOverlay(ctx context.Context, originatorUserID pgtype.
 		return runtimeapps.MCPOverlayResult{}, nil
 	}
 	catalog := s.Catalog(ctx, agent.WorkspaceID)
-	team, err := s.activeTeamAccounts(ctx, agent.WorkspaceID)
-	if err != nil {
-		return runtimeapps.MCPOverlayResult{}, err
-	}
-	personal := map[string]db.UserComposioConnection{}
-	if originatorUserID.Valid {
-		if personal, err = s.activePersonalAccounts(ctx, agent.WorkspaceID, originatorUserID); err != nil {
-			return runtimeapps.MCPOverlayResult{}, err
-		}
-	}
 	servers := map[string]gatewayServer{GatewayServerName: {Type: "http", URL: s.gatewayURL}}
 	meta := make([]runtimeapps.ConnectedApp, 0, len(apps))
 	for _, app := range apps {
-		if !catalog.Allows(app.ToolkitSlug) {
+		if app.AccountScope != ScopePersonal || !catalog.Allows(app.ToolkitSlug) {
 			continue
 		}
 		slug := NormalizeSlug(app.ToolkitSlug)
-		provider, serverName, name := Provider, GatewayServerName, runtimeapps.DisplayNameForToolkitSlug(slug)
+		var provider, serverName, name string
 		status := "not_connected"
 		var cliBrand, cliAppID, cliProxyURL string
 		if remote, ok := s.RemoteApp(slug); ok {
@@ -299,12 +271,8 @@ func (s *Service) BuildTaskOverlay(ctx context.Context, originatorUserID pgtype.
 				cliBrand = conn.Brand
 				cliAppID = conn.AppID
 			}
-		} else if app.AccountScope == ScopeTeam {
-			if _, ok := team[app.ToolkitSlug]; ok {
-				status = "connected"
-			}
-		} else if _, ok := personal[app.ToolkitSlug]; ok {
-			status = "connected"
+		} else {
+			continue
 		}
 		level := app.Level
 		if level == LevelConfirmWrites {
@@ -380,45 +348,10 @@ func (s *Service) MintTaskToken(taskID pgtype.UUID) (string, error) {
 	return SignTaskToken(s.secret, util.UUIDToString(taskID), s.now().Add(tokenTTL))
 }
 
-func (s *Service) activeTeamAccounts(ctx context.Context, workspaceID pgtype.UUID) (map[string]db.WorkspaceComposioConnection, error) {
-	rows, err := s.q.ListWorkspaceComposioConnections(ctx, workspaceID)
-	if err != nil {
-		return nil, fmt.Errorf("connectedapps: list team accounts: %w", err)
-	}
-	out := map[string]db.WorkspaceComposioConnection{}
-	for _, row := range rows {
-		slug := NormalizeSlug(row.ToolkitSlug)
-		if row.Status != "active" {
-			continue
-		}
-		if _, dup := out[slug]; !dup {
-			out[slug] = row
-		}
-	}
-	return out, nil
-}
-
-func (s *Service) activePersonalAccounts(ctx context.Context, workspaceID, userID pgtype.UUID) (map[string]db.UserComposioConnection, error) {
-	rows, err := s.q.ListActiveUserComposioConnections(ctx, db.ListActiveUserComposioConnectionsParams{UserID: userID, WorkspaceID: workspaceID})
-	if err != nil {
-		return nil, fmt.Errorf("connectedapps: list personal accounts: %w", err)
-	}
-	out := map[string]db.UserComposioConnection{}
-	for _, row := range rows {
-		slug := NormalizeSlug(row.ToolkitSlug)
-		if _, dup := out[slug]; !dup {
-			out[slug] = row
-		}
-	}
-	return out, nil
-}
-
 // account is the connected account one call acts through.
 type account struct {
-	scope              string
-	connectedAccountID string
-	composioUserID     string
-	connectionID       pgtype.UUID
+	scope        string
+	connectionID pgtype.UUID
 	// owner is the member whose personal account it is; invalid for team.
 	owner pgtype.UUID
 	// remote marks a remote MCP app account; connectionID is then a
@@ -438,29 +371,7 @@ func (s *Service) resolveAccount(ctx context.Context, workspaceID, triggeredBy p
 		acct, _, err := s.resolveLarkAccount(ctx, workspaceID, triggeredBy, scope)
 		return acct, err
 	}
-	if scope == ScopeTeam {
-		team, err := s.activeTeamAccounts(ctx, workspaceID)
-		if err != nil {
-			return account{}, err
-		}
-		row, ok := team[slug]
-		if !ok {
-			return account{}, ErrAccountMissing
-		}
-		return account{scope: ScopeTeam, connectedAccountID: row.ConnectedAccountID, composioUserID: row.ComposioUserID, connectionID: row.ID}, nil
-	}
-	if !triggeredBy.Valid {
-		return account{}, ErrAccountMissing
-	}
-	personal, err := s.activePersonalAccounts(ctx, workspaceID, triggeredBy)
-	if err != nil {
-		return account{}, err
-	}
-	row, ok := personal[slug]
-	if !ok {
-		return account{}, ErrAccountMissing
-	}
-	return account{scope: ScopePersonal, connectedAccountID: row.ConnectedAccountID, composioUserID: row.ComposioUserID, connectionID: row.ID, owner: triggeredBy}, nil
+	return account{}, ErrAccountMissing
 }
 
 // accountRule returns the account owner's rule for one class, or "".
@@ -490,11 +401,6 @@ func (s *Service) touch(ctx context.Context, workspaceID pgtype.UUID, acct accou
 		_ = s.q.TouchLarkAppConnection(ctx, acct.connectionID)
 		return
 	}
-	if acct.scope == ScopeTeam {
-		_ = s.q.TouchWorkspaceComposioConnection(ctx, db.TouchWorkspaceComposioConnectionParams{ID: acct.connectionID, WorkspaceID: workspaceID})
-		return
-	}
-	_ = s.q.TouchUserComposioConnection(ctx, db.TouchUserComposioConnectionParams{ID: acct.connectionID, UserID: acct.owner})
 }
 
 type toolCall struct {
@@ -503,9 +409,6 @@ type toolCall struct {
 	toolkit, tool, class, outcome                                     string
 	requestID                                                         pgtype.UUID
 	err                                                               string
-	// meteredPeriod is the start of the period the monthly app call allowance
-	// counted the call in; zero when it was not counted.
-	meteredPeriod time.Time
 }
 
 // Upstream errors can contain tool arguments or private app data. Log only
@@ -539,7 +442,6 @@ func (s *Service) recordCall(ctx context.Context, c toolCall) {
 		Outcome:            c.outcome,
 		RequestID:          c.requestID,
 		Error:              pgtype.Text{String: c.err, Valid: c.err != ""},
-		MeteredPeriodStart: pgtype.Timestamptz{Time: c.meteredPeriod, Valid: !c.meteredPeriod.IsZero()},
 	})
 	if s.bus != nil && c.issueID.Valid {
 		s.bus.Publish(events.Event{

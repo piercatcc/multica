@@ -101,7 +101,6 @@ export function useIssueViewActions() {
     (
       view: IssueView,
       patch: Partial<Pick<IssueView, "name" | "query" | "display">> & {
-        visibility?: "private" | "workspace";
         scope_variant?: string | null;
       },
       success?: string,
@@ -164,12 +163,6 @@ export function useIssueViewActions() {
           t(($) => $.views.toast_saved),
         ),
       [t, update],
-    ),
-    setVisibility: useCallback(
-      (view: IssueView, visibility: "private" | "workspace") => {
-        if (view.visibility !== visibility) update(view, { visibility });
-      },
-      [update],
     ),
     remove: useCallback(
       (view: IssueView) =>

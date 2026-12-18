@@ -46,13 +46,8 @@ const SKIP_DIRS = new Set(["node_modules", ".git", ".next", ".turbo", ".source",
 const IMPORT_EXTENSIONS = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js"];
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"];
 
-// Which .github/ci-paths.json group starts the CI job that runs a package's
-// tests (.github/workflows/ci.yml). `null`: CI does not run them.
-const CI_GROUP_DEFAULT = "frontend";
-const CI_GROUPS = new Map([
-  ["@multica/docs", "docs"],
-  ["@multica/mobile", null],
-]);
+// Every frontend workspace runs under the same CI scope.
+const CI_GROUP = "frontend";
 
 const toPosix = (path) => path.split(sep).join("/");
 const repoRelative = (path) => toPosix(relative(repoRoot, path));
@@ -360,8 +355,7 @@ export function check() {
       );
     }
 
-    const group = CI_GROUPS.has(name) ? CI_GROUPS.get(name) : CI_GROUP_DEFAULT;
-    if (group === null) continue;
+    const group = CI_GROUP;
     const triggers = ciPaths[group] ?? [];
     for (const input of inputs) {
       const base = staticBase(input);

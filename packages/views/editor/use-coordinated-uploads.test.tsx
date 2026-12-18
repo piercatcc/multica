@@ -207,12 +207,7 @@ describe("useCoordinatedUploads paste-as-file recovery", () => {
   });
 });
 
-/**
- * A file the attachment storage limit refused (MUL-9489) is reported by the
- * composer's notice, not the generic failure toast, and the next upload that
- * goes through clears it.
- */
-describe("useCoordinatedUploads storage limit", () => {
+describe("useCoordinatedUploads errors", () => {
   function RefusalHost({
     binding,
     expose,
@@ -228,43 +223,6 @@ describe("useCoordinatedUploads storage limit", () => {
     return null;
   }
 
-  it("holds the refusal for the notice instead of toasting", async () => {
-    const { ApiError } = await vi.importActual<typeof import("@multica/core/api")>("@multica/core/api");
-    const { binding, state } = makeRecordingBinding("probe:storage");
-    let latest!: ReturnType<typeof useCoordinatedUploads>;
-    mockToastError.mockReset();
-    mockApiUploadFile.mockRejectedValueOnce(
-      new ApiError("full", 403, "Forbidden", {
-        code: "storage_limit_reached",
-        used_bytes: 1_000_000_000,
-        limit_bytes: 1_000_000_000,
-      }),
-    );
-
-    render(
-      <I18nProvider locale="en" resources={TEST_RESOURCES}>
-        <RefusalHost binding={binding} expose={(u) => { latest = u; }} />
-      </I18nProvider>,
-    );
-    await act(async () => {
-      await latest.handleUpload(new File(["x"], "design-v3.fig"));
-    });
-
-    expect(latest.storageRefusal).toEqual({
-      filename: "design-v3.fig",
-      usedBytes: 1_000_000_000,
-      limitBytes: 1_000_000_000,
-    });
-    expect(mockToastError).not.toHaveBeenCalled();
-    expect(state.uploads).toHaveLength(0);
-
-    mockApiUploadFile.mockResolvedValueOnce({ id: "att-1", url: "https://cdn/x", filename: "ok.png" } as Attachment);
-    await act(async () => {
-      await latest.handleUpload(new File(["x"], "ok.png"));
-    });
-    expect(latest.storageRefusal).toBeNull();
-  });
-
   it("still toasts every other failure", async () => {
     const { binding } = makeRecordingBinding("probe:other");
     let latest!: ReturnType<typeof useCoordinatedUploads>;
@@ -279,7 +237,6 @@ describe("useCoordinatedUploads storage limit", () => {
     await act(async () => {
       await latest.handleUpload(new File(["x"], "a.png"));
     });
-    expect(latest.storageRefusal).toBeNull();
     expect(mockToastError).toHaveBeenCalledTimes(1);
   });
 });

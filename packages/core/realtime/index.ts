@@ -1,4 +1,4 @@
-export { WSProvider, useWS, useOptionalWS, collabUrlFromWsUrl } from "./provider";
+export { WSProvider, useWS, useOptionalWS } from "./provider";
 export type { WSProviderProps, WSStatus } from "./provider";
 export { useWSEvent, useWSReconnect, useWSStatus } from "./hooks";
 export { useTaskMessageSubscription } from "./task-message-subscription";

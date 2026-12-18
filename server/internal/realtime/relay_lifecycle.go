@@ -69,12 +69,8 @@ func (r *MirroredRelay) BroadcastToWorkspace(workspaceID string, message []byte)
 	r.BroadcastToScope(ScopeWorkspace, workspaceID, message)
 }
 
-func (r *MirroredRelay) SendToUser(userID string, message []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
-	_ = r.PublishWithID(ScopeUser, userID, exclude, message, ulid.Make().String())
+func (r *MirroredRelay) SendToUser(userID string, message []byte) {
+	_ = r.PublishWithID(ScopeUser, userID, "", message, ulid.Make().String())
 }
 
 func (r *MirroredRelay) Broadcast(message []byte) {

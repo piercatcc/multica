@@ -117,6 +117,21 @@ const tree = {
 };
 
 describe("doc-tree-dnd intent resolution & reorder math", () => {
+  it("preserves private access at the root and blocks drops into workspace folders", () => {
+    const dragged: DocTreeItem = {
+      kind: "doc",
+      item: { ...tree.docs[0]!, visibility: "private" },
+    };
+    const base = { dragged, pointerRatioY: 0.5, overFolderExpanded: false, folders: tree.folders };
+    expect(resolveDocDropIntent({ ...base, overIsRoot: true, overItem: null }))
+      .toEqual({ kind: "into", folderId: null, targetVisibility: "private" });
+    expect(resolveDocDropIntent({
+      ...base,
+      overIsRoot: false,
+      overItem: { kind: "folder", item: tree.folders[0]! },
+    })).toBeNull();
+  });
+
   it("resolves folder-over-folder top/bottom edges to reorder and middle to into", () => {
     const other: DocTreeItem = { kind: "folder", item: tree.folders[3]! };
     const parent: DocTreeItem = { kind: "folder", item: tree.folders[0]! };

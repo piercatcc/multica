@@ -44,7 +44,7 @@ import type { InboxItem, SnoozedInboxIssue } from "@multica/core/types";
 import { AppLink, useNavigation } from "../../navigation";
 import { useLocale, useT } from "../../i18n";
 import { INBOX_TYPE_ICONS } from "../../inbox/components/inbox-filter-options";
-import { getInboxDisplayTitle, inboxRowHref, isAutopilotQuotaNotice } from "../../inbox/components/inbox-display";
+import { getInboxDisplayTitle, inboxRowHref } from "../../inbox/components/inbox-display";
 import { inboxTabFromParam, inboxTabHref, type InboxTab, type InboxView } from "../../inbox/components/inbox-view";
 import { InboxTabs } from "../../inbox/components/inbox-tabs";
 import { InboxArchiveAllDialog } from "../../inbox/components/inbox-archive-all-dialog";
@@ -1028,7 +1028,7 @@ const InboxRow = memo(function InboxRow({
   const { categoryOf, colorOf, iconOf } = useIssueStatuses(item.workspace_id);
   const statusLabelOf = useStatusLabel(item.workspace_id);
   const status = item.issue_status;
-  const title = inboxRowTitle(item, typeLabels);
+  const title = getInboxDisplayTitle(item);
   const requestLanding = useInboxSelectionStore((s) => s.requestLanding);
   // Every click is a fresh intent to land on what the notification is about,
   // even on the issue already open, or one whose landing ran before.
@@ -1632,7 +1632,7 @@ function ArchivedSectionRow({
   const timeAgo = useTimeAgo();
   const { categoryOf, colorOf, iconOf } = useIssueStatuses(item.workspace_id);
   const Icon = INBOX_TYPE_ICONS[inboxTypeGroup(item.type)];
-  const title = inboxRowTitle(item, typeLabels);
+  const title = getInboxDisplayTitle(item);
   const status = item.issue_status;
   const restoreLabel = t(($) => $.detail.restore);
   const requestLanding = useInboxSelectionStore((s) => s.requestLanding);
@@ -1732,9 +1732,6 @@ function InboxReturnedLine({ updates }: { updates: number }) {
   );
 }
 
-function inboxRowTitle(item: InboxItem, typeLabels: ReturnType<typeof useTypeLabels>) {
-  return isAutopilotQuotaNotice(item.type) ? typeLabels[item.type] : getInboxDisplayTitle(item);
-}
 
 /** The whole notification, shown while a row is hovered. */
 function InboxRowCard({

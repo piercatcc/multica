@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { mockGetState, logout } = vi.hoisted(() => ({
+const { mockGetState, sessionExpired } = vi.hoisted(() => ({
   mockGetState: vi.fn(),
-  logout: vi.fn(),
+  sessionExpired: vi.fn(),
 }));
 
 const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }));
@@ -39,7 +39,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   localStorage.clear();
   (window as unknown as { daemonAPI: typeof daemonAPI }).daemonAPI = daemonAPI;
-  mockGetState.mockReturnValue({ user: { id: "user-1" }, logout });
+  mockGetState.mockReturnValue({ user: { id: "user-1" }, sessionExpired });
 });
 
 describe("reauthenticateDaemon", () => {
@@ -50,7 +50,7 @@ describe("reauthenticateDaemon", () => {
     await reauthenticateDaemon(t);
 
     expect(daemonAPI.reauthenticate).toHaveBeenCalledWith("jwt-abc", "user-1");
-    expect(logout).not.toHaveBeenCalled();
+    expect(sessionExpired).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -63,7 +63,7 @@ describe("reauthenticateDaemon", () => {
 
     await reauthenticateDaemon(t);
 
-    expect(logout).toHaveBeenCalledOnce();
+    expect(sessionExpired).toHaveBeenCalledOnce();
     expect(toastError).not.toHaveBeenCalled();
   });
 
@@ -79,7 +79,7 @@ describe("reauthenticateDaemon", () => {
 
     await reauthenticateDaemon(t);
 
-    expect(logout).not.toHaveBeenCalled();
+    expect(sessionExpired).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith("无法重新连接守护进程", {
       description: "mint PAT failed: 503 Service Unavailable",
     });
@@ -91,7 +91,7 @@ describe("reauthenticateDaemon", () => {
 
     await reauthenticateDaemon(t);
 
-    expect(logout).not.toHaveBeenCalled();
+    expect(sessionExpired).not.toHaveBeenCalled();
     expect(toastError).toHaveBeenCalledWith("无法重新连接守护进程", {
       description: "ipc boom",
     });
@@ -100,17 +100,17 @@ describe("reauthenticateDaemon", () => {
   it("routes to login when there is no session token", async () => {
     await reauthenticateDaemon(t);
 
-    expect(logout).toHaveBeenCalledOnce();
+    expect(sessionExpired).toHaveBeenCalledOnce();
     expect(daemonAPI.reauthenticate).not.toHaveBeenCalled();
   });
 
   it("routes to login when there is no signed-in user", async () => {
     localStorage.setItem("multica_token", "jwt-abc");
-    mockGetState.mockReturnValue({ user: null, logout });
+    mockGetState.mockReturnValue({ user: null, sessionExpired });
 
     await reauthenticateDaemon(t);
 
-    expect(logout).toHaveBeenCalledOnce();
+    expect(sessionExpired).toHaveBeenCalledOnce();
     expect(daemonAPI.reauthenticate).not.toHaveBeenCalled();
   });
 });

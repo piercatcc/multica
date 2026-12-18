@@ -1,6 +1,5 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api";
-import { useAuthStore } from "../auth";
 import { useWorkspaceId } from "../hooks";
 import type {
   CreateDocCommentRequest,
@@ -8,7 +7,6 @@ import type {
   CreateDocRequest,
   Doc,
   DocTree,
-  DocVisibility,
   ReorderDocTreeRequest,
   UpdateDocRequest,
 } from "../types";
@@ -93,38 +91,26 @@ export function useMoveDoc() {
     mutationFn: ({
       id,
       folderId,
-      visibility,
     }: {
       id: string;
       folderId: string | null;
-      visibility?: DocVisibility;
-    }) => (visibility ? api.moveDoc(id, folderId, visibility) : api.moveDoc(id, folderId)),
-    onMutate: ({ id, folderId, visibility }) => {
+    }) => api.moveDoc(id, folderId),
+    onMutate: ({ id, folderId }) => {
       // Synchronous optimistic patch so DnD drops into folders land in 0ms without snap-back.
       void qc.cancelQueries({ queryKey: docKeys.tree(wsId) });
       void qc.cancelQueries({ queryKey: docKeys.detail(wsId, id) });
       const prevTree = qc.getQueryData<DocTree>(docKeys.tree(wsId));
       const prevDetail = qc.getQueryData<Doc>(docKeys.detail(wsId, id));
-      const visPatch = visibility
-        ? {
-            visibility,
-            ownerId:
-              visibility === "private"
-                ? (useAuthStore.getState?.()?.user?.id ?? null)
-                : null,
-          }
-        : {};
       update((tree) => ({
         ...tree,
         docs: tree.docs.map((d) =>
-          d.id === id ? { ...d, folderId, ...visPatch } : d,
+          d.id === id ? { ...d, folderId } : d,
         ),
       }));
       if (prevDetail) {
         qc.setQueryData<Doc>(docKeys.detail(wsId, id), {
           ...prevDetail,
           folderId,
-          ...visPatch,
         });
       }
       return { prevTree, prevDetail };
@@ -211,58 +197,18 @@ export function useMoveDocFolder() {
     mutationFn: ({
       id,
       parentId,
-      visibility,
     }: {
       id: string;
       parentId: string | null;
-      visibility?: DocVisibility;
-    }) =>
-      visibility
-        ? api.moveDocFolder(id, parentId, visibility)
-        : api.moveDocFolder(id, parentId),
-    onMutate: ({ id, parentId, visibility }) => {
+    }) => api.moveDocFolder(id, parentId),
+    onMutate: ({ id, parentId }) => {
       void qc.cancelQueries({ queryKey: docKeys.tree(wsId) });
       const prevTree = qc.getQueryData<DocTree>(docKeys.tree(wsId));
       update((tree) => {
         if (!canMoveFolder(tree.folders, id, parentId)) return tree;
-        const subtreeIds = new Set([id]);
-        if (visibility) {
-          let grew = true;
-          while (grew) {
-            grew = false;
-            for (const f of tree.folders) {
-              if (f.parentId && subtreeIds.has(f.parentId) && !subtreeIds.has(f.id)) {
-                subtreeIds.add(f.id);
-                grew = true;
-              }
-            }
-          }
-        }
-        const visPatch = visibility
-          ? {
-              visibility,
-              ownerId:
-                visibility === "private"
-                  ? (useAuthStore.getState?.()?.user?.id ?? null)
-                  : null,
-            }
-          : {};
         return {
           ...tree,
-          folders: tree.folders.map((f) => {
-            if (f.id === id) {
-              return { ...f, parentId, ...visPatch };
-            }
-            if (visibility && subtreeIds.has(f.id)) {
-              return { ...f, ...visPatch };
-            }
-            return f;
-          }),
-          docs: visibility
-            ? tree.docs.map((d) =>
-                d.folderId && subtreeIds.has(d.folderId) ? { ...d, ...visPatch } : d,
-              )
-            : tree.docs,
+          folders: tree.folders.map((f) => f.id === id ? { ...f, parentId } : f),
         };
       });
       return { prevTree };

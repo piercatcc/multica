@@ -3,11 +3,10 @@
 import { useState, type FocusEvent, type MouseEvent, type ReactNode } from "react";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
 import { cn } from "@multica/ui/lib/utils";
-import { VoiceMicButton, VoiceStrip, type ComposerVoice } from "../../voice";
 
 /**
  * Shared by the issue comment box and thread replies: one line with attach
- * and mic at rest, a toolbar row with recipients and send once focused or
+ * at rest, a toolbar row with recipients and send once focused or
  * written in.
  */
 
@@ -18,7 +17,7 @@ export const QUIET_SEND_CLASS =
 const IDLE_TOOLS = "data-composer-idle-tools";
 
 /**
- * Whether focus is inside the box. Focus on the resting attach and mic does
+ * Whether focus is inside the box. Focus on the resting attach button does
  * not count: expanding would unmount the button before its click lands.
  *
  * The page losing focus (a native file dialog, another window) is not focus
@@ -45,45 +44,29 @@ export function useComposerFocus() {
 }
 
 /**
- * Whether the box shows its toolbar. Frozen while the mic is held: dictation
- * focuses the editor, and the pressed mic must not unmount before release.
- */
-export function useComposerExpanded(wanted: boolean, voice: ComposerVoice): boolean {
-  const [settled, setSettled] = useState(wanted);
-  if (!voice.holding && settled !== wanted) setSettled(wanted);
-  return voice.holding ? settled : wanted;
-}
-
-/**
- * Attach, then mic: the mic sits next to send, where its recording strip grows from.
- * Pressing attach keeps the caret in the editor, like the mic: browsers that
+ * Pressing attach keeps the caret in the editor. Browsers that
  * do not focus a clicked button (Safari) would otherwise blur to the page and
  * fold an empty box, unmounting attach before its click lands.
  */
-export function ComposerTools({ voice, onAttach }: { voice: ComposerVoice; onAttach: (file: File) => void }) {
+export function ComposerTools({ onAttach }: { onAttach: (file: File) => void }) {
   return (
-    <>
-      <span className="contents" onMouseDown={(event) => event.preventDefault()}>
-        <FileUploadButton multiple onSelect={onAttach} />
-      </span>
-      <VoiceMicButton voice={voice} />
-    </>
+    <span className="contents" onMouseDown={(event) => event.preventDefault()}>
+      <FileUploadButton multiple onSelect={onAttach} />
+    </span>
   );
 }
 
 /** The tools at the end of the one-line box at rest. */
 export function ComposerIdleTools({
-  voice,
   onAttach,
   className,
 }: {
-  voice: ComposerVoice;
   onAttach: (file: File) => void;
   className?: string;
 }) {
   return (
     <div {...{ [IDLE_TOOLS]: "" }} className={cn("flex shrink-0 items-center gap-1", className)}>
-      <ComposerTools voice={voice} onAttach={onAttach} />
+      <ComposerTools onAttach={onAttach} />
     </div>
   );
 }
@@ -93,20 +76,13 @@ function keepFocus(event: MouseEvent<HTMLElement>) {
   if (!(event.target as HTMLElement).closest("button, a, input, [role='button']")) event.preventDefault();
 }
 
-/**
- * The expanded box's bottom row. Recipients keep their place on the left
- * while dictating; the strip takes the rest of the row instead of covering
- * them.
- */
 export function ComposerToolbar({
-  voice,
   recipients,
   hasRecipients,
   tools,
   send,
   className,
 }: {
-  voice: ComposerVoice;
   recipients: ReactNode;
   hasRecipients: boolean;
   tools: ReactNode;
@@ -119,19 +95,13 @@ export function ComposerToolbar({
       onMouseDown={keepFocus}
     >
       {hasRecipients && (
-        <div className={cn("min-w-0 overflow-hidden", voice.showStrip ? "max-w-[45%] shrink-0" : "flex-1")}>
+        <div className="min-w-0 flex-1 overflow-hidden">
           {recipients}
         </div>
       )}
-      {voice.showStrip ? (
-        <VoiceStrip voice={voice} />
-      ) : (
-        <>
-          {!hasRecipients && <div className="flex-1" />}
-          {tools}
-          {send}
-        </>
-      )}
+      {!hasRecipients && <div className="flex-1" />}
+      {tools}
+      {send}
     </div>
   );
 }

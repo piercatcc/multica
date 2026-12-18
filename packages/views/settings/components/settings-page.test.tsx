@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SidebarProvider, useSidebar } from "@multica/ui/components/ui/sidebar";
 import { configStore } from "@multica/core/config";
 import {
-  BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   PLUGINS_V1_FLAG,
 } from "@multica/core/feature-flags";
 import { renderWithI18n } from "../../test/i18n";
@@ -25,7 +24,7 @@ vi.mock("./account-tab", async () => {
         title="Profile"
         description="How you appear to your team."
         scope="account"
-        actions={<button type="button">Sign out</button>}
+        actions={<button type="button">Edit profile</button>}
       >
         <div>AccountTab</div>
       </SettingsTab>
@@ -37,8 +36,8 @@ vi.mock("./channels-tab", async () => {
   return {
     ChannelsTab: () =>
       tabs.channelDetail ? (
-        <SettingsTab title="Slack" scope="workspace" breadcrumb={<nav>Messaging</nav>}>
-          <div>SlackDetail</div>
+        <SettingsTab title="Feishu" scope="workspace" breadcrumb={<nav>Messaging</nav>}>
+          <div>FeishuDetail</div>
         </SettingsTab>
       ) : (
         <SettingsTab title="Messaging" scope="workspace">
@@ -50,7 +49,6 @@ vi.mock("./channels-tab", async () => {
 vi.mock("./preferences-tab", stub("PreferencesTab"));
 vi.mock("./tokens-tab", stub("TokensTab"));
 vi.mock("./workspace-tab", stub("WorkspaceTab"));
-vi.mock("./members-tab", stub("MembersTab"));
 vi.mock("./code-tab", stub("CodeTab"));
 vi.mock("./notifications-tab", stub("NotificationsTab"));
 vi.mock("./labels-tab", stub("LabelsTab"));
@@ -61,7 +59,6 @@ vi.mock("./keyboard-shortcuts-tab", stub("KeyboardShortcutsTab"));
 vi.mock("./plugins-tab", stub("PluginsTab"));
 vi.mock("./mcp-tab", stub("McpTab"));
 vi.mock("./multica-mcp-tab", stub("MulticaMcpTab"));
-vi.mock("./billing-tab", stub("BillingTab"));
 // The search index reads cached notification preferences; the shell has none.
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
@@ -73,8 +70,8 @@ const shell = vi.hoisted(() => ({
   role: "owner" as "owner" | "admin" | "member" | "guest" | null,
   roleLoading: false,
 }));
-vi.mock("../../common/use-composio-available", () => ({
-  useComposioAvailable: () => shell.appsAvailable,
+vi.mock("../../common/use-connected-apps-available", () => ({
+  useConnectedAppsAvailable: () => shell.appsAvailable,
 }));
 
 vi.mock("@multica/core/paths", () => ({
@@ -198,7 +195,6 @@ describe("SettingsPage header", () => {
     { search: "", label: "Profile" },
     { search: "tab=preferences", label: "Preferences" },
     { search: "tab=shortcuts", label: "Shortcuts" },
-    { search: "tab=members", label: "Members" },
     { search: "tab=channels", label: "Messaging" },
     { search: "tab=mcp", label: "MCP servers" },
     { search: "tab=multica-mcp", label: "Multica MCP" },
@@ -213,21 +209,21 @@ describe("SettingsPage header", () => {
     renderWithI18n(<SettingsPage />);
 
     const header = pageHeader();
-    expect(header.getByText("Account · synced")).toBeInTheDocument();
-    expect(header.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(header.getByText("Personal settings")).toBeInTheDocument();
+    expect(header.getByRole("button", { name: "Edit profile" })).toBeInTheDocument();
     expect(screen.getAllByRole("heading", { name: "Profile" })).toHaveLength(1);
     expect(screen.getByText("How you appear to your team.")).toBeInTheDocument();
     expect(header.queryByText("How you appear to your team.")).toBeNull();
   });
 
   it("shows a detail page as a trail back to its section", () => {
-    navigationState.search = "tab=channels&integration=slack";
+    navigationState.search = "tab=channels&integration=lark";
     tabs.channelDetail = true;
     renderWithI18n(<SettingsPage />);
 
     const header = pageHeader();
     const title = within(header.getByRole("heading", { level: 2 }));
-    expect(title.getByText("Slack")).toHaveAttribute("aria-current", "page");
+    expect(title.getByText("Feishu")).toHaveAttribute("aria-current", "page");
     const back = title.getByRole("link", { name: "Messaging" });
     expect(back.getAttribute("href")).toContain("tab=channels");
     expect(back.getAttribute("href")).not.toContain("integration");
@@ -241,18 +237,18 @@ describe("SettingsPage scroll restoration", () => {
   // on another when the content remounts.
   it("gives each page its own saved offset", () => {
     const get = vi.fn((key: string) =>
-      key === "settings:members:" ? { top: 360, height: 1400 } : undefined,
+      key === "settings:tokens:" ? { top: 360, height: 1400 } : undefined,
     );
-    navigationState.search = "tab=members";
+    navigationState.search = "tab=tokens";
     const { rerender } = renderWithI18n(
       <ScrollRestorationProvider adapter={{ get }}>
         <SettingsPage />
       </ScrollRestorationProvider>,
     );
 
-    const members = screen.getByText("MembersTab").closest<HTMLElement>("[data-tab-scroll-root]")!;
-    expect(members.getAttribute("data-tab-scroll-root")).toBe("settings:members:");
-    expect(members.scrollTop).toBe(360);
+    const tokens = screen.getByText("TokensTab").closest<HTMLElement>("[data-tab-scroll-root]")!;
+    expect(tokens.getAttribute("data-tab-scroll-root")).toBe("settings:tokens:");
+    expect(tokens.scrollTop).toBe(360);
 
     navigationState.search = "tab=labels";
     rerender(
@@ -328,8 +324,8 @@ describe("SettingsPage workflows", () => {
   });
 });
 
-describe("SettingsPage workspace subscription feature flag", () => {
-  it("hides Billing and falls back to Workspace General from a direct URL", () => {
+describe("SettingsPage retired links", () => {
+  it("hides Billing and falls back to Profile from a direct URL", () => {
     navigationState.search = "tab=billing";
 
     renderWithI18n(<SettingsPage />);
@@ -338,37 +334,9 @@ describe("SettingsPage workspace subscription feature flag", () => {
       screen.queryByRole("link", { name: "Billing" }),
     ).not.toBeInTheDocument();
     expect(screen.queryByText("BillingTab")).not.toBeInTheDocument();
-    expect(screen.getByText("WorkspaceTab")).toBeInTheDocument();
+    expect(screen.getByText("AccountTab")).toBeInTheDocument();
   });
 
-  it("shows and mounts Billing only when explicitly enabled", () => {
-    navigationState.search = "tab=billing";
-    configStore.getState().setFeatureFlags({
-      [BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG]: true,
-    });
-
-    renderWithI18n(<SettingsPage />);
-
-    expect(screen.getByRole("link", { name: "Billing" })).toBeInTheDocument();
-    expect(screen.getByText("BillingTab")).toBeInTheDocument();
-  });
-
-  it("does not mount Billing for a guest, even before the role is known", () => {
-    navigationState.search = "tab=billing";
-    configStore.getState().setFeatureFlags({
-      [BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG]: true,
-    });
-    shell.role = null;
-    shell.roleLoading = true;
-
-    const { rerender } = renderWithI18n(<SettingsPage />);
-    expect(screen.queryByText("BillingTab")).not.toBeInTheDocument();
-
-    shell.role = "guest";
-    shell.roleLoading = false;
-    rerender(<SettingsPage />);
-    expect(screen.queryByText("BillingTab")).not.toBeInTheDocument();
-  });
 });
 
 describe("SettingsPage information architecture", () => {
@@ -386,7 +354,7 @@ describe("SettingsPage information architecture", () => {
     expect(within(personal).getByRole("link", { name: "API tokens" })).toBeInTheDocument();
 
     const workspace = within(nav()).getByRole("region", { name: "Workspace" });
-    expect(within(workspace).getByRole("link", { name: "Members" })).toBeInTheDocument();
+    expect(within(workspace).queryByRole("link", { name: "Members" })).toBeNull();
     const issues = within(nav()).getByRole("region", { name: "Issues & workflow" });
     expect(within(issues).getByRole("link", { name: "Workflows" })).toBeInTheDocument();
     const connections = within(nav()).getByRole("region", { name: "Connections & extensions" });
@@ -458,18 +426,12 @@ describe("SettingsPage information architecture", () => {
     expect(replace).toHaveBeenLastCalledWith("/acme/apps?tab=accounts&connected=notion");
   });
 
-  it("marks pages a member can only view", () => {
-    shell.role = "member";
+  it("keeps restricted accounts out of workspace settings", () => {
+    shell.role = "guest";
+    navigationState.search = "tab=workspace";
     renderWithI18n(<SettingsPage />);
-    const general = screen.getByRole("link", { name: /^General/ });
-    expect(
-      within(general).getByLabelText("Only owners and admins can change this"),
-    ).toBeInTheDocument();
-    // Labels and Multica MCP stay available to every member, so they carry no lock.
-    const labels = screen.getByRole("link", { name: "Labels" });
-    expect(within(labels).queryByLabelText(/Only owners/)).toBeNull();
-    const multicaMcp = screen.getByRole("link", { name: "Multica MCP" });
-    expect(within(multicaMcp).queryByLabelText(/Only owners/)).toBeNull();
+    expect(screen.queryByRole("link", { name: "General" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Profile" })).toHaveAttribute("aria-current", "page");
   });
 
   it("places platform settings in a device group", () => {
@@ -492,7 +454,7 @@ describe("SettingsPage information architecture", () => {
   });
 
   it("navigates from the compact selector and clears the old detail", () => {
-    navigationState.search = "tab=channels&integration=slack&keep=1";
+    navigationState.search = "tab=channels&integration=lark&keep=1";
     renderWithI18n(<SettingsPage />);
     fireEvent.change(
       screen.getByRole("combobox", { name: "Go to settings page" }),
@@ -523,10 +485,10 @@ describe("SettingsPage search", () => {
     renderWithI18n(<SettingsPage />);
     const input = screen.getByRole("searchbox", { name: "Search settings" });
 
-    fireEvent.change(input, { target: { value: "slack" } });
+    fireEvent.change(input, { target: { value: "lark" } });
     fireEvent.keyDown(input, { key: "Enter" });
     expect(push).toHaveBeenCalledWith(
-      "/acme/settings?tab=channels&integration=slack",
+      "/acme/settings?tab=channels&integration=lark",
     );
 
     fireEvent.keyDown(input, { key: "Escape" });

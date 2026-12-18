@@ -12,11 +12,10 @@ import {
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ApiError } from "@multica/core/api";
 import { configStore } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import type { Agent } from "@multica/core/types";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { RESOURCES } from "../../locales";
-import enBilling from "../../locales/en/billing.json";
 import {
   NavigationProvider,
   type NavigationAdapter,
@@ -30,12 +29,10 @@ vi.mock("./agent-properties-panel", () => ({
   AgentPropertiesPanel: ({
     agent,
     onUpdate,
-    onEditAccess,
     onOpenSettings,
   }: {
     agent: Agent;
     onUpdate: (id: string, data: Record<string, unknown>) => Promise<void>;
-    onEditAccess: () => void;
     onOpenSettings: () => void;
   }) => (
     <div>
@@ -47,9 +44,6 @@ vi.mock("./agent-properties-panel", () => ({
         onClick={() => void onUpdate(agent.id, { model: "new-model" }).catch(() => {})}
       >
         update model
-      </button>
-      <button type="button" onClick={onEditAccess}>
-        edit access
       </button>
       <button type="button" onClick={onOpenSettings}>
         all settings
@@ -90,13 +84,12 @@ vi.mock("./agent-advanced-settings", () => ({
     typeof value === "string" &&
     [
       "general",
-      "access",
       "env",
       "custom_args",
       "runtime_config",
       "skills",
       "mcp_config",
-      "composio_mcp",
+      "apps",
     ].includes(value),
   AgentAdvancedSettings: ({
     section,
@@ -335,7 +328,7 @@ beforeEach(() => {
   mockArchiveAgent.mockResolvedValue(undefined);
   mockCancelAgentTasks.mockResolvedValue({ cancelled: 2 });
   mockCopyText.mockResolvedValue(true);
-  configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: false });
+  configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: false });
 });
 
 describe("AgentDetailPage direct-detail fallback", () => {
@@ -496,20 +489,18 @@ describe("AgentDetailPage direct-detail fallback", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("rolls back and explains a feature_locked refusal, refetching the plan", async () => {
+  it("rolls back a rejected change and shows the server error", async () => {
     mockUpdateAgent.mockRejectedValue(
-      new ApiError("locked", 403, "Forbidden", { code: "feature_locked", feature: "agent_invocation_members" }),
+      new ApiError("locked", 403, "Forbidden"),
     );
-    const { queryClient } = renderPage();
-    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+    renderPage();
     await screen.findByRole("button", { name: "Assign work" });
 
     fireEvent.click(screen.getByRole("button", { name: "update model" }));
 
     await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(enBilling.paid_feature.locked_error),
+      expect(mockToastError).toHaveBeenCalledWith("locked"),
     );
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["workspace-features", "ws-1"] });
     expect(await screen.findByText("model:")).toBeInTheDocument();
   });
 
@@ -554,22 +545,13 @@ describe("AgentDetailPage layout", () => {
     expect(screen.queryByRole("tablist")).not.toBeInTheDocument();
   });
 
-  it("shows the Skills section, except on a Qoder Cloud Agents runtime", async () => {
+  it("shows the Skills section", async () => {
     const { unmount } = renderPage();
     expect(
       await screen.findByRole("button", { name: "manage skills" }),
     ).toBeInTheDocument();
     unmount();
 
-    runtimesRef.current = [{ id: "runtime-1", provider: "qoder_cloud" }];
-    renderPage();
-    await screen.findByRole("button", { name: "Assign work" });
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "manage skills" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(screen.getByText("instructions-section")).toBeInTheDocument();
   });
 
   it("shows Apps between Instructions and Skills only while Connected Apps is on", async () => {
@@ -578,7 +560,7 @@ describe("AgentDetailPage layout", () => {
     expect(screen.queryByRole("button", { name: "manage apps" })).not.toBeInTheDocument();
     unmount();
 
-    configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: true });
+    configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: true });
     renderPage();
     const apps = await screen.findByRole("button", { name: "manage apps" });
     const instructions = screen.getByText("instructions-section");
@@ -587,15 +569,6 @@ describe("AgentDetailPage layout", () => {
     expect(apps.compareDocumentPosition(skills) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("hides Apps on a Qoder Cloud Agents runtime", async () => {
-    configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: true });
-    runtimesRef.current = [{ id: "runtime-1", provider: "qoder_cloud" }];
-    renderPage();
-    await screen.findByRole("button", { name: "Assign work" });
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "manage apps" })).not.toBeInTheDocument(),
-    );
-  });
 
   it("assigns work through the quick-create modal", async () => {
     renderPage();
@@ -666,21 +639,13 @@ describe("AgentDetailPage deep links", () => {
   });
 
   it("opens the Apps settings from the Apps section", async () => {
-    configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: true });
+    configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: true });
     const { replace } = renderPage();
     fireEvent.click(await screen.findByRole("button", { name: "manage apps" }));
     expect(screen.getByTestId("advanced-settings")).toHaveTextContent(
-      "advanced:composio_mcp",
+      "advanced:apps",
     );
-    expect(replace).toHaveBeenLastCalledWith("/acme/agents/agent-1?view=composio_mcp");
-  });
-
-  it("opens Access settings from the properties panel", async () => {
-    renderPage();
-    fireEvent.click(await screen.findByRole("button", { name: "edit access" }));
-    expect(screen.getByTestId("advanced-settings")).toHaveTextContent(
-      "advanced:access",
-    );
+    expect(replace).toHaveBeenLastCalledWith("/acme/agents/agent-1?view=apps");
   });
 
   it("opens Settings at General from the properties panel", async () => {

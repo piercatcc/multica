@@ -1,13 +1,11 @@
 "use client";
 
-import { useMemo } from "react";
 import {
   BUILT_IN_THEMES,
   DEFAULT_THEME_ID,
   findBuiltInTheme,
   themeModeVariables,
   useAppearanceStore,
-  useInstalledThemesStore,
   type Theme,
 } from "@multica/core/appearance";
 import { useTheme } from "@multica/ui/components/common/theme-provider";
@@ -32,14 +30,9 @@ export function useThemeLabel() {
         : theme.name;
 }
 
-/**
- * The themes a person can pick, built-in ones first, and the one in use:
- * Default when the chosen theme is no longer installed.
- */
 export function useColorThemes(): { themes: readonly Theme[]; selected: Theme } {
   const chosen = useAppearanceStore((s) => s.theme);
-  const installed = useInstalledThemesStore((s) => s.themes);
-  const themes = useMemo(() => [...BUILT_IN_THEMES, ...installed], [installed]);
+  const themes = BUILT_IN_THEMES;
   const selected = themes.find((theme) => theme.id === chosen) ?? findBuiltInTheme(DEFAULT_THEME_ID)!;
   return { themes, selected };
 }
@@ -47,15 +40,9 @@ export function useColorThemes(): { themes: readonly Theme[]; selected: Theme } 
 type SwatchToken =
   | "app-shell"
   | "page-canvas"
-  | "surface"
   | "surface-border"
-  | "surface-selected"
   | "foreground"
-  | "muted-foreground"
-  | "brand"
-  | "warning"
-  | "success"
-  | "info";
+  | "brand";
 type SwatchTokens = Record<SwatchToken, string>;
 
 /**
@@ -66,28 +53,16 @@ const THEME_SWATCH_BASE: Record<PreviewMode, SwatchTokens> = {
   light: {
     "app-shell": "oklch(0.964 0.001 286)",
     "page-canvas": "oklch(0.988 0 0)",
-    surface: "oklch(1 0 0)",
     "surface-border": "oklch(0.92 0.004 286)",
-    "surface-selected": "oklch(0.95 0.002 286)",
     foreground: "oklch(0.141 0.005 286)",
-    "muted-foreground": "oklch(0.505 0.016 286)",
     brand: "oklch(0.561 0.194 256.4)",
-    warning: "oklch(0.75 0.16 85)",
-    success: "oklch(0.55 0.16 145)",
-    info: "oklch(0.55 0.18 250)",
   },
   dark: {
     "app-shell": "oklch(0.155 0.005 286)",
     "page-canvas": "oklch(0.18 0.005 286)",
-    surface: "oklch(0.21 0.006 286)",
     "surface-border": "oklch(0.3 0.006 286)",
-    "surface-selected": "oklch(0.3 0.006 286)",
     foreground: "oklch(0.985 0 0)",
-    "muted-foreground": "oklch(0.705 0.015 286)",
     brand: "oklch(0.65 0.16 255)",
-    warning: "oklch(0.7 0.16 85)",
-    success: "oklch(0.65 0.15 145)",
-    info: "oklch(0.65 0.18 250)",
   },
 };
 
@@ -139,47 +114,5 @@ export function ThemeSwatch({ theme, mode }: { theme: Theme; mode: PreviewMode }
         <span className="h-[2px] w-2/5 rounded-full" style={{ background: tokens.brand }} />
       </span>
     </span>
-  );
-}
-
-/**
- * A theme drawn as a small app window from its own tokens: sidebar, page,
- * a list and the brand button. It is the preview of a theme that has no
- * screenshot: the built-in ones, and the ones imported or in the themes folder.
- */
-export function ThemePreview({ theme, mode, className }: { theme: Theme; mode: PreviewMode; className?: string }) {
-  const c = swatchTokens(theme, mode);
-  const rows = [
-    { y: 43, dot: c.warning, width: 44 },
-    { y: 55, dot: c.info, width: 32 },
-    { y: 67, dot: c.success, width: 38 },
-  ];
-  return (
-    <svg
-      viewBox="0 0 160 100"
-      preserveAspectRatio="xMidYMin slice"
-      aria-hidden="true"
-      data-theme-preview={theme.id}
-      className={className}
-    >
-      <rect width="160" height="100" fill={c["app-shell"]} />
-      <rect x="8" y="9" width="8" height="8" rx="2" fill={c.foreground} />
-      <rect x="5" y="23" width="30" height="8" rx="2" fill={c["surface-selected"]} />
-      <rect x="8" y="25" width="20" height="4" rx="2" fill={c.foreground} opacity="0.75" />
-      {[18, 23, 14].map((width, i) => (
-        <rect key={i} x="8" y={37 + i * 10} width={width} height="4" rx="2" fill={c["muted-foreground"]} opacity="0.55" />
-      ))}
-      <rect x="40.5" y="8.5" width="140" height="110" rx="7" fill={c["page-canvas"]} stroke={c["surface-border"]} />
-      <rect x="50" y="18" width="46" height="5" rx="2.5" fill={c.foreground} />
-      <rect x="128" y="16" width="22" height="9" rx="4" fill={c.brand} />
-      <rect x="50.5" y="35.5" width="100" height="44" rx="4" fill={c.surface} stroke={c["surface-border"]} />
-      {rows.map((row) => (
-        <g key={row.y}>
-          <circle cx="58" cy={row.y + 2} r="2.5" fill={row.dot} />
-          <rect x="65" y={row.y} width={row.width} height="4" rx="2" fill={c.foreground} opacity="0.78" />
-          <rect x="130" y={row.y} width="12" height="4" rx="2" fill={c["muted-foreground"]} opacity="0.5" />
-        </g>
-      ))}
-    </svg>
   );
 }

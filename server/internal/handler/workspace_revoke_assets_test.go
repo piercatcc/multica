@@ -164,7 +164,7 @@ func assertMemberAssetsRetired(t *testing.T, fx memberAssetsFixture, heir string
 	}
 }
 
-func TestDeleteMember_RetiresAssetsBeyondOwnRuntimes(t *testing.T) {
+func TestLeaveWorkspace_RetiresAssetsBeyondOwnRuntimes(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
@@ -173,7 +173,7 @@ func TestDeleteMember_RetiresAssetsBeyondOwnRuntimes(t *testing.T) {
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx.revocationFixture)
 	assertMemberAssetsRetired(t, fx, testUserID)
@@ -191,7 +191,7 @@ func TestLeaveWorkspace_RetiresAssetsAndHandsProductAgentToOwner(t *testing.T) {
 	req.Header.Set("X-User-ID", fx.TargetUserID)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParam(req, "id", fx.WorkspaceID)
-	testutil.Call(t, testHandler.LeaveWorkspace, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, req).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx.revocationFixture)
 	assertMemberAssetsRetired(t, fx, testUserID)

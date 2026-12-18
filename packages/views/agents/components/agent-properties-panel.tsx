@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, type ReactNode } from "react";
-import { ChevronRight, Globe, Lock, Settings2, Users } from "@multica/ui/icons";
+import { ChevronRight, Settings2 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import type {
   Agent,
@@ -10,13 +10,11 @@ import type {
 } from "@multica/core/types";
 import {
   type AgentPresenceDetail,
-  effectiveAccessScope,
-  qoderAgentId,
   summarizeActivityWindow,
   useWorkspaceActivityMap,
 } from "@multica/core/agents";
 import { useFeatureEnabled } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { providerDisplayName } from "@multica/core/runtimes";
 import { ActorAvatar } from "../../common/actor-avatar";
@@ -25,18 +23,11 @@ import { ProviderLogo } from "../../runtimes/components/provider-logo";
 import { useLocale, useT } from "../../i18n";
 import { AgentAppsProperty } from "./agent-apps-property";
 import { AgentPresenceIndicator } from "./agent-presence-indicator";
-import { CHIP_CLASS } from "./inspector/chip";
 import { ModelPicker } from "./inspector/model-picker";
 import { RuntimePicker } from "./inspector/runtime-picker";
 import { ThinkingPropRow } from "./inspector/thinking-prop-row";
 import { useExecutionControls } from "./inspector/use-execution-controls";
 import { AgentPerformanceSummary, SuccessRate } from "./tabs/activity-tab";
-
-const ACCESS_ICONS = {
-  workspace: Globe,
-  "specific-people": Users,
-  "owner-only": Lock,
-} as const;
 
 /**
  * The agent page's right panel: what it is and where it runs, with the
@@ -52,7 +43,6 @@ export function AgentPropertiesPanel({
   currentUserId,
   canEdit,
   onUpdate,
-  onEditAccess,
   onOpenSettings,
 }: {
   agent: Agent;
@@ -64,8 +54,6 @@ export function AgentPropertiesPanel({
   currentUserId: string | null;
   canEdit: boolean;
   onUpdate: (id: string, data: Record<string, unknown>) => Promise<void>;
-  /** Opens the full access form; access is a draft-and-save choice. */
-  onEditAccess: () => void;
   onOpenSettings: () => void;
 }) {
   const { t } = useT("agents");
@@ -78,29 +66,15 @@ export function AgentPropertiesPanel({
     [agent.id, onUpdate],
   );
   const {
-    qoderRuntime,
     canDiscoverRuntimeModels,
     runtimeOptions,
     changeModel,
     changeRuntime,
   } = useExecutionControls({ agent, runtime, runtimes, currentUserId, update });
 
-  const appsEnabled = useFeatureEnabled(COMPOSIO_MCP_APPS_FLAG, false) && !qoderRuntime;
+  const appsEnabled = useFeatureEnabled(CONNECTED_APPS_FLAG, false);
   const { byAgent: activityMap } = useWorkspaceActivityMap(wsId);
   const week = summarizeActivityWindow(activityMap.get(agent.id), 7);
-
-  const accessScope = effectiveAccessScope(
-    agent.permission_mode,
-    agent.invocation_targets,
-  );
-  const AccessIcon = ACCESS_ICONS[accessScope];
-  const accessLabel = t(($) =>
-    accessScope === "workspace"
-      ? $.access.scope_labels.workspace
-      : accessScope === "specific-people"
-        ? $.access.scope_labels.specific_people
-        : $.access.scope_labels.owner_only,
-  );
 
   return (
     <div className="space-y-4">
@@ -130,7 +104,7 @@ export function AgentPropertiesPanel({
             runtimes={runtimeOptions}
             members={members}
             currentUserId={currentUserId}
-            canEdit={canEdit && !qoderRuntime}
+            canEdit={canEdit}
             onChange={changeRuntime}
           />
         </ObjectProperty>
@@ -148,18 +122,6 @@ export function AgentPropertiesPanel({
           </Value>
         </ObjectProperty>
 
-        {/* A Qoder agent's model lives on its agent in Qoder Cloud Agents; the
-            bound agent id is what identifies it here. */}
-        {qoderRuntime ? (
-          <ObjectProperty label={tr(($) => $.qoder.agent)}>
-            <Value>
-              <span className="truncate font-mono">
-                {qoderAgentId(agent.runtime_config) || "—"}
-              </span>
-            </Value>
-          </ObjectProperty>
-        ) : (
-          <>
             <ObjectProperty label={t(($) => $.inspector.prop_model)}>
               <ModelPicker
                 runtimeId={agent.runtime_id}
@@ -178,20 +140,6 @@ export function AgentPropertiesPanel({
               canEdit={canEdit}
               onChange={(thinkingLevel) => update({ thinking_level: thinkingLevel })}
             />
-          </>
-        )}
-
-        <ObjectProperty label={t(($) => $.columns.access)}>
-          <button
-            type="button"
-            className={CHIP_CLASS}
-            onClick={onEditAccess}
-            aria-label={t(($) => $.panel.edit_access_aria, { value: accessLabel })}
-          >
-            <AccessIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span className="truncate">{accessLabel}</span>
-          </button>
-        </ObjectProperty>
 
         {appsEnabled && <AgentAppsProperty agent={agent} />}
 

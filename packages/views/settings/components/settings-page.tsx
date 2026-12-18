@@ -5,14 +5,11 @@ import { motion } from "motion/react";
 import {
   Bell,
   Blocks,
-  CreditCard,
   FolderGit2,
   Keyboard,
   KeyRound,
   ListPlus,
-  Lock,
   MessagesSquare,
-  Mic,
   Palette,
   Plug,
   Search,
@@ -21,7 +18,6 @@ import {
   SlidersHorizontal,
   Tags,
   User,
-  Users,
   X,
   Workflow,
   Zap,
@@ -32,7 +28,6 @@ import { useFeatureEnabled } from "@multica/core/config";
 import { useCurrentMember } from "@multica/core/permissions";
 import { isImeComposing } from "@multica/core/utils";
 import {
-  BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   PLUGINS_V1_FLAG,
 } from "@multica/core/feature-flags";
 import { TooltipHint } from "@multica/ui/components/common/tooltip-hint";
@@ -46,7 +41,6 @@ import { PreferencesTab } from "./preferences-tab";
 import { AppearanceTab } from "./appearance-tab";
 import { TokensTab } from "./tokens-tab";
 import { WorkspaceTab } from "./workspace-tab";
-import { MembersTab } from "./members-tab";
 import { CodeTab } from "./code-tab";
 import { ChannelsTab } from "./channels-tab";
 import { NotificationsTab } from "./notifications-tab";
@@ -55,12 +49,9 @@ import { WorkflowsTab } from "../../workflows/workflows-tab";
 import { PropertiesTab } from "./properties-tab";
 import { QuickActionsTab } from "./quick-actions-tab";
 import { KeyboardShortcutsTab } from "./keyboard-shortcuts-tab";
-import { localVoiceAPI } from "../../platform/local-voice";
-import { VoiceInputTab } from "./voice-input-tab";
 import { PluginsTab } from "./plugins-tab";
 import { McpTab } from "./mcp-tab";
 import { MulticaMcpTab } from "./multica-mcp-tab";
-import { BillingTab } from "./billing-tab";
 import {
   SETTINGS_ANCHOR_ATTR,
   SettingsHeaderContext,
@@ -90,8 +81,6 @@ interface SettingsPageProps {
 
 type SettingsEntry = ExtraSettingsTab & {
   wide?: boolean;
-  /** Owners and admins manage it; members see a read-only page. */
-  adminOnly?: boolean;
 };
 
 interface SettingsSubgroup {
@@ -135,24 +124,18 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
   const workspace = useCurrentWorkspace();
   const workspaceName = workspace?.name ?? t(($) => $.page.workspace_fallback);
   const { role, isLoading: roleLoading } = useCurrentMember(workspace?.id ?? "");
-  const isMember = role === "member";
   // A guest (MUL-9420) has personal settings only.
   const isGuest = role === "guest";
   const navigation = useNavigation();
   const paths = useWorkspacePaths();
   const listCollapsed = useListColumnCollapsed();
   const pluginsEnabled = useFeatureEnabled(PLUGINS_V1_FLAG, false);
-  const billingEnabled = useFeatureEnabled(
-    BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
-    false,
-  );
-  const voiceInputAvailable = localVoiceAPI() !== undefined;
   const entry = (
     value: string,
     label: string,
     icon: ExtraSettingsTab["icon"],
     content: React.ReactNode,
-    options: { wide?: boolean; adminOnly?: boolean } = {},
+    options: { wide?: boolean } = {},
   ): SettingsEntry => ({ value, label, icon, content, ...options });
 
   const scopeGroups: SettingsScopeGroup[] = [
@@ -188,9 +171,6 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
               Keyboard,
               <KeyboardShortcutsTab />,
             ),
-            ...(voiceInputAvailable
-              ? [entry("voice-input", t(($) => $.page.tabs.voice_input), Mic, <VoiceInputTab />)]
-              : []),
             entry("tokens", t(($) => $.page.tabs.tokens), KeyRound, <TokensTab />),
           ],
         },
@@ -204,22 +184,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
         {
           key: "workspace",
           entries: [
-            entry("workspace", t(($) => $.page.tabs.general), Settings, <WorkspaceTab />, {
-              adminOnly: true,
-            }),
-            entry("members", t(($) => $.page.tabs.members), Users, <MembersTab />, {
-              adminOnly: true,
-            }),
-            ...(billingEnabled
-              ? [
-                  entry(
-                    "billing",
-                    t(($) => $.page.tabs.billing),
-                    CreditCard,
-                    <BillingTab />,
-                  ),
-                ]
-              : []),
+            entry("workspace", t(($) => $.page.tabs.general), Settings, <WorkspaceTab />),
           ],
         },
         {
@@ -237,7 +202,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
               t(($) => $.page.tabs.properties),
               ListPlus,
               <PropertiesTab />,
-              { wide: true, adminOnly: true },
+              { wide: true },
             ),
             entry(
               "quick-actions",
@@ -252,18 +217,14 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
           key: "connections",
           label: t(($) => $.page.groups.connections),
           entries: [
-            entry("code", t(($) => $.page.tabs.code), FolderGit2, <CodeTab />, {
-              adminOnly: true,
-            }),
+            entry("code", t(($) => $.page.tabs.code), FolderGit2, <CodeTab />),
             entry(
               "channels",
               t(($) => $.page.tabs.channels),
               MessagesSquare,
               <ChannelsTab />,
             ),
-            entry("mcp", t(($) => $.page.tabs.mcp), Server, <McpTab />, {
-              adminOnly: true,
-            }),
+            entry("mcp", t(($) => $.page.tabs.mcp), Server, <McpTab />),
             entry(
               "multica-mcp",
               t(($) => $.page.tabs.multica_mcp),
@@ -272,9 +233,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
             ),
             ...(pluginsEnabled
               ? [
-                  entry("plugins", t(($) => $.page.tabs.plugins), Blocks, <PluginsTab />, {
-                    adminOnly: true,
-                  }),
+                  entry("plugins", t(($) => $.page.tabs.plugins), Blocks, <PluginsTab />),
                 ]
               : []),
           ],
@@ -311,8 +270,7 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
     if (wakeupsMoved) replace(wakeupsTarget);
     else if (appsMoved) replace(appsTarget);
   }, [wakeupsMoved, wakeupsTarget, appsMoved, appsTarget, replace]);
-  const candidate =
-    location.tab === "billing" && !billingEnabled ? "workspace" : location.tab;
+  const candidate = location.tab;
   const active =
     allEntries.find((item) => item.value === candidate) ?? allEntries[0]!;
   const href = (value: string) =>
@@ -424,12 +382,6 @@ export function SettingsPage({ extraDeviceTabs = [] }: SettingsPageProps = {}) {
       >
         <item.icon className="size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
-        {isMember && item.adminOnly ? (
-          <Lock
-            className="size-3 shrink-0 text-faint-foreground"
-            aria-label={t(($) => $.page.admin_only)}
-          />
-        ) : null}
       </AppLink>
     </li>
   );

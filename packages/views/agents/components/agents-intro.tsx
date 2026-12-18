@@ -47,7 +47,6 @@ export function AgentsIntro({
       columns={[
         t(($) => $.columns.agent),
         t(($) => $.columns.status),
-        t(($) => $.columns.owner),
         t(($) => $.columns.runtime),
         t(($) => $.columns.model),
         t(($) => $.columns.last_active),

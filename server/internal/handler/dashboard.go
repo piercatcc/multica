@@ -53,6 +53,9 @@ import (
 // bucket: those agents are gone, these are alive and still running.
 const restrictedAgentsRowID = "__restricted_agents__"
 
+// Weekly charts request 53 full weeks to display a year.
+const dashboardMaxDays = 371
+
 // foldRestrictedAgents rewrites every row named by `restricted` (see
 // restrictedAgentIDs) onto restrictedAgentsRowID, merging the rewritten rows
 // that then collide on whatever dimensions the row has left (provider+model,
@@ -232,8 +235,7 @@ func (h *Handler) GetDashboardUsageDaily(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 0)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 0, dashboardMaxDays)
 
 	resp, err := h.listDashboardUsageDaily(r.Context(), parseUUID(workspaceID), tz, since, projectID, squadScope, squadID)
 	if err != nil {
@@ -341,18 +343,13 @@ func (h *Handler) GetDashboardUsageByAgent(w http.ResponseWriter, r *http.Reques
 	// the chart directly above it, so at 1D a single agent's row could read
 	// higher than the workspace total (MUL-5551).
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	resp, err := h.listDashboardUsageByAgent(r.Context(), parseUUID(workspaceID), since, projectID, squadScope, squadID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list usage by agent")
 		return
 	}
-	// The one dashboard read recorded per page load or range change: this
-	// endpoint is fetched once per (range, project) and receives the range
-	// the viewer picked, where the date series receive it rounded to weeks.
-	h.recordDashboardRangeView(r.Context(), parseUUID(workspaceID), window)
 	writeJSON(w, http.StatusOK, foldRestrictedUsageByAgent(resp, restricted))
 }
 
@@ -475,8 +472,7 @@ func (h *Handler) GetDashboardUsageBySquad(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardUsageBySquad(r.Context(), db.ListDashboardUsageBySquadParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -590,8 +586,7 @@ func (h *Handler) GetDashboardAgentRunTime(w http.ResponseWriter, r *http.Reques
 	// Tasks KPI tiles, so the N+1 cutoff put those two tiles on a wider
 	// window than the Cost / Tokens tiles beside them (MUL-5551).
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardAgentRunTime(r.Context(), db.ListDashboardAgentRunTimeParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -680,8 +675,7 @@ func (h *Handler) GetDashboardSquadRunTime(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardSquadRunTime(r.Context(), db.ListDashboardSquadRunTimeParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -769,8 +763,7 @@ func (h *Handler) GetDashboardRunTimeDaily(w http.ResponseWriter, r *http.Reques
 	// Slice day buckets in the viewer's tz so the Time / Tasks charts cut
 	// their calendar day identically to the Cost / Tokens charts.
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 0)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 0, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardRunTimeDaily(r.Context(), db.ListDashboardRunTimeDailyParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -844,8 +837,7 @@ func (h *Handler) GetDashboardFailuresDaily(w http.ResponseWriter, r *http.Reque
 	// Same viewer-tz day boundary as every other daily series so the Errors
 	// tab lines up with Cost / Tokens / Time / Tasks.
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 0)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 0, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardFailuresDaily(r.Context(), db.ListDashboardFailuresDailyParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -910,8 +902,7 @@ func (h *Handler) GetDashboardFailuresByAgent(w http.ResponseWriter, r *http.Req
 	// covered one extra day, so at days=1 the card could report yesterday's
 	// failures next to a chart showing none.
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardFailuresByAgent(r.Context(), db.ListDashboardFailuresByAgentParams{
 		WorkspaceID: parseUUID(workspaceID),
@@ -969,8 +960,7 @@ func (h *Handler) GetDashboardFailuresBySquad(w http.ResponseWriter, r *http.Req
 		return
 	}
 	tz := h.resolveViewingTZ(r)
-	window := h.dashboardCutoff(w, r, workspaceID, tz, 1)
-	since := window.since
+	since := parseDaysCutoff(r, 30, tz, 1, dashboardMaxDays)
 
 	rows, err := h.Queries.ListDashboardFailuresBySquad(r.Context(), db.ListDashboardFailuresBySquadParams{
 		WorkspaceID: parseUUID(workspaceID),

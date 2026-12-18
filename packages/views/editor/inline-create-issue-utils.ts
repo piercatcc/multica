@@ -220,7 +220,7 @@ export function buildDocBacklinkMarkdown({
 
 /**
  * Insert `[ISSUE-KEY](mention://issue/<id>) - ` at the start of a taskItem's
- * first paragraph as a standard ProseMirror transaction (Yjs-safe & undoable).
+ * first paragraph as a standard ProseMirror transaction (undoable).
  */
 export function insertIssuePrefixInTaskItem(
   editor: Editor,
@@ -241,7 +241,7 @@ export function insertIssuePrefixInTaskItem(
     taskNode = resolved.node;
   }
 
-  // Guard against double-inserting if a collaborator already linked this row.
+  // Guard against double-inserting if this row is already linked.
   if (findLeadingIssueMention(taskNode, targetPos) !== null) return false;
   const firstChild = taskNode.firstChild;
   if (!firstChild || !firstChild.isTextblock) return false;
@@ -266,7 +266,7 @@ export function insertIssuePrefixInTaskItem(
 
 /**
  * Replace a text selection range `{ from, to }` with an issue mention chip as
- * a standard ProseMirror transaction (Yjs-safe & undoable).
+ * a standard ProseMirror transaction (undoable).
  */
 export function replaceSelectionWithIssueMention(
   editor: Editor,
@@ -298,7 +298,7 @@ export function replaceSelectionWithIssueMention(
 
 /**
  * Briefly tint a newly inserted issue chip inside `container` for 2.5s without
- * mutating the ProseMirror document or Yjs state.
+ * mutating the ProseMirror document.
  */
 export function flashFreshIssueChip(
   container: HTMLElement | null,

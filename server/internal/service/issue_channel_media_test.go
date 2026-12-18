@@ -178,8 +178,8 @@ func TestCreateMediaGatedIssueCommitsDeferredTaskAtomicallyBeforeCreatedEvent(t 
 		Queries:      q,
 		TxStarter:    pool,
 		Bus:          bus,
-		Composio:     &stubOverlayBuilder{resp: createdOverlay},
-		FeatureFlags: composioMCPAppsTestFlags(true),
+		AppOverlay:     &stubOverlayBuilder{resp: createdOverlay},
+		FeatureFlags: connectedAppsTestFlags(true),
 		Wakeup:       wakeup,
 	}
 	var competingTaskID pgtype.UUID
@@ -511,8 +511,8 @@ func TestHydrateDeferredChannelIssueTaskOverlayDoesNotOverwriteMergedCommentPlan
 	}
 	hydratingService := &TaskService{
 		Queries:      q,
-		Composio:     hydrationBuilder,
-		FeatureFlags: composioMCPAppsTestFlags(true),
+		AppOverlay:     hydrationBuilder,
+		FeatureFlags: connectedAppsTestFlags(true),
 	}
 	if err := hydratingService.hydrateDeferredChannelIssueTaskOverlay(ctx, task); err != nil {
 		t.Fatalf("hydrateDeferredChannelIssueTaskOverlay: %v", err)

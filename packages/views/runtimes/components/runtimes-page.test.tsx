@@ -1,13 +1,12 @@
 import type { ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import { chatSessionsOptions } from "@multica/core/chat/queries";
 import { runtimeProfileListOptions } from "@multica/core/runtimes";
-import { qoderOptions, type QoderConnection } from "@multica/core/runtimes/qoder";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import type { Agent, AgentRuntime } from "@multica/core/types";
 import {
@@ -40,10 +39,6 @@ vi.mock("@multica/core/paths", () => ({
   useRequiredWorkspaceSlug: () => "workspace-test",
 }));
 vi.mock("@multica/core/realtime", () => ({ useWSEvent: useWSEventMock }));
-vi.mock("@multica/core/onboarding", () => ({
-  memberNeedsMikaSetup: () => false,
-  useBootstrapMika: () => ({ isPending: false, mutateAsync: vi.fn() }),
-}));
 vi.mock("../../navigation", () => ({
   AppLink: ({ href, children, ...props }: { href: string; children: ReactNode }) => (
     <a href={href} {...props}>
@@ -111,36 +106,15 @@ function makeAgent(overrides: Partial<Agent> = {}): Agent {
   };
 }
 
-function qoder(overrides: Partial<QoderConnection> = {}): QoderConnection {
-  return {
-    configured: false,
-    available: true,
-    name: "",
-    baseUrl: "",
-    environmentId: "",
-    hasToken: false,
-    repositories: [],
-    enabled: false,
-    status: "",
-    lastError: "",
-    maxConcurrency: 3,
-    runTimeoutMinutes: 60,
-    activeRuns: 0,
-    queuedRuns: 0,
-    ...overrides,
-  };
-}
 
 function renderPage({
   runtimes = [makeRuntime()],
   agents = [],
-  connection = qoder(),
   desktop = false,
 }: {
   /** `null` leaves the runtime list unseeded, so the page renders loading. */
   runtimes?: AgentRuntime[] | null;
   agents?: Agent[];
-  connection?: QoderConnection;
   desktop?: boolean;
 } = {}) {
   const qc = new QueryClient({
@@ -152,7 +126,6 @@ function renderPage({
   qc.setQueryData(memberListOptions(WS).queryKey, []);
   qc.setQueryData(agentTaskSnapshotOptions(WS).queryKey, []);
   qc.setQueryData(chatSessionsOptions(WS).queryKey, []);
-  qc.setQueryData(qoderOptions(WS).queryKey, connection);
   return render(
     <QueryClientProvider client={qc}>
       <I18nProvider locale="en" resources={TEST_RESOURCES}>
@@ -178,7 +151,6 @@ describe("RuntimesPage", () => {
         makeRuntime({ id: "rt-codex", name: "Codex (dev-machine.local)", provider: "codex" }),
       ],
     });
-    // Only the machine row has a menu; the unconnected Qoder row keeps its Connect button.
     const triggers = screen.getAllByRole("button", { name: "Row actions" });
     expect(triggers).toHaveLength(1);
     await userEvent.setup().click(triggers[0]!);
@@ -201,26 +173,16 @@ describe("RuntimesPage", () => {
     expect(useWSEventMock).not.toHaveBeenCalledWith("daemon:register", expect.anything());
   });
 
-  it("leaves right-click alone on rows without a menu", () => {
-    renderPage();
-    const qoderRow = screen
-      .getByRole("button", { name: "Connect" })
-      .closest<HTMLElement>('[role="row"]')!;
-    // fireEvent returns false when a handler called preventDefault().
-    expect(fireEvent.contextMenu(within(qoderRow).getByText("Qoder Cloud Agents"))).toBe(true);
-    expect(qoderRow).not.toHaveAttribute("data-menu-open");
-  });
 
-  it("lists machines and cloud services in one table", () => {
+  it("lists machines without unavailable cloud services", () => {
     renderPage();
 
     expect(screen.getByText("Machines")).toBeInTheDocument();
-    expect(screen.getByText("Cloud services")).toBeInTheDocument();
+    expect(screen.queryByText("Cloud services")).not.toBeInTheDocument();
     expect(screen.getByText("dev-machine.local")).toBeInTheDocument();
-    expect(screen.getByText("Not connected")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Connect" })).toBeInTheDocument();
-    expect(screen.getByText("Cursor Cloud Agents")).toBeInTheDocument();
-    expect(screen.getByText("Claude Managed Agents")).toBeInTheDocument();
+    expect(screen.queryByText("Qoder Cloud Agents")).toBeNull();
+    expect(screen.queryByText("Cursor Cloud Agents")).not.toBeInTheDocument();
+    expect(screen.queryByText("Claude Managed Agents")).not.toBeInTheDocument();
   });
 
   it("keeps the header and column headers up while the list loads", () => {
@@ -247,22 +209,21 @@ describe("RuntimesPage", () => {
     expect(screen.queryByRole("button", { name: /^Offline/ })).not.toBeInTheDocument();
   });
 
-  it("lists every add option behind the + icon", async () => {
+  it("only offers available runtimes from the add menu", async () => {
     const user = userEvent.setup();
-    renderPage({ connection: qoder({ configured: true, enabled: true, status: "online" }) });
+    renderPage();
 
     await user.click(screen.getByRole("button", { name: "Add runtime" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("Machines")).toBeInTheDocument();
-    expect(within(menu).getByText("This computer")).toBeInTheDocument();
+    expect(within(menu).queryByText("This computer")).not.toBeInTheDocument();
     expect(within(menu).getByText("Other machine or server")).toBeInTheDocument();
-    expect(within(menu).getByText("Cloud services")).toBeInTheDocument();
-    expect(within(menu).getByText("Qoder Cloud Agents")).toBeInTheDocument();
-    expect(within(menu).getByText("Cursor Cloud Agents")).toBeInTheDocument();
-    expect(within(menu).getByText("Claude Managed Agents")).toBeInTheDocument();
+    expect(within(menu).queryByText("Cloud services")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Cursor Cloud Agents")).not.toBeInTheDocument();
+    expect(within(menu).queryByText("Claude Managed Agents")).not.toBeInTheDocument();
   });
 
-  it("counts machines and cloud services per status in the scope menu", async () => {
+  it("counts connected machines per status in the scope menu", async () => {
     const user = userEvent.setup();
     renderPage({
       runtimes: [
@@ -277,14 +238,13 @@ describe("RuntimesPage", () => {
           last_seen_at: new Date(NOW - 3 * 60 * 60_000).toISOString(),
         }),
       ],
-      connection: qoder({ configured: true, enabled: true, status: "online" }),
     });
 
     await user.click(screen.getByRole("button", { name: /All runtimes/ }));
     expect(
       await screen.findByRole("menuitemradio", { name: /All runtimes/ }),
-    ).toHaveTextContent("3");
-    expect(screen.getByRole("menuitemradio", { name: /Online/ })).toHaveTextContent("2");
+    ).toHaveTextContent("2");
+    expect(screen.getByRole("menuitemradio", { name: /Online/ })).toHaveTextContent("1");
     expect(screen.getByRole("menuitemradio", { name: /Offline/ })).toHaveTextContent("1");
   });
 
@@ -295,30 +255,15 @@ describe("RuntimesPage", () => {
     const intro = screen.getByRole("region", {
       name: "Give your agents a computer to work on",
     });
-    expect(within(intro).getByRole("link", { name: /Download desktop/ })).toHaveAttribute(
-      "href",
-      "/download",
-    );
+    expect(within(intro).queryByRole("link", { name: /Download desktop/ })).not.toBeInTheDocument();
     expect(screen.queryByText("Machines")).not.toBeInTheDocument();
     expect(within(intro).getAllByRole("button", { name: /^Go to slide/ })).toHaveLength(2);
 
     await user.click(within(intro).getByRole("button", { name: "Add runtime" }));
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("Other machine or server")).toBeInTheDocument();
-    expect(within(menu).getByText("Qoder Cloud Agents")).toBeInTheDocument();
   });
 
-  it("keeps the list when only a cloud service is connected", () => {
-    renderPage({
-      runtimes: [],
-      connection: qoder({ configured: true, enabled: true, status: "online" }),
-    });
-
-    expect(screen.getByText("Machines")).toBeInTheDocument();
-    expect(
-      screen.queryByRole("region", { name: "Give your agents a computer to work on" }),
-    ).not.toBeInTheDocument();
-  });
 
   it("pins this device on desktop and marks it connected in the add menu", async () => {
     const user = userEvent.setup();
@@ -331,8 +276,6 @@ describe("RuntimesPage", () => {
     const menu = await screen.findByRole("menu");
     expect(within(menu).getByText("Connected · Jiayuan's MacBook")).toBeInTheDocument();
     expect(within(menu).getByText("Other machine or server")).toBeInTheDocument();
-    expect(within(menu).getByText("Qoder Cloud Agents")).toBeInTheDocument();
-    expect(within(menu).getByText("By Qoder")).toBeInTheDocument();
   });
 
   it("filters rows by status", async () => {
@@ -350,7 +293,6 @@ describe("RuntimesPage", () => {
           last_seen_at: new Date(NOW - 3 * 60 * 60_000).toISOString(),
         }),
       ],
-      connection: qoder({ configured: true, enabled: true, status: "online" }),
     });
 
     await user.click(screen.getByRole("button", { name: /All runtimes/ }));
@@ -369,7 +311,6 @@ describe("RuntimesPage", () => {
   });
 
   it("never lists the Qoder runtime as a machine", async () => {
-    const user = userEvent.setup();
     const qoderRuntime = makeRuntime({
       id: "rt-qoder",
       daemon_id: "qoder-managed-ws-test",
@@ -378,24 +319,8 @@ describe("RuntimesPage", () => {
       runtime_mode: "cloud",
       device_info: "",
     });
-    for (const connection of [
-      qoder({ configured: true, enabled: true, status: "online" }),
-      qoder({ available: false }),
-    ]) {
-      const { unmount } = renderPage({
-        runtimes: [makeRuntime(), qoderRuntime],
-        connection,
-      });
-      expect(screen.getByText("dev-machine.local")).toBeInTheDocument();
-      expect(screen.queryAllByText("Qoder Cloud Agents")).toHaveLength(
-        1,
-      );
-      await user.click(screen.getByRole("button", { name: /All runtimes/ }));
-      expect(
-        await screen.findByRole("menuitemradio", { name: /All runtimes/ }),
-      ).toHaveTextContent(connection.configured ? "2" : "1");
-      unmount();
-    }
+    renderPage({ runtimes: [makeRuntime(), qoderRuntime] });
+    expect(screen.queryByText("Qoder Cloud Agents")).not.toBeInTheDocument();
   });
 
   it("leaves archived agents out of the agent counts", () => {
@@ -416,12 +341,9 @@ describe("RuntimesPage", () => {
         makeAgent({ id: "q-active", runtime_id: "rt-qoder" }),
         makeAgent({ id: "q-archived", runtime_id: "rt-qoder", ...archived }),
       ],
-      connection: qoder({ configured: true, enabled: true, status: "online" }),
     });
 
     const machineRow = screen.getByRole("row", { name: /dev-machine\.local/ });
     expect(within(machineRow).getAllByRole("gridcell")[2]).toHaveTextContent(/^1$/);
-    const qoderRow = screen.getByRole("row", { name: /Qoder Cloud Agents/ });
-    expect(within(qoderRow).getAllByRole("gridcell")[2]).toHaveTextContent(/^1$/);
   });
 });

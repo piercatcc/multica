@@ -14,20 +14,13 @@ export function useLanguageSwitch() {
   const user = useAuthStore((s) => s.user);
 
   // i18next.language can be a region-tagged BCP-47 string (e.g. "en-US",
-  // "zh-Hans-CN") returned by intl-localematcher. Normalize to a supported
+  // "zh-Hans-CN") returned by the browser. Normalize to a supported
   // locale before comparing — otherwise the select shows neither option.
   const currentLocale = matchLocale([i18n.language]);
 
   const options: { value: SupportedLocale; label: string }[] = [
     { value: "en", label: t(($) => $.preferences.language.english) },
     { value: "zh-Hans", label: t(($) => $.preferences.language.chinese) },
-    { value: "zh-Hant", label: t(($) => $.preferences.language.chinese_traditional) },
-    { value: "ko", label: t(($) => $.preferences.language.korean) },
-    { value: "ja", label: t(($) => $.preferences.language.japanese) },
-    { value: "fr", label: t(($) => $.preferences.language.french) },
-    { value: "es", label: t(($) => $.preferences.language.spanish) },
-    { value: "ru", label: t(($) => $.preferences.language.russian) },
-    { value: "pt-BR", label: t(($) => $.preferences.language.portuguese_brazil) },
   ];
 
   // Persist locally → sync to user.language → reload. Reload (vs in-place

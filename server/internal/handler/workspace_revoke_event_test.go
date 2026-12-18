@@ -12,7 +12,7 @@ import (
 // Removing a member archives the agents on their runtimes and announces each
 // one to the whole workspace, so the announcement must carry the same
 // redacted copy as every other agent broadcast, not the owner's MCP config.
-func TestDeleteMember_ArchivedAgentEventRedactsSecrets(t *testing.T) {
+func TestLeaveWorkspace_ArchivedAgentEventRedactsSecrets(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -33,7 +33,7 @@ WHERE id = $1`, fx.AgentID)
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, h.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, h.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	if len(archived) != 1 {
 		t.Fatalf("agent:archived events = %d, want 1", len(archived))
@@ -49,8 +49,8 @@ WHERE id = $1`, fx.AgentID)
 	if agent.McpConfig != nil || !agent.McpConfigRedacted {
 		t.Fatalf("broadcast mcp_config = %s (redacted=%v), want it redacted", agent.McpConfig, agent.McpConfigRedacted)
 	}
-	if agent.ComposioToolkitAllowlist != nil || !agent.ComposioToolkitAllowlistRedacted {
+	if agent.AppToolkitAllowlist != nil || !agent.AppToolkitAllowlistRedacted {
 		t.Fatalf("broadcast composio allowlist = %v (redacted=%v), want it redacted",
-			agent.ComposioToolkitAllowlist, agent.ComposioToolkitAllowlistRedacted)
+			agent.AppToolkitAllowlist, agent.AppToolkitAllowlistRedacted)
 	}
 }

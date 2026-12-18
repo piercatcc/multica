@@ -49,10 +49,6 @@ import {
 import { githubKeys } from "../github/queries";
 import { useGitHubConnectionStore } from "../github/connection-store";
 import { larkKeys } from "../lark/queries";
-import { slackKeys } from "../slack/queries";
-import { dingtalkKeys } from "../dingtalk/queries";
-import { wecomKeys } from "../wecom/queries";
-import { telegramKeys } from "../telegram/queries";
 import {
   onIssueCreated,
   onIssueUpdated,
@@ -63,8 +59,6 @@ import {
   onIssueMetadataChanged,
   onIssueAuxiliaryRevision,
   onIssueCommentRevision,
-  onIssueReactionAdded,
-  onIssueReactionRemoved,
   invalidateIssueOwnerProjections,
   invalidateProjectProgress,
 } from "../issues/ws-updaters";
@@ -86,9 +80,6 @@ import {
   notificationPreferenceKeys,
 } from "../notification-preferences/queries";
 import { workspaceKeys, workspaceListOptions } from "../workspace/queries";
-import { memberLimitKeys } from "../billing/member-limit";
-import { guestLimitKeys } from "../billing/guest-limit";
-import { isWorkspaceDeletePending } from "../workspace/pending-delete";
 import {
   showSystemNotification,
   systemNotificationSuppressedByFocus,
@@ -111,11 +102,9 @@ import {
   promotePendingChatTask,
   removePendingChatTask,
 } from "../chat/pending";
-import { resolvePostAuthDestination, useHasOnboarded } from "../paths";
 import type {
   IssueTableFacetsRequest,
   IssueTableQuerySpec,
-  MemberAddedPayload,
   WorkspaceDeletedPayload,
   WorkspaceUpdatedPayload,
   MemberRemovedPayload,
@@ -138,10 +127,6 @@ import type {
   CommentResolvedPayload,
   CommentUnresolvedPayload,
   ActivityCreatedPayload,
-  ReactionAddedPayload,
-  ReactionRemovedPayload,
-  IssueReactionAddedPayload,
-  IssueReactionRemovedPayload,
   SubscriberAddedPayload,
   SubscriberRemovedPayload,
   TaskMessagePayload,
@@ -166,7 +151,6 @@ import type {
   ChatMessagesPage,
   ChatSession,
   ChatSessionCreatedPayload,
-  InvitationCreatedPayload,
   Issue,
   IssuePullRequestsResponse,
 } from "../types";
@@ -627,8 +611,7 @@ export async function handleInboxNew(
 ): Promise<void> {
   const sourceWsId = item.workspace_id;
   if (sourceWsId) void onInboxNew(qc, sourceWsId, item);
-  // A new item in ANY workspace can light the workspace-switcher dot, so
-  // refresh the cross-workspace summary regardless of the active workspace.
+  // Refresh the unread summary even when no inbox list is mounted.
   void onInboxSummaryInvalidate(qc);
   // Moving to in_progress is routine progress (an agent picking the issue
   // up), the same exception the server's delegated-handoff rule makes. The
@@ -736,7 +719,6 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
     qc.invalidateQueries({ queryKey: workspaceKeys.members(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.squads(wsId) });
     qc.invalidateQueries({ queryKey: workspaceKeys.skills(wsId) });
-    qc.invalidateQueries({ queryKey: workspaceKeys.invitations(wsId) });
     qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
     // Mounted for the whole workspace session like the presence queries
     // below, but they do not refetch on window focus, so a hidden page holds
@@ -772,9 +754,6 @@ function invalidateWorkspaceScopedQueries(qc: QueryClient): void {
   // Cross-workspace, so outside the wsId guard: a reconnect may have missed
   // inbox events from any workspace, so re-pull the switcher-dot summary.
   void onInboxSummaryInvalidate(qc);
-  // Account invitations can change while only the socket is disconnected,
-  // with no browser focus or online event to trigger the fallback refetch.
-  qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
   // Per-issue caches are keyed without wsId, so the issueKeys.all(wsId)
   // prefix above does not reach them. They rely entirely on WS events for
   // freshness (staleTime: Infinity), so events missed while disconnected
@@ -921,7 +900,7 @@ export interface RealtimeSyncStores {
  * - Debounce per-prefix prevents rapid-fire refetches (e.g. bulk issue updates)
  * - Precise handlers only for side effects (toast, navigation, self-check)
  *
- * Per-issue events (comments, activity, reactions, subscribers) are handled
+ * Per-issue events (comments, activity, subscribers) are handled
  * both here (invalidation fallback) and by per-page useWSEvent hooks (granular
  * updates). Daemon register events refresh runtimes globally; heartbeats
  * are skipped to avoid excessive refetches.
@@ -941,9 +920,6 @@ export function useRealtimeSync(
   // Captured via ref so the (rare) hasOnboarded change doesn't re-subscribe
   // every WS handler in this effect. The resolver reads `.current` at the
   // moment workspace-loss fires, which is what we want.
-  const hasOnboarded = useHasOnboarded();
-  const hasOnboardedRef = useRef(hasOnboarded);
-  hasOnboardedRef.current = hasOnboarded;
 
   // Main sync: onAny -> refreshMap with debounce
   useEffect(() => {
@@ -1121,29 +1097,13 @@ export function useRealtimeSync(
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: larkKeys.installations(wsId) });
       },
-      slack_installation: () => {
-        const wsId = getCurrentWsId();
-        if (wsId) qc.invalidateQueries({ queryKey: slackKeys.installations(wsId) });
-      },
-      dingtalk_installation: () => {
-        const wsId = getCurrentWsId();
-        if (wsId) qc.invalidateQueries({ queryKey: dingtalkKeys.installations(wsId) });
-      },
       vcs_connection: () => {
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: ["vcs", wsId] });
       },
-      wecom_installation: () => {
-        const wsId = getCurrentWsId();
-        if (wsId) qc.invalidateQueries({ queryKey: wecomKeys.installations(wsId) });
-      },
       weixin_installation: () => {
         const wsId = getCurrentWsId();
         if (wsId) qc.invalidateQueries({ queryKey: weixinKeys.installations(wsId) });
-      },
-      telegram_installation: () => {
-        const wsId = getCurrentWsId();
-        if (wsId) qc.invalidateQueries({ queryKey: telegramKeys.installations(wsId) });
       },
       // Task aggregates follow lifecycle changes. Activity membership,
       // including the presence snapshot, uses the bounded refresh below so it
@@ -1313,8 +1273,6 @@ export function useRealtimeSync(
       "comment:created", "comment:updated", "comment:deleted",
       "comment:resolved", "comment:unresolved",
       "activity:created",
-      "reaction:added", "reaction:removed",
-      "issue_reaction:added", "issue_reaction:removed",
       "subscriber:added", "subscriber:removed",
       "daemon:heartbeat",
       // Chat events are handled explicitly below; do not double-invalidate.
@@ -1714,7 +1672,7 @@ export function useRealtimeSync(
     //
     // `refetchType: "none"` is the load-bearing detail: without it, an
     // active IssueDetail observer would refetch the entire timeline on
-    // every comment / activity / reaction event. The refetch replaces
+    // every comment / activity event. The refetch replaces
     // every entry's reference and busts React.memo on every CommentCard
     // subtree (visible during AI streaming as a flash across all sibling
     // threads, MUL-1941). Inactive observers don't refetch either way;
@@ -1729,7 +1687,7 @@ export function useRealtimeSync(
     };
     // The issue attachment list is the complete file inventory, labelled with
     // each file's comment. Only comment writes bind, rebind or delete comment
-    // files; activity, reactions and resolutions leave it as it is.
+    // files; activity and resolutions leave it as it is.
     const invalidateCommentFiles = (issueId: string) => {
       qc.invalidateQueries({ queryKey: issueKeys.attachments(issueId) });
     };
@@ -1850,34 +1808,6 @@ export function useRealtimeSync(
       }
     });
 
-    const unsubReactionAdded = ws.on("reaction:added", (p) => {
-      const { issue_id } = p as ReactionAddedPayload;
-      if (issue_id) invalidateTimeline(issue_id);
-    });
-
-    const unsubReactionRemoved = ws.on("reaction:removed", (p) => {
-      const { issue_id } = p as ReactionRemovedPayload;
-      if (issue_id) invalidateTimeline(issue_id);
-    });
-
-    // --- Issue-level reactions & subscribers (global fallback) ---
-
-    const unsubIssueReactionAdded = ws.on("issue_reaction:added", (p) => {
-      const { issue_id, reaction, issue_revision } = p as IssueReactionAddedPayload;
-      const wsId = getCurrentWsId();
-      if (issue_id && wsId) {
-        onIssueReactionAdded(qc, wsId, issue_id, reaction, issue_revision);
-      }
-    });
-
-    const unsubIssueReactionRemoved = ws.on("issue_reaction:removed", (p) => {
-      const { issue_id, issue_revision, ...removed } = p as IssueReactionRemovedPayload;
-      const wsId = getCurrentWsId();
-      if (issue_id && wsId) {
-        onIssueReactionRemoved(qc, wsId, issue_id, removed, issue_revision);
-      }
-    });
-
     // The viewer's own subscription changing also moves issues in and out of
     // views filtered by the "subscribed" relation.
     const onSubscriberChanged = (p: SubscriberAddedPayload | SubscriberRemovedPayload) => {
@@ -1897,26 +1827,10 @@ export function useRealtimeSync(
 
     // --- Side-effect handlers (toast, navigation) ---
 
-    // After the current workspace disappears (deleted or we were kicked out),
-    // navigate to another workspace the user still has access to, or to the
-    // create-workspace page. We use a full-page navigation: this reliably
-    // tears down any in-flight queries / subscriptions tied to the dead
-    // workspace without relying on framework-specific routers from here in
-    // core.
-    const relocateAfterWorkspaceLoss = async (lostWsId: string) => {
-      const wsList = await qc.fetchQuery({
-        ...workspaceListOptions(),
-        staleTime: 0,
-      });
-      const remaining = wsList.filter((w) => w.id !== lostWsId);
-      const target = resolvePostAuthDestination(
-        remaining,
-        hasOnboardedRef.current,
-      );
-      if (typeof window !== "undefined") {
-        // eslint-disable-next-line no-restricted-syntax -- in-app path, not an external URL; core has no router to hand it to
-        window.location.assign(target);
-      }
+    // Drop the cached membership and restart the local session after access loss.
+    const reloadPersonalSession = () => {
+      qc.setQueryData(workspaceKeys.list(), []);
+      if (typeof window !== "undefined") window.location.reload();
     };
 
     const unsubWsUpdated = ws.on("workspace:updated", (p) => {
@@ -1925,12 +1839,6 @@ export function useRealtimeSync(
 
     const unsubWsDeleted = ws.on("workspace:deleted", (p) => {
       const { workspace_id } = p as WorkspaceDeletedPayload;
-      // Self-initiated delete: useDeleteWorkspace owns storage cleanup and
-      // navigation (both run after the DELETE resolves). Reacting here too
-      // would race that flow's navigation with a full-page relocate — the
-      // CancelledError + reload combo this guard exists to prevent. This
-      // handler only serves deletes initiated elsewhere (other user/device).
-      if (isWorkspaceDeletePending(workspace_id)) return;
       // Any deleted workspace, not only the current one: its local search
       // copy must not outlive it.
       void forgetLocalSearchIndex(workspace_id);
@@ -1940,9 +1848,9 @@ export function useRealtimeSync(
       const deletedSlug = wsList.find((w) => w.id === workspace_id)?.slug;
       if (deletedSlug) clearWorkspaceStorage(defaultStorage, deletedSlug);
       if (getCurrentWsId() === workspace_id) {
-        logger.warn("current workspace deleted, switching");
+        logger.warn("current workspace deleted, reloading");
         onToast?.("This workspace was deleted", "info");
-        relocateAfterWorkspaceLoss(workspace_id);
+        reloadPersonalSession();
       }
     });
 
@@ -1954,76 +1862,13 @@ export function useRealtimeSync(
         if (lostWsId) void forgetLocalSearchIndex(lostWsId);
         const slug = getCurrentSlug();
         const wsId = getCurrentWsId();
-        if (slug && wsId) {
+        if (slug && wsId && lostWsId === wsId) {
           clearWorkspaceStorage(defaultStorage, slug);
-          logger.warn("removed from workspace, switching");
+          logger.warn("removed from workspace, reloading");
           onToast?.("You were removed from this workspace", "info");
-          relocateAfterWorkspaceLoss(wsId);
+          reloadPersonalSession();
         }
       }
-    });
-
-    const unsubMemberAdded = ws.on("member:added", (p) => {
-      const { member, workspace_name } = p as MemberAddedPayload;
-      const myUserId = authStore.getState().user?.id;
-      if (member.user_id === myUserId) {
-        qc.invalidateQueries({ queryKey: workspaceKeys.list() });
-        qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
-        onToast?.(
-          `You joined ${workspace_name ?? "a workspace"}`,
-          "info",
-        );
-      }
-    });
-
-    // invitation:created — notify the invitee of a new pending invitation
-    const unsubInvitationCreated = ws.on("invitation:created", (p) => {
-      const { workspace_name } = p as InvitationCreatedPayload;
-      qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
-      onToast?.(
-        `You were invited to ${workspace_name ?? "a workspace"}`,
-        "info",
-      );
-    });
-
-    // invitation:accepted / declined / revoked — refresh invitation lists.
-    // The workspace broadcast reaches every online member, so the admin lists
-    // refresh unconditionally. The account-level pending list is gated on the
-    // acting user: only the invitee who concluded the invite (possibly from
-    // another surface or device) needs an immediate refresh even while its
-    // cached list is fresh. Without the gate every accept/decline fanout
-    // refetches the list once per online member. The actor arrives in the frame
-    // envelope (the handler's second argument), not the event payload.
-    const unsubInvitationAccepted = ws.on(
-      "invitation:accepted",
-      (_payload, actorId) => {
-        const currentWsId = getCurrentWsId();
-        if (currentWsId) {
-          qc.invalidateQueries({ queryKey: workspaceKeys.invitations(currentWsId) });
-          qc.invalidateQueries({ queryKey: workspaceKeys.members(currentWsId) });
-        }
-        if (actorId === authStore.getState().user?.id) {
-          qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
-        }
-      },
-    );
-    const unsubInvitationDeclined = ws.on(
-      "invitation:declined",
-      (_payload, actorId) => {
-        const currentWsId = getCurrentWsId();
-        if (currentWsId) {
-          qc.invalidateQueries({ queryKey: workspaceKeys.invitations(currentWsId) });
-          // A declined invitation frees its member or guest slot.
-          qc.invalidateQueries({ queryKey: memberLimitKeys.all(currentWsId) });
-          qc.invalidateQueries({ queryKey: guestLimitKeys.all(currentWsId) });
-        }
-        if (actorId === authStore.getState().user?.id) {
-          qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
-        }
-      },
-    );
-    const unsubInvitationRevoked = ws.on("invitation:revoked", () => {
-      qc.invalidateQueries({ queryKey: workspaceKeys.myInvitations() });
     });
 
     // --- Chat / task events (global, survives ChatWindow unmount) ---
@@ -2486,20 +2331,11 @@ export function useRealtimeSync(
       unsubCommentResolved();
       unsubCommentUnresolved();
       unsubActivityCreated();
-      unsubReactionAdded();
-      unsubReactionRemoved();
-      unsubIssueReactionAdded();
-      unsubIssueReactionRemoved();
       unsubSubscriberAdded();
       unsubSubscriberRemoved();
       unsubWsUpdated();
       unsubWsDeleted();
       unsubMemberRemoved();
-      unsubMemberAdded();
-      unsubInvitationCreated();
-      unsubInvitationAccepted();
-      unsubInvitationDeclined();
-      unsubInvitationRevoked();
       unsubTaskMessage();
       unsubChatMessage();
       unsubChatDone();

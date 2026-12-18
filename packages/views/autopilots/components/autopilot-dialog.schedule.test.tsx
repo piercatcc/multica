@@ -146,11 +146,8 @@ function renderEditDialog(triggers: AutopilotTrigger[]) {
           assignee_type: "agent",
           assignee_id: "agent-1",
           execution_mode: "run_only",
-          subscriber_user_ids: [],
         }}
         triggers={triggers}
-        collaborators={[]}
-        canManageAccess={false}
       />
     </QueryClientProvider>,
   );

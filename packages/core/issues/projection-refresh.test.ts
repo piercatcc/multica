@@ -106,7 +106,6 @@ describe("coalesced refresh of issue projections", () => {
     const activity = observe([...projectKeys.activity(WS_ID, projectId), 30], {}, async () => ({}));
     // Not about the project's issues, or about another project.
     const members = observe(projectKeys.members(WS_ID, projectId), [], async () => []);
-    const subscription = observe(projectKeys.subscription(WS_ID, projectId), {}, async () => ({}));
     const resources = observe([...projectKeys.detail(WS_ID, projectId), "resources"], [], async () => []);
     const overview = observe(projectKeys.privateOverview(WS_ID), { projects: [] }, async () => ({ projects: [] }));
     const otherDetail = observe(projectKeys.detail(WS_ID, "project-2"), {}, async () => ({}));
@@ -120,7 +119,7 @@ describe("coalesced refresh of issue projections", () => {
     expect(list.fn).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(COALESCED_REFRESH_WINDOW_MS);
     for (const refreshed of [list, detail, progress, activity]) expect(refreshed.fn).toHaveBeenCalledTimes(1);
-    for (const untouched of [members, subscription, resources, overview, otherDetail, otherProgress]) {
+    for (const untouched of [members, resources, overview, otherDetail, otherProgress]) {
       expect(untouched.fn).not.toHaveBeenCalled();
     }
   });

@@ -22,8 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/imagemetadata"
-	"github.com/multica-ai/multica/server/internal/projectaccess"
-	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/thumbnail"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -479,7 +477,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 
 	// If workspace context is available, validate membership before uploading.
 	if workspaceID != "" {
-		member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
+		_, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
 		if err != nil {
 			writeError(w, http.StatusForbidden, "not a member of this workspace")
 			return
@@ -611,17 +609,6 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 			params.ChatSessionID = task.ChatSessionID
 		}
 
-		// Every field is validated; check the storage limit before writing
-		// the object, so a refused upload stores nothing.
-		if err := h.storageQuota().Admit(r.Context(), params.WorkspaceID, params.SizeBytes, service.StorageSourceUpload); err != nil {
-			// The role read with membership above decides, so a failed
-			// second lookup cannot show a guest the workspace's usage.
-			if !writeStorageLimitReached(w, err, !projectaccess.IsGuestRole(member.Role)) {
-				writeError(w, http.StatusInternalServerError, "upload failed")
-			}
-			return
-		}
-
 		if dimensions, ok := imagemetadata.Dimensions(data); ok {
 			params.Width = pgtype.Int4{Int32: dimensions.Width, Valid: true}
 			params.Height = pgtype.Int4{Int32: dimensions.Height, Valid: true}
@@ -691,10 +678,9 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 					WorkspaceID: att.WorkspaceID,
 				}); loadErr == nil {
 					commentID := uuidToString(comment.ID)
-					reactions := h.groupReactions(r, []pgtype.UUID{comment.ID})
 					attachments := h.groupAttachments(r, []pgtype.UUID{comment.ID})
 					h.publish(protocol.EventCommentUpdated, workspaceID, uploaderType, uploaderID, map[string]any{
-						"comment": commentToResponse(comment, reactions[commentID], attachments[commentID]),
+						"comment": commentToResponse(comment, nil, attachments[commentID]),
 					})
 				}
 			}
@@ -1700,10 +1686,9 @@ func (h *Handler) DeleteAttachment(w http.ResponseWriter, r *http.Request) {
 			WorkspaceID: att.WorkspaceID,
 		}); loadErr == nil {
 			commentID := uuidToString(comment.ID)
-			reactions := h.groupReactions(r, []pgtype.UUID{comment.ID})
 			attachments := h.groupAttachments(r, []pgtype.UUID{comment.ID})
 			h.publish(protocol.EventCommentUpdated, workspaceID, "member", userID, map[string]any{
-				"comment": commentToResponse(comment, reactions[commentID], attachments[commentID]),
+				"comment": commentToResponse(comment, nil, attachments[commentID]),
 			})
 		}
 	}
@@ -1818,4 +1803,38 @@ func (h *Handler) deleteS3Objects(ctx context.Context, urls []string) {
 		}
 	}
 	h.Storage.DeleteKeys(ctx, keys)
+}
+
+// storedObjectKeys maps attachment URLs to the storage keys behind them,
+// thumbnails included, the way deleteS3Objects does.
+func (h *Handler) storedObjectKeys(urls []string) []string {
+	if h.Storage == nil {
+		return nil
+	}
+	keys := make([]string, 0, len(urls))
+	for _, u := range urls {
+		key := h.Storage.KeyFromURL(u)
+		if key == "" {
+			continue
+		}
+		keys = append(keys, key)
+		if thumbKey, ok := thumbnail.StorageKey(key); ok {
+			keys = append(keys, thumbKey)
+		}
+	}
+	return keys
+}
+
+// deleteStoredObjects deletes keys and, unlike deleteS3Objects, reports a
+// failure, so the cleanup keeps them pending and retries. Both bundled
+// backends report one; a storage without DeleteObjects is best-effort.
+func (h *Handler) deleteStoredObjects(ctx context.Context, keys []string) error {
+	if h.Storage == nil || len(keys) == 0 {
+		return nil
+	}
+	if store, ok := h.Storage.(storage.PrefixStorage); ok {
+		return store.DeleteObjects(ctx, keys)
+	}
+	h.Storage.DeleteKeys(ctx, keys)
+	return nil
 }

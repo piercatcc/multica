@@ -4,29 +4,27 @@ Multica is a task management platform where people and agents collaborate on iss
 
 ## Scope and On-Demand References
 
-- Before editing `apps/mobile/`, read [apps/mobile/AGENTS.md](apps/mobile/AGENTS.md).
-- For naming, i18n glossary, or Chinese UI/docs copy, read [conventions.mdx](apps/docs/content/docs/developers/conventions.mdx) and [conventions.zh.mdx](apps/docs/content/docs/developers/conventions.zh.mdx).
+- For naming, i18n glossary, or Chinese UI/docs copy, read [conventions.mdx](docs/conventions.mdx) and [conventions.zh.mdx](docs/conventions.zh.mdx).
 - For layout-changing UI motion (overlays, expand/collapse, list rows, drag and drop, content switches, indicators, value feedback), read [packages/ui/docs/motion.md](packages/ui/docs/motion.md) and attach a GIF + `scripts/motion/capture.mjs` output to the PR.
 - To draw a missing icon in `@multica/ui/icons`, follow `.agents/skills/multica-icons/SKILL.md`.
 - When superseding a community PR or crediting an external contributor, add their ID-based GitHub noreply `Co-authored-by:` trailer to a branch commit via `scripts/co-author` (not only the PR description); see [CONTRIBUTING.md](CONTRIBUTING.md#crediting-co-authors).
 
 ## Package Boundaries
 
-Dependency direction is `views -> core + ui` (`core` and `ui` stay independent); `apps/web` and `apps/desktop` own framework/Electron wiring; `apps/mobile` is independent and imports only types and pure utility subpaths from `@multica/core`. ESLint enforces the `packages/core`, `packages/ui`, `packages/views`, and `apps/mobile` import/store/storage rules.
+Dependency direction is `views -> core + ui` (`core` and `ui` stay independent); `apps/web` and `apps/desktop` own framework/Electron wiring. ESLint enforces the `packages/core`, `packages/ui`, and `packages/views` import/store/storage rules.
 
 - Extract logic shared by web and desktop into `packages/core` or `packages/views`; inject platform UI through props/slots and wire shared features into both web routes and the desktop router/overlay.
-- Keep `apps/docs/content/docs/developers/conventions*.mdx` (all locales) in sync when changing package boundaries.
+- Keep `docs/conventions*.mdx` (all locales) in sync when changing package boundaries.
 - Pre-workspace routes use a single word or `/{noun}/{verb}` (no hyphenated root paths). When changing reserved slugs, update `server/internal/handler/reserved_slugs.json`, run `pnpm generate:reserved-slugs`, and commit `packages/core/paths/reserved-slugs.ts`.
 
 ## Verification
 
 Run from repo root (`make up`/`make down` manage worktree environments via `.env.worktree`; run `make sqlc` after SQL changes):
 
-- Frontend (excluding mobile): `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm check:ui-tokens`
+- Frontend: `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm check:ui-tokens`
 - `.github/` or `scripts/`: `pnpm test:scripts` (plus `bash scripts/<name>.test.sh` for edited shell scripts)
 - Go backend: `make test` (or `cd server && go test ./internal/migrations ./cmd/migrate` for migrations)
 - Combined: `make check`; E2E: `pnpm exec playwright test`
-- Mobile: `pnpm --filter @multica/mobile typecheck && pnpm --filter @multica/mobile lint && pnpm --filter @multica/mobile test`
 
 ## Non-Enforceable Invariants
 
@@ -59,8 +57,8 @@ Run from repo root (`make up`/`make down` manage worktree environments via `.env
 - Default tests must never resolve or execute user-installed agent CLIs (pass fake/missing paths; add new default CLI names to `scripts/agent-cli-command-names.txt`). Real-agent smoke tests require `-tags=agentintegration` and `MULTICA_RUN_REAL_AGENT_SMOKE=1` and explicit authorization.
 
 ### Docs Sync & Feature Flags
-- When changing user-visible behavior, a setting, a default, a shortcut, or an entry point, `rg` `apps/docs/content/docs` for the feature name and old terms, and update every affected page across all locale siblings in the same PR.
-- Exception (PR #11111): do **not** document features gated behind a default-off flag in `server/internal/featureflags/keys.go` (permanently enabled compat keys excluded) in `apps/docs/content/docs/` or `README*.md`; note why in the PR description, and add all-locale docs when flipping the flag default-on / GA.
+- When changing user-visible behavior, a setting, a default, a shortcut, or an entry point, `rg` `docs` for the feature name and old terms, and update every affected page across all locale siblings in the same PR.
+- Exception (PR #11111): do **not** document features gated behind a default-off flag in `server/internal/featureflags/keys.go` (permanently enabled compat keys excluded) in `docs/` or `README*.md`; note why in the PR description, and add all-locale docs when flipping the flag default-on / GA.
 
 ## Public Repository Writing
 

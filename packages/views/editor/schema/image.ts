@@ -1,6 +1,5 @@
 /**
- * image node schema and Markdown codec, without the React NodeView, so the
- * collaboration server can parse and serialize documents in Node.
+ * image node schema and Markdown codec, independent of the React NodeView.
  */
 import Image from "@tiptap/extension-image";
 import { escapeMarkdownLabel } from "../utils/escape-markdown-label";

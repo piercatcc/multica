@@ -176,7 +176,7 @@ describe("useChatSessionPrefetch", () => {
     expect(qc.getQueryData(chatKeys.messagesPage("s3"))).toBeDefined();
   });
 
-  it("warms chat app requests when the Composio feature flag is enabled", async () => {
+  it("warms chat app requests when the connected apps feature flag is enabled", async () => {
     featureState.appRequests = true;
     setup(sessions.slice(0, 2), "s1");
 

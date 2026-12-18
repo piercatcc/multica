@@ -63,12 +63,8 @@ export function resolveRemoteApiUrl(env: RuntimeEnv): string | undefined {
   return undefined;
 }
 
-export function resolveDocsUrl(env: RuntimeEnv): string | undefined {
-  return cleanHttpUrl(env.DOCS_URL);
-}
-
 // Dev-only fallbacks: `next dev` runs on a developer machine, where the
-// conventional localhost backend/docs ports are safe to assume when nothing
+// conventional localhost backend port is safe to assume when nothing
 // is configured. Builds and the runtime proxy keep the strict resolvers so a
 // prebuilt image never guesses an origin (#4787).
 export function resolveDevRemoteApiUrl(env: RuntimeEnv): string {
@@ -84,10 +80,6 @@ export function resolveDevRemoteApiUrl(env: RuntimeEnv): string {
     env.SERVER_PORT?.trim() ||
     "8080";
   return `http://localhost:${backendPort}`;
-}
-
-export function resolveDevDocsUrl(env: RuntimeEnv): string {
-  return resolveDocsUrl(env) ?? "http://localhost:4000";
 }
 
 // Same strictness as the server-side resolver above. A relative or otherwise
@@ -111,14 +103,6 @@ export function runtimeRewriteDestination(
   pathname: string,
   env: RuntimeEnv,
 ): string | undefined {
-  const docsUrl = resolveDocsUrl(env);
-  if (pathname === "/docs") {
-    return docsUrl ? appendPath(docsUrl, "/docs") : undefined;
-  }
-  if (pathname.startsWith("/docs/")) {
-    return docsUrl ? appendPath(docsUrl, pathname) : undefined;
-  }
-
   const remoteApiUrl = resolveRemoteApiUrl(env);
   if (!remoteApiUrl) return undefined;
 
@@ -128,7 +112,7 @@ export function runtimeRewriteDestination(
   if (pathname === "/api" || pathname.startsWith("/api/")) {
     return appendPath(remoteApiUrl, pathname);
   }
-  if (pathname === "/ws" || pathname === "/collab") {
+  if (pathname === "/ws") {
     return appendPath(remoteApiUrl, pathname);
   }
   // `multica setup self-host` probes `{server-url}/health` and treats any
@@ -145,7 +129,7 @@ export function runtimeRewriteDestination(
   if (isBackendOAuthPath(pathname)) {
     return appendPath(remoteApiUrl, pathname);
   }
-  if (isBackendAuthPath(pathname)) {
+  if (pathname === "/auth/cli-login" || (pathname === "/auth/local" && isLocalApi(remoteApiUrl))) {
     return appendPath(remoteApiUrl, pathname);
   }
 
@@ -172,12 +156,11 @@ function isBackendOAuthPath(pathname: string): boolean {
   );
 }
 
-function isBackendAuthPath(pathname: string): boolean {
-  if (pathname === "/auth/callback") return false;
-  if (pathname.startsWith("/auth/callback/")) return false;
-  if (pathname === "/auth/hg-sso/callback") return false;
-  if (pathname.startsWith("/auth/hg-sso/callback/")) return false;
-  return pathname === "/auth" || pathname.startsWith("/auth/");
+export function isLocalApi(base: string): boolean {
+  const url = new URL(base);
+  return ["http:", "https:"].includes(url.protocol) &&
+    !url.username && !url.password &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 }
 
 // `/ws` is appended to the api base's PATH, not to its origin, and that is

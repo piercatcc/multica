@@ -48,6 +48,8 @@ vi.mock("@/platform/navigation", () => ({
   routeContentLinkPath: vi.fn(),
 }));
 
+vi.mock("@multica/core/permissions", () => ({ useIsGuest: () => false }));
+
 vi.mock("@multica/core/paths", () => ({
   WorkspaceSlugProvider: ({ children }: { children: ReactNode }) => (
     <>{children}</>
@@ -116,14 +118,8 @@ vi.mock("@multica/views/search", () => ({
 vi.mock("@multica/views/chat/floating-chat", () => ({
   FloatingChat: () => <div data-testid="floating-chat" />,
 }));
-vi.mock("@multica/views/star-prompt", () => ({
-  StarPrompt: () => <div data-testid="star-prompt" />,
-}));
-vi.mock("@multica/views/whats-new", () => ({ WhatsNewDeck: () => null }));
-vi.mock("@multica/views/billing", () => ({ WorkspaceTrialNotices: () => null }));
 
 vi.mock("./tab-bar", () => ({ TabBar: () => null }));
-vi.mock("./window-overlay", () => ({ WindowOverlay: () => null }));
 vi.mock("./tab-content", () => ({
   TabContent: () => <div data-testid="tab-content" />,
 }));
@@ -173,7 +169,6 @@ describe("DesktopShell workspace gating", () => {
     expect(queryByTestId("global-shortcuts")).not.toBeNull();
     expect(queryByTestId("modal-registry")).not.toBeNull();
     expect(queryByTestId("floating-chat")).not.toBeNull();
-    expect(queryByTestId("star-prompt")).not.toBeNull();
     expect(queryByRole("status", { name: /loading workspace/i })).toBeNull();
   });
 

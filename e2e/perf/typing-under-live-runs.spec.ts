@@ -55,8 +55,8 @@ const workspace = {
 
 const me = {
   id: fx.USER_ID, name: "Perf User", email: "perf@example.test", avatar_url: null,
-  language: null, onboarded_at: "2026-09-01T00:00:00Z",
-  onboarding_questionnaire: { source: "other" },
+  language: null,
+
   created_at: "2026-09-01T00:00:00Z", updated_at: "2026-09-01T00:00:00Z",
 };
 
@@ -99,7 +99,7 @@ function responseFor(pathname: string): unknown | undefined {
     case "/api/inbox/archived/page": return { items: [], next_cursor: null, has_more: false };
     case `/api/inbox/issues/${fx.ISSUE_ID}/read`: return { count: 0 };
     case "/api/agents": case "/api/runtimes": case "/api/squads":
-    case "/api/agent-task-snapshot": case "/api/invitations": case "/api/inbox":
+    case "/api/agent-task-snapshot": case "/api/inbox":
     case "/api/inbox/unread-summary": case "/api/pins": case "/api/chat/sessions":
       return [];
     case "/api/chat/pending-tasks/has-any": return { has_pending: false };
@@ -115,8 +115,6 @@ function responseFor(pathname: string): unknown | undefined {
     case `/api/issues/${fx.ISSUE_ID}/duplicates`: return { duplicate_of: null, duplicates: [] };
     case `/api/issues/${fx.ISSUE_ID}/environments`:
       return { environments: [], configs: [], pending_starts: [], failed_starts: [] };
-    // No live session: the description edits locally, as with no collab server.
-    case `/api/issues/${fx.ISSUE_ID}/collab-ticket`: return { enabled: false };
     // Typing debounces a trigger preview. It is part of the cost being
     // measured, so it is answered rather than blocked.
     case `/api/issues/${fx.ISSUE_ID}/comments/trigger-preview`:
@@ -126,7 +124,7 @@ function responseFor(pathname: string): unknown | undefined {
     case `/api/issues/${fx.ISSUE_ID}`: return issue;
     case `/api/issues/${fx.ISSUE_ID}/timeline`: return fx.buildTimelineEntries();
     case `/api/issues/${fx.ISSUE_ID}/task-runs`: return fx.buildTaskRuns();
-    case `/api/issues/${fx.ISSUE_ID}/subscribers`:
+    case `/api/issues/${fx.ISSUE_ID}/subscription`:
     case `/api/issues/${fx.ISSUE_ID}/wakeups`:
     case `/api/issues/${fx.ISSUE_ID}/attachments`: return [];
     case `/api/issues/${fx.ISSUE_ID}/labels`: return { labels: [] };

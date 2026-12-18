@@ -6,7 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/storage"
 )
@@ -24,21 +23,10 @@ type AppConfig struct {
 	// API endpoint or a freshly signed download_url instead (MUL-3254).
 	// Omitted when false so older clients see the previous shape.
 	CdnSigned bool `json:"cdn_signed,omitempty"`
-	// Public auth config consumed by the web app at runtime so self-hosted
-	// deployments do not need to rebuild the frontend image when operators
-	// toggle signup or wire Google OAuth.
-	AllowSignup    bool   `json:"allow_signup"`
-	GoogleClientID string `json:"google_client_id,omitempty"`
 	// AllowPrivateCliCallback mirrors ALLOW_PRIVATE_CLI_CALLBACK so self-hosted
 	// deployments on a private LAN can explicitly opt in to RFC 1918 IPv4 CLI
 	// callbacks. Omitted when false so loopback-only remains the safe default.
 	AllowPrivateCliCallback bool `json:"allow_private_cli_callback,omitempty"`
-	// WorkspaceCreationDisabled mirrors the server-side
-	// DISABLE_WORKSPACE_CREATION env var so the UI can hide every
-	// "Create workspace" affordance on self-hosted instances. Omitted
-	// from the JSON when false to keep responses identical to the
-	// previous shape for the common managed-cloud case (#3433).
-	WorkspaceCreationDisabled bool `json:"workspace_creation_disabled,omitempty"`
 	// Public daemon setup config consumed by the web app at runtime so
 	// self-hosted instances can show `multica setup self-host` commands
 	// with the operator's own domains instead of Multica Cloud defaults.
@@ -56,21 +44,6 @@ type AppConfig struct {
 	// false so the managed-cloud response keeps its previous shape; the UI
 	// defaults absent to false (hidden).
 	VCSIntegrationAvailable bool `json:"vcs_integration_available,omitempty"`
-
-	// ThemeStoreEnabled tells the app it can browse and install community
-	// themes through /api/theme-store. Omitted when the store could not start
-	// (an invalid MULTICA_THEME_REGISTRY_URL), and older servers omit it too,
-	// so the app shows no Browse entry and makes no store requests.
-	ThemeStoreEnabled bool `json:"theme_store_enabled,omitempty"`
-
-	// PostHog public config for the frontend. The key is the same Project
-	// API Key the backend uses; returning it here (instead of baking it
-	// into the frontend bundle via NEXT_PUBLIC_*) means self-hosted
-	// instances — whose server returns an empty key — automatically
-	// disable frontend event shipping too.
-	PosthogKey           string `json:"posthog_key"`
-	PosthogHost          string `json:"posthog_host"`
-	AnalyticsEnvironment string `json:"analytics_environment"`
 
 	// FeatureFlags exposes only frontend-safe boolean decisions. Do not dump
 	// raw rules here: /api/config is public and may be called anonymously.
@@ -128,10 +101,7 @@ type AppConfig struct {
 	ServerVersion string `json:"server_version,omitempty"`
 }
 
-// GetConfig is mounted on the public (unauthenticated) route group because
-// the web app calls it before login to decide whether to render the Google
-// sign-in button and signup UI. Only add fields here that are safe to expose
-// to anonymous callers — never user- or tenant-scoped data.
+// GetConfig returns only public configuration.
 func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config := AppConfig{
 		// A property of this build, not of the deployment: if this code is
@@ -143,10 +113,7 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		IssueBlockersSupported:             true,
 		CommentDeleteKeepRepliesSupported:  true,
 		IssueBatchOpsSupported:             true,
-		AllowSignup:                        os.Getenv("ALLOW_SIGNUP") != "false",
-		GoogleClientID:                     os.Getenv("GOOGLE_CLIENT_ID"),
 		AllowPrivateCliCallback:            os.Getenv("ALLOW_PRIVATE_CLI_CALLBACK") == "true",
-		WorkspaceCreationDisabled:          os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
 	}
 	if h.Storage != nil {
 		config.CdnDomain = h.Storage.CdnDomain()
@@ -159,10 +126,10 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	config.DaemonServerURL, config.DaemonAppURL = daemonSetupURLsFromEnv()
 	config.DaemonSetupTarget = "self_host"
 	config.VCSIntegrationAvailable = h.cfg.VCSIntegrationEnabled
-	config.ThemeStoreEnabled = h.ThemeStore != nil
 	config.FeatureFlags = featureflags.EvaluateFrontendPublicFlags(r.Context(), h.FeatureFlags)
-	config.FeatureFlags[WorkspaceGuestsConfigKey] = h.guestsReleased(r.Context())
-	config.FeatureFlags[SkillMemberAccessConfigKey] = h.skillAccessReleased(r.Context())
+	if h.ConnectedApps == nil {
+		config.FeatureFlags[featureflags.ConnectedApps] = false
+	}
 	// Only surface the build version on self-hosted deployments. The managed
 	// cloud is continuously deployed and its users can't choose the build, so
 	// the Help popover's version row would just be noise there (MUL-4108).
@@ -170,17 +137,6 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		config.ServerVersion = h.cfg.ServerVersion
 	} else {
 		config.DaemonSetupTarget = "cloud"
-	}
-
-	// Re-read from env on every request so operators can rotate keys via
-	// secret refresh without a server restart.
-	if v := os.Getenv("ANALYTICS_DISABLED"); v != "true" && v != "1" {
-		config.PosthogKey = os.Getenv("POSTHOG_API_KEY")
-		config.PosthogHost = os.Getenv("POSTHOG_HOST")
-		config.AnalyticsEnvironment = analytics.EnvironmentFromEnv()
-		if config.PosthogHost == "" && config.PosthogKey != "" {
-			config.PosthogHost = "https://us.i.posthog.com"
-		}
 	}
 
 	writeJSON(w, http.StatusOK, config)

@@ -58,7 +58,6 @@ import { ProviderLogo } from "./provider-logo";
 import { UsageSection } from "./usage-section";
 import { RateLimitSection } from "./rate-limit-section";
 import { DeleteRuntimeDialog } from "./delete-runtime-dialog";
-import { RuntimeAccessEditor, RuntimeAccessReadout } from "./runtime-access-editor";
 import { RuntimeConcurrencyField } from "./runtime-concurrency-field";
 import { DeleteRuntimeProfileDialog } from "./delete-runtime-profile-dialog";
 import { runtimeRowLabel } from "./runtime-machines";
@@ -197,7 +196,6 @@ export function RuntimeDetail({
             ownerMember={ownerMember}
             device={device}
             cliVersion={cliVersion}
-            canEditVisibility={!!isRuntimeOwner}
             canEditRuntime={!!canEditRuntime}
           />
         }
@@ -319,7 +317,6 @@ function RuntimeProperties({
   ownerMember,
   device,
   cliVersion,
-  canEditVisibility,
   canEditRuntime,
 }: {
   runtime: AgentRuntime;
@@ -333,7 +330,6 @@ function RuntimeProperties({
    * the owner's call, so a workspace admin sees the read-only chip even
    * though they may still rename or delete the runtime.
    */
-  canEditVisibility: boolean;
   /** Runtime owner or workspace admin; gates the concurrency cap. */
   canEditRuntime: boolean;
 }) {
@@ -391,15 +387,6 @@ function RuntimeProperties({
             <span className="truncate font-mono">{daemonShort}</span>
           </ObjectProperty>
         )}
-      </ObjectPanelSection>
-      <ObjectPanelSection title={t(($) => $.detail.diagnostics_visibility)}>
-        <div className="pr-0.5 pt-1">
-          {canEditVisibility ? (
-            <RuntimeAccessEditor runtime={runtime} />
-          ) : (
-            <RuntimeAccessReadout runtime={runtime} />
-          )}
-        </div>
       </ObjectPanelSection>
       <ObjectPanelSection title={t(($) => $.detail.concurrency_title)}>
         <div className="pr-0.5 pt-1">

@@ -34,45 +34,6 @@
     "doc": "文档",
     "docFolder": "文件夹"
   },
-  "help": {
-    "trigger": "帮助",
-    "download_desktop": "桌面端",
-    "docs": "帮助文档",
-    "changelog": "更新日志",
-    "discord": "Discord",
-    "star_on_github": "在 GitHub 上 Star",
-    "feedback": "反馈",
-    "server_version": "服务器版本 {{version}}"
-  },
-  "whats_new": {
-    "trigger": "新功能",
-    "panel": {
-      "title": "新功能",
-      "close": "关闭",
-      "new": "未读",
-      "release_notes": "v{{version}} 更新日志",
-      "full_changelog": "完整更新日志"
-    },
-    "action": {
-      "try": "试一下",
-      "open": "前往",
-      "learn_more": "了解更多"
-    },
-    "deck": {
-      "tag": "新功能",
-      "next": "下一条",
-      "done": "知道了",
-      "page": "第 {{current}} 条，共 {{total}} 条"
-    }
-  },
-  "star_prompt": {
-    "title_other": "{{agent}} 已经完成了 {{count}} 个任务",
-    "body": "如果 Multica 帮上了忙，在 GitHub 上点个 Star，能让更多团队发现它。",
-    "star": "Star",
-    "star_label": "在 GitHub 上给 Multica 点 Star",
-    "later": "以后再说",
-    "close": "关闭"
-  },
   "workspace_loader": {
     "loading_workspace": "正在加载工作区...",
     "loading_named_prefix": "正在加载"
@@ -86,10 +47,6 @@
   },
   "sidebar": {
     "unpin_tooltip": "取消固定",
-    "workspaces_label": "工作区",
-    "create_workspace": "创建工作区",
-    "pending_invitations_label": "待处理的邀请",
-    "log_out": "退出登录",
     "new_issue": "新建任务",
     "pinned_label": "固定",
     "show_more_pins": "再显示 {{count}} 项...",
@@ -97,31 +54,20 @@
   },
   "spaces": {
     "work": "工作",
-    "team": "团队"
+    "team": "智能体"
   },
   "rail": {
     "label": "应用导航",
-    "sheet_description": "切换视图和工作区。",
+    "sheet_description": "切换视图。",
     "work": "工作",
-    "team": "团队",
+    "team": "智能体",
     "chat": "聊天",
     "autopilots": "自动化",
-    "switch_workspace": "切换工作区",
-    "pin_workspace": "固定工作区",
-    "unpin_workspace": "取消固定工作区",
-    "open_in_new_window": "在新窗口打开",
-    "open_in_new_window_click": "点击",
-    "open_in_other_window": "已在其他窗口打开",
-    "in_other_window": "其他窗口",
-    "all_workspaces_open": "所有工作区都已在窗口中打开",
     "copy_link": "复制链接",
     "link_copied": "链接已复制",
-    "workspace_settings": "工作区设置",
     "mark_all_read": "全部标为已读",
     "mark_all_read_failed": "全部标为已读失败",
     "reset_order": "恢复默认顺序",
-    "copy_workspace_link": "复制工作区链接",
-    "workspace_meta_other": "{{slug}} · {{count}} 位成员",
     "docs": "知识库"
   },
   "bottom_bar": {
@@ -188,11 +134,7 @@
       "pinned_settings": "固定显示",
       "views_settings": "视图显示",
       "views_builtin": "内置视图",
-      "views_show_count": "数量",
-      "guest_badge": "访客",
-      "guest_badge_hint": "你可以查看和评论分享给你的项目。",
-      "involved": "我参与的",
-      "shared_projects": "分享给你的项目"
+      "views_show_count": "数量"
     },
     "team": {
       "new_agent": "新建智能体",
@@ -203,12 +145,9 @@
       "show_fewer_agents": "收起",
       "running_tasks_other": "{{count}} 个运行中",
       "all_agents": "全部智能体",
-      "my_agents": "我的智能体",
-      "squads_and_members": "小队与成员",
       "members_other": "{{count}} 位成员",
       "resources": "资源",
       "runtimes_online_other": "{{count}} 个在线",
-      "invite_member": "邀请成员",
       "open_issue": "打开 {{identifier}}"
     },
     "autopilots": {
@@ -257,7 +196,6 @@
     "properties": "属性"
   },
   "feature_intro": {
-    "read_docs": "阅读文档",
     "carousel": "轮播",
     "slide": "卡片",
     "slide_position": "第 {{current}} 张，共 {{total}} 张",

@@ -369,7 +369,6 @@ func TestPlatformSkillDescriptionNamesEveryDomain(t *testing.T) {
 		"references/runtimes.md":     "runtime",
 		"references/environments.md": "local environment",
 		"references/skill-import.md": "skill import",
-		"references/themes.md":       "theme",
 		"references/inbox.md":        "inbox",
 		"references/docs.md":         "docs",
 	}
@@ -446,7 +445,6 @@ func TestPlatformSkillCoversPlatformContracts(t *testing.T) {
 				"references/runtimes.md",
 				"references/environments.md",
 				"references/skill-import.md",
-				"references/themes.md",
 				"references/inbox.md",
 				"references/docs.md",
 				// Invariants deduplicated out of the eight merged bodies. Each
@@ -805,25 +803,6 @@ func TestPlatformSkillCoversPlatformContracts(t *testing.T) {
 				"Project resources are durable and affect future tasks",
 				"github_repo.resource_ref.url",
 				"resource_ref.ref",
-			},
-		},
-		{
-			// MUL-9248: theme knowledge ships here instead of riding in a
-			// per-request prompt, so any agent can build one from any chat
-			// or issue. The checker gate and the two delivery paths are what
-			// make a delivered theme installable; losing either strands it.
-			file: "references/themes.md",
-			want: []string{
-				"docs/theming.md",
-				"scripts/theme-check.mjs",
-				"Deliver only when it reports **0 errors**",
-				"~/Library/Application Support/Multica/themes",
-				"%APPDATA%\\Multica\\themes",
-				"~/.config/Multica/themes",
-				"does not switch to it",
-				"every save to the theme in use applies",
-				"**Import theme**",
-				"multica attachment upload <path>",
 			},
 		},
 		{

@@ -14,7 +14,7 @@ import { createDesktopLocaleAdapter } from "@/platform/i18n-adapter";
 import { DesktopShell } from "./desktop-layout";
 
 const stamp = "2026-11-14T00:00:00Z";
-const workspaces = ["a", "b"].map((key) => ({
+const workspaces = ["a"].map((key) => ({
   id: `workspace-${key}`,
   slug: `synthetic-${key}`,
   name: `Workspace ${key.toUpperCase()}`,
@@ -66,12 +66,12 @@ const TEST_TIMEOUT = 60_000;
 
 function payloadFor(path: string, workspace: string): unknown {
   if (path === "/api/config") {
-    return { feature_flags: {}, allow_signup: false };
+    return { feature_flags: {} };
   }
   if (path === "/api/me") return {
     id: "synthetic-user", name: "Synthetic user", email: "synthetic@example.test",
-    onboarded_at: stamp, onboarding_questionnaire: { source: "other" },
-    star_prompt_starred_at: stamp,
+
+
   };
   if (path === "/api/workspaces") return workspaces;
   if (path === "/api/issues/search") return { issues: [issue(workspace === "synthetic-b" ? "b" : "a")] };
@@ -116,7 +116,8 @@ function ReadyShell() {
   queryClient = useQueryClient();
   useEffect(() => {
     if (!user || !data?.length || ready) return;
-    useTabStore.getState().switchWorkspace("synthetic-a", "/synthetic-a/projects");
+    useTabStore.getState().switchWorkspace("synthetic-a");
+    useTabStore.getState().navigateActiveSession("/synthetic-a/projects");
     setReady(true);
   }, [user, data, ready]);
   return ready ? <DesktopShell /> : null;
@@ -137,12 +138,14 @@ async function notify(workspace: string) {
       listener({ slug: workspace, issueKey: workspace === "synthetic-b" ? "B-1" : "A-1" });
     }
   });
+  if (workspace === "synthetic-b") return;
   await waitFor(() => expect(getAppRouter().state.location.pathname).toMatch(new RegExp(`^/${workspace}/(inbox|issues/)`)), NETWORK_WAIT);
 }
 
 async function mountShell() {
   render(
     <CoreProvider apiBaseUrl={baseUrl} wsUrl={baseUrl.replace("http", "ws") + "/ws"}
+      desktopLogin={async () => ({ token: "local-token", user: payloadFor("/api/me", "") })}
       locale="en" resources={RESOURCES} identity={{ platform: "desktop", os: "macos" }}
       localeAdapter={createDesktopLocaleAdapter("en")}>
       <ReadyShell />
@@ -194,59 +197,38 @@ afterAll(async () => {
   await new Promise<void>((resolve) => server.close(() => resolve()));
 });
 
-it("resets completed search rows through a native notification workspace switch", async () => {
+it("ignores a foreign notification without resetting the personal search", async () => {
   await mountShell();
   await openSearch();
   fireEvent.change(input(), { target: { value: "alpha" } });
   await screen.findByRole("option", { name: /Alpha A result/ }, NETWORK_WAIT);
   await notify("synthetic-b");
-  expect(input()).toHaveValue("");
-  expect(screen.queryByRole("option", { name: /Alpha A result/ })).not.toBeInTheDocument();
-  fireEvent.change(input(), { target: { value: "alpha" } });
-  await screen.findByRole("option", { name: /Alpha B result/ }, NETWORK_WAIT);
-  expect(requests.some((request) => request.path === "/api/issues/search" && request.workspace === "synthetic-b")).toBe(true);
-  fireEvent.keyDown(input(), { key: "ArrowDown" });
-  fireEvent.keyDown(input(), { key: "ArrowUp" });
-  expect(screen.getByRole("option", { name: /Alpha B result/ })).toHaveAttribute("aria-selected", "true");
-  fireEvent.keyDown(input(), { key: "Enter" });
-  await waitFor(() => expect(getAppRouter().state.location.pathname).toBe("/synthetic-b/issues/B-1"), NETWORK_WAIT);
+  expect(input()).toHaveValue("alpha");
+  expect(getAppRouter().state.location.pathname).toBe("/synthetic-a/projects");
+  expect(requests.some(({ workspace }) => workspace === "synthetic-b")).toBe(false);
 }, TEST_TIMEOUT);
 
-it("cancels an in-flight search when the production router switches workspace", async () => {
+it("preserves an in-flight search when a foreign notification arrives", async () => {
   await mountShell();
   await openSearch();
   holdQuery = "alpha held";
   fireEvent.change(input(), { target: { value: holdQuery } });
-  // Issues, projects and docs: one held search request each. Docs search runs
-  // on its own debounce, so waiting for only the first two raced its arrival.
   await waitFor(() => expect(held.length).toBe(3), NETWORK_WAIT);
   await notify("synthetic-b");
   await act(async () => {
     for (const { response, payload } of held.splice(0)) response.end(JSON.stringify(payload));
   });
-  expect(input()).toHaveValue("");
-  expect(screen.queryByRole("option", { name: /Alpha A result/ })).not.toBeInTheDocument();
-  fireEvent.change(input(), { target: { value: "alpha" } });
-  await screen.findByRole("option", { name: /Alpha B result/ }, NETWORK_WAIT);
+  expect(input()).toHaveValue("alpha held");
+  await screen.findByRole("option", { name: /Alpha A result/ }, NETWORK_WAIT);
+  expect(getAppRouter().state.location.pathname).toBe("/synthetic-a/projects");
 }, TEST_TIMEOUT);
 
-it("resets a returning workspace while preserving same-workspace search navigation", async () => {
+it("preserves search results during a personal workspace notification", async () => {
   await mountShell();
   await openSearch();
   fireEvent.change(input(), { target: { value: "alpha" } });
   await screen.findByRole("option", { name: /Alpha A result/ }, NETWORK_WAIT);
-  // Notifications within A preserve the query and its results.
   await notify("synthetic-a");
   expect(input()).toHaveValue("alpha");
   expect(screen.getByRole("option", { name: /Alpha A result/ })).toBeInTheDocument();
-  await notify("synthetic-b");
-  expect(input()).toHaveValue("");
-  fireEvent.change(input(), { target: { value: "alpha" } });
-  await screen.findByRole("option", { name: /Alpha B result/ }, NETWORK_WAIT);
-  await notify("synthetic-a");
-  expect(input()).toHaveValue("");
-  expect(screen.queryByRole("option", { name: /Alpha B result/ })).not.toBeInTheDocument();
-  fireEvent.keyDown(input(), { key: "Escape" });
-  await openSearch();
-  expect(input()).toHaveValue("");
 }, TEST_TIMEOUT);

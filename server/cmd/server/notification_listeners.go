@@ -37,20 +37,11 @@ func parseMentions(content string) []mention {
 }
 
 // previousDescriptionMentions keys the mentions an issue:updated description
-// change does not newly introduce: those of the previous description, plus
-// those a live editing session already stored. A mention typed live is saved
-// by autosave while half written, and an editor may delete and retype it;
-// either way it notifies once per session.
 func previousDescriptionMentions(payload map[string]any) map[string]bool {
 	prev := map[string]bool{}
 	if prevDescription, _ := payload["prev_description"].(*string); prevDescription != nil {
 		for _, m := range parseMentions(*prevDescription) {
 			prev[m.Type+":"+m.ID] = true
-		}
-	}
-	if seen, _ := payload["description_seen_mentions"].([]string); seen != nil {
-		for _, key := range seen {
-			prev[key] = true
 		}
 	}
 	return prev
@@ -1126,11 +1117,6 @@ func registerNotificationListeners(bus *events.Bus, pool *pgxpool.Pool) {
 					}
 				}
 				skip := map[string]bool{e.ActorID: true}
-				if editors, ok := payload["description_live_editors"].([]handler.DocContributor); ok {
-					for _, editor := range editors {
-						skip[editor.ID] = true
-					}
-				}
 				notifyMentionedMembers(bus, queries, e, added, issue.ID, issue.Title, issue.Status,
 					issue.Title, "", skip, emptyDetails)
 			}
@@ -1289,81 +1275,6 @@ func registerNotificationListeners(bus *events.Bus, pool *pgxpool.Pool) {
 		if authorType == "member" {
 			inbox.ArchiveActorIssueInbox(ctx, queries, bus, e.WorkspaceID, issueID, e.ActorType, e.ActorID, inbox.AutoArchiveCommentPref)
 		}
-	})
-
-	// issue_reaction:added — notify the issue creator
-	bus.Subscribe(protocol.EventIssueReactionAdded, func(e events.Event) {
-		payload, ok := e.Payload.(map[string]any)
-		if !ok {
-			return
-		}
-
-		reaction, ok := payload["reaction"].(handler.IssueReactionResponse)
-		if !ok {
-			return
-		}
-
-		creatorType, _ := payload["creator_type"].(string)
-		creatorID, _ := payload["creator_id"].(string)
-		issueID, _ := payload["issue_id"].(string)
-		issueTitle, _ := payload["issue_title"].(string)
-		issueStatus, _ := payload["issue_status"].(string)
-
-		if creatorType == "" || creatorID == "" {
-			return
-		}
-
-		details, _ := json.Marshal(map[string]string{
-			"emoji": reaction.Emoji,
-		})
-
-		notifyDirect(ctx, queries, bus,
-			creatorType, creatorID,
-			e.WorkspaceID, e, issueID, issueStatus,
-			"reaction_added", "info",
-			issueTitle, "",
-			details,
-		)
-	})
-
-	// reaction:added — notify the comment author
-	bus.Subscribe(protocol.EventReactionAdded, func(e events.Event) {
-		payload, ok := e.Payload.(map[string]any)
-		if !ok {
-			return
-		}
-
-		reaction, ok := payload["reaction"].(handler.ReactionResponse)
-		if !ok {
-			return
-		}
-
-		commentAuthorType, _ := payload["comment_author_type"].(string)
-		commentAuthorID, _ := payload["comment_author_id"].(string)
-		commentID, _ := payload["comment_id"].(string)
-		issueID, _ := payload["issue_id"].(string)
-		issueTitle, _ := payload["issue_title"].(string)
-		issueStatus, _ := payload["issue_status"].(string)
-
-		if commentAuthorType == "" || commentAuthorID == "" {
-			return
-		}
-
-		detailsMap := map[string]string{
-			"emoji": reaction.Emoji,
-		}
-		if commentID != "" {
-			detailsMap["comment_id"] = commentID
-		}
-		details, _ := json.Marshal(detailsMap)
-
-		notifyDirect(ctx, queries, bus,
-			commentAuthorType, commentAuthorID,
-			e.WorkspaceID, e, issueID, issueStatus,
-			"reaction_added", "info",
-			issueTitle, "",
-			details,
-		)
 	})
 
 	// task:completed — settle the issue's agent turn once no autonomous work

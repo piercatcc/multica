@@ -13,7 +13,6 @@ for (const reducedMotion of ["no-preference", "reduce"] as const) {
         priority: "high",
       });
       await page.addInitScript((token) => {
-        localStorage.setItem("multica_token", token!);
         localStorage.setItem("multica:chat:isOpen", "false");
       }, api.getToken());
       await page.goto(`/${workspace.slug}/issues/${parent.identifier}`, { waitUntil: "domcontentloaded" });

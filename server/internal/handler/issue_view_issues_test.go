@@ -329,13 +329,12 @@ func TestListIssueViewIssues(t *testing.T) {
 	dbfx.Issue(t, title("b urgent done"), testutil.Cols{"project_id": project, "priority": "urgent", "status": "done"})
 	dbfx.Issue(t, title("c low todo"), testutil.Cols{"project_id": project, "priority": "low"})
 
-	newView := func(visibility string, query map[string]any) string {
+	newView := func(query map[string]any) string {
 		t.Helper()
 		view, code, body := createIssueViewForTest(t, map[string]any{
 			"name":       fmt.Sprintf("view issues %d", suffix),
 			"scope_type": "project",
 			"scope_id":   project,
-			"visibility": visibility,
 			"query":      query,
 			"display":    map[string]any{"sortBy": "title", "sortDirection": "asc"},
 		})
@@ -345,7 +344,7 @@ func TestListIssueViewIssues(t *testing.T) {
 		return view.ID
 	}
 
-	urgent := newView("workspace", map[string]any{"priorityFilters": []string{"urgent"}})
+	urgent := newView(map[string]any{"priorityFilters": []string{"urgent"}})
 	var first issueViewIssuesResponse
 	listIssueViewIssuesForTest(t, testUserID, urgent, "limit=1").Want(http.StatusOK).JSON(&first)
 	if got := issueViewIssueTitles(first); !reflect.DeepEqual(got, []string{title("a urgent todo")}) {
@@ -363,7 +362,7 @@ func TestListIssueViewIssues(t *testing.T) {
 		t.Fatalf("second page meta: total=%v has_more=%v cursor=%v", second.Total, second.HasMore, second.NextCursor)
 	}
 
-	notDone := newView("workspace", map[string]any{
+	notDone := newView(map[string]any{
 		"priorityFilters": []string{"urgent"}, "statusFilters": []string{"done"}, "negatedFilters": []string{"status"},
 	})
 	var negated issueViewIssuesResponse
@@ -372,7 +371,7 @@ func TestListIssueViewIssues(t *testing.T) {
 		t.Fatalf("urgent and not done = %v", got)
 	}
 
-	overdue := newView("workspace", map[string]any{"dueDateFilters": []string{"overdue"}})
+	overdue := newView(map[string]any{"dueDateFilters": []string{"overdue"}})
 	var late, early issueViewIssuesResponse
 	listIssueViewIssuesForTest(t, testUserID, overdue, "today=2026-03-11").Want(http.StatusOK).JSON(&late)
 	if got := issueViewIssueTitles(late); !reflect.DeepEqual(got, []string{title("a urgent todo")}) {

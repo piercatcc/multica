@@ -14,7 +14,7 @@
  * RSC payload, which dev never exposed.
  *
  * The build is same-origin, as the deployed web app is: the browser calls
- * /api, /ws and /collab on the page's own origin and `next start` proxies
+ * /api and /ws on the page's own origin and `next start` proxies
  * them to this environment's API (REMOTE_API_URL). It is served on the
  * environment's web port, not a free one, because the API accepts realtime
  * WebSockets only from FRONTEND_ORIGIN; on any other port /ws is refused
@@ -173,7 +173,7 @@ async function main() {
     const serverLog = join(before.logs, "web-prod.log");
     const out = openSync(serverLog, "w");
     let serverError = null;
-    server = spawn(join(webDir, "node_modules", ".bin", "next"), ["start", "--port", String(webPort)], {
+    server = spawn(join(webDir, "node_modules", ".bin", "next"), ["start", "--hostname", "127.0.0.1", "--port", String(webPort)], {
       cwd: webDir,
       env: { ...env, PORT: String(webPort), REMOTE_API_URL: apiUrl, NEXT_PUBLIC_API_URL: "", NEXT_PUBLIC_WS_URL: "" },
       stdio: ["ignore", out, out],

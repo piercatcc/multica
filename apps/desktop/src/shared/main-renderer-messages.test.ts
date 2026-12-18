@@ -19,12 +19,12 @@ describe("MainRendererMessageQueue", () => {
   it("holds messages until their matching listener is ready", () => {
     const { queue, send } = createQueue();
 
-    queue.enqueue("a", "auth:token", "token-a");
-    queue.setReady("a", "invite:open", true);
+    queue.enqueue("a", "settings:open", "token-a");
+    queue.setReady("a", "issue:open", true);
     expect(send).not.toHaveBeenCalled();
 
-    queue.setReady("a", "auth:token", true);
-    expect(send).toHaveBeenCalledWith("a", "auth:token", "token-a");
+    queue.setReady("a", "settings:open", true);
+    expect(send).toHaveBeenCalledWith("a", "settings:open", "token-a");
   });
 
   it("delivers immediately while the target's channel is ready", () => {
@@ -61,27 +61,27 @@ describe("MainRendererMessageQueue", () => {
   it("delivers to a recreated window when the target closed with no successor", () => {
     const { queue, send, live } = createQueue(new Set(["a"]));
 
-    queue.setReady("a", "invite:open", true);
+    queue.setReady("a", "settings:open", true);
     live.delete("a");
     queue.release("a", null);
-    queue.enqueue("a", "invite:open", "invite-1");
+    queue.enqueue("a", "settings:open", "settings-1");
     expect(send).not.toHaveBeenCalled();
 
     live.add("c");
-    queue.setReady("c", "invite:open", true);
-    expect(send).toHaveBeenCalledWith("c", "invite:open", "invite-1");
+    queue.setReady("c", "settings:open", true);
+    expect(send).toHaveBeenCalledWith("c", "settings:open", "settings-1");
   });
 
   it("delivers an untargeted message to the first window that becomes ready", () => {
     const { queue, send } = createQueue();
 
-    queue.enqueue(null, "auth:token", "token-1");
+    queue.enqueue(null, "settings:open", "token-1");
     expect(send).not.toHaveBeenCalled();
 
-    queue.setReady("b", "auth:token", true);
-    queue.setReady("a", "auth:token", true);
+    queue.setReady("b", "settings:open", true);
+    queue.setReady("a", "settings:open", true);
     expect(send).toHaveBeenCalledTimes(1);
-    expect(send).toHaveBeenCalledWith("b", "auth:token", "token-1");
+    expect(send).toHaveBeenCalledWith("b", "settings:open", "token-1");
   });
 
   it("can discard account-scoped pending messages", () => {
@@ -98,13 +98,13 @@ describe("MainRendererMessageQueue", () => {
 describe("parseMainRendererChannelState", () => {
   it("accepts only allowlisted channels with an explicit boolean", () => {
     expect(
-      parseMainRendererChannelState({ channel: "auth:token", ready: true }),
-    ).toEqual({ channel: "auth:token", ready: true });
+      parseMainRendererChannelState({ channel: "settings:open", ready: true }),
+    ).toEqual({ channel: "settings:open", ready: true });
     expect(
       parseMainRendererChannelState({ channel: "shell:openExternal", ready: true }),
     ).toBeNull();
     expect(
-      parseMainRendererChannelState({ channel: "auth:token", ready: "yes" }),
+      parseMainRendererChannelState({ channel: "settings:open", ready: "yes" }),
     ).toBeNull();
     expect(
       parseMainRendererChannelState({

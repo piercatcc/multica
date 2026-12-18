@@ -5,7 +5,7 @@ import { renderWithI18n } from "../test/i18n";
 import { AppShellProvider, useAppShell } from "./app-shell-context";
 import { SpacePanel } from "./space-panel";
 
-const navigation = vi.hoisted(() => ({ pathname: "/acme/issues" }));
+const navigation = vi.hoisted(() => ({ pathname: "/acme/issues", restricted: false }));
 
 vi.mock("@multica/core/paths", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/paths")>()),
@@ -13,7 +13,7 @@ vi.mock("@multica/core/paths", async (importOriginal) => ({
 }));
 vi.mock("@multica/core/permissions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/permissions")>()),
-  useIsGuest: () => false,
+  useIsGuest: () => navigation.restricted,
 }));
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ pathname: navigation.pathname }),
@@ -54,10 +54,18 @@ const peek = () => document.querySelector('[data-slot="space-panel-peek"]');
 
 beforeEach(() => {
   navigation.pathname = "/acme/issues";
+  navigation.restricted = false;
   localStorage.clear();
 });
 
 describe("SpacePanel", () => {
+  it("does not render member navigation for a historical guest", () => {
+    navigation.restricted = true;
+    renderPanel();
+    expect(panel()).toBeNull();
+    expect(screen.queryByTestId("work-panel")).toBeNull();
+  });
+
   it("renders the current space's panel", () => {
     renderPanel();
     expect(panel()).toHaveAttribute("data-state", "expanded");

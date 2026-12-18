@@ -98,9 +98,6 @@ const (
 	// run's member or the agent's owner cannot access (MUL-8472). The caller
 	// already sees the issue, so the code reveals nothing new about it.
 	ReasonProjectAccessBlocked ReasonCode = "project_access_blocked"
-	// ReasonQuotaExceeded is a policy-neutral refusal for an exhausted
-	// Cloud-provided autopilot interval.
-	ReasonQuotaExceeded ReasonCode = "quota_exceeded"
 	// ReasonHandedToLeader: a squad member handed the issue to another member,
 	// but the squad's handoff guard (round or daily limit) sent it to the squad
 	// leader instead. The leader's run covers the comment.

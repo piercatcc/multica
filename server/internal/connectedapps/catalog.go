@@ -52,7 +52,6 @@ var curatedApps = []CuratedApp{
 		"GOOGLECALENDAR_FIND_FREE_SLOTS": ClassRead,
 	}},
 	{Slug: "outlook", Name: "Outlook", Scope: ScopePersonal},
-	{Slug: "slack", Name: "Slack", Scope: ScopePersonal},
 	{Slug: "notion", Name: "Notion"},
 	{Slug: "googledrive", Name: "Google Drive"},
 	{Slug: "googledocs", Name: "Google Docs"},
@@ -94,6 +93,16 @@ func CuratedSlugs() []string {
 		out = append(out, app.Slug)
 	}
 	return out
+}
+
+// SupportedToolkit excludes retired channels even when an external provider
+// still returns them in its catalog.
+func SupportedToolkit(slug string) bool {
+	switch NormalizeSlug(slug) {
+	case "slack", "telegram", "dingtalk", "wecom":
+		return false
+	}
+	return true
 }
 
 // NormalizeSlug lowercases and trims a toolkit slug.

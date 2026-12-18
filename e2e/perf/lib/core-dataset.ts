@@ -168,9 +168,8 @@ export function manifestPath(): string {
 
 export async function perfApi(): Promise<TestApiClient> {
   const api = new TestApiClient();
-  await api.login(PERF_EMAIL, "Perf Reader");
-  await api.ensureWorkspace(PERF_WORKSPACE.name, PERF_WORKSPACE.slug);
-  await api.markUserOnboarded();
+  await api.login();
+  await api.ensureWorkspace();
   return api;
 }
 

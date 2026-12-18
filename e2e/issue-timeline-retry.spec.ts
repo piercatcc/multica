@@ -19,7 +19,6 @@ test("a failed Activity read can be retried without reopening the issue", async 
       }
     });
     await page.addInitScript((token) => {
-      localStorage.setItem("multica_token", token!);
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken());
     await page.goto(`/${workspace.slug}/issues/${issue.identifier}`, { waitUntil: "domcontentloaded" });
@@ -62,7 +61,6 @@ test("reopening an issue starts a fresh Activity read after leaving a stalled re
       }
     });
     await page.addInitScript((token) => {
-      localStorage.setItem("multica_token", token!);
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken());
     await page.goto(`/${workspace.slug}/issues`, { waitUntil: "domcontentloaded" });

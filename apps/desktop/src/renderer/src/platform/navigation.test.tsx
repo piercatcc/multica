@@ -1,10 +1,5 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { describe, expect, it, beforeEach } from "vitest";
 import { act, render } from "@testing-library/react";
-import {
-  bindWorkspaceSlugLookup,
-  createQueryClient,
-} from "@multica/core/query-client";
-import { workspaceKeys } from "@multica/core/workspace/queries";
 import { useEffect } from "react";
 
 // MUL-4741: the adapter mutates tab sessions in the REAL store (no router,
@@ -12,47 +7,11 @@ import { useEffect } from "react";
 // what projects sessions into the single router. Overlay and auth stay
 // mocked so we can spy on their entry points.
 
-const overlay = vi.hoisted(() => ({
-  overlay: null as null | { type: string },
-  open: vi.fn(),
-  close: vi.fn(),
-}));
-
-vi.mock("@/stores/window-overlay-store", () => ({
-  useWindowOverlayStore: Object.assign(() => null, {
-    getState: () => overlay,
-  }),
-}));
-
-const auth = vi.hoisted(() => ({ logout: vi.fn() }));
-
-vi.mock("@multica/core/auth", () => ({
-  useAuthStore: Object.assign(() => null, {
-    getState: () => auth,
-  }),
-}));
-
 import { DesktopNavigationProvider, routeContentLinkPath } from "./navigation";
 import { currentPath, useNavigation } from "@multica/views/navigation";
 import { useTabStore, getActiveTab } from "@/stores/tab-store";
 
-let unbindWorkspaces: () => void = () => {};
-
-/** Give the current account membership of `slugs`, as the mounted provider would. */
-function withWorkspaces(slugs: string[]) {
-  const client = createQueryClient();
-  unbindWorkspaces = bindWorkspaceSlugLookup(client);
-  client.setQueryData(workspaceKeys.list(), slugs.map((slug) => ({ slug })));
-  return client;
-}
-
-afterEach(() => unbindWorkspaces());
-
 beforeEach(() => {
-  overlay.open.mockReset();
-  overlay.close.mockReset();
-  overlay.overlay = null;
-  auth.logout.mockReset();
   useTabStore.getState().reset();
   useTabStore.getState().switchWorkspace("acme"); // default tab /acme/issues
   Object.defineProperty(window, "desktopAPI", {
@@ -113,14 +72,14 @@ describe("openInNewTab", () => {
     expect(group.activeTabId).toBe(agents.id);
   });
 
-  it("delegates to switchWorkspace for a cross-workspace path", () => {
+  it("ignores a cross-workspace path", () => {
     const getAdapter = renderProvider();
 
     getAdapter().openInNewTab!("/butter/inbox");
 
     const s = useTabStore.getState();
-    expect(s.activeWorkspaceSlug).toBe("butter");
-    expect(getActiveTab(s)?.url).toBe("/butter/inbox");
+    expect(s.activeWorkspaceSlug).toBe("acme");
+    expect(getActiveTab(s)?.url).toBe("/acme/issues");
     // acme's group is untouched.
     expect(s.byWorkspace.acme.tabs).toHaveLength(1);
   });
@@ -149,78 +108,24 @@ describe("push", () => {
     expect(acmeGroup()).toBe(before);
   });
 
-  it("switches workspace for a cross-workspace path", () => {
+  it("ignores a cross-workspace path", () => {
     const getAdapter = renderProvider();
 
     getAdapter().push("/butter/inbox");
 
     const s = useTabStore.getState();
-    expect(s.activeWorkspaceSlug).toBe("butter");
-    expect(getActiveTab(s)?.url).toBe("/butter/inbox");
+    expect(s.activeWorkspaceSlug).toBe("acme");
+    expect(getActiveTab(s)?.url).toBe("/acme/issues");
   });
 
-  // The workspace switchers (sidebar dropdown, Mod+K palette) push the
-  // target's Issues root, which is where web lands. On desktop that resumes
-  // the workspace where the user left it instead. NoAccessPage recovers with
-  // replace() to the same kind of path, so both methods are covered.
-  it.each(["push", "replace"] as const)(
-    "%s to another workspace's Issues root restores its last active tab",
-    (method) => {
-      const store = useTabStore.getState();
-      store.switchWorkspace("butter", "/butter/projects");
-      store.switchWorkspace("acme");
-      const getAdapter = renderProvider();
-
-      getAdapter()[method]("/butter/issues");
-
-      const s = useTabStore.getState();
-      expect(s.activeWorkspaceSlug).toBe("butter");
-      expect(getActiveTab(s)?.url).toBe("/butter/projects");
-      expect(s.byWorkspace.butter.tabs.map((t) => t.url)).toEqual([
-        "/butter/projects",
-      ]);
-    },
-  );
-
-  it("lands on Issues when switching to a workspace with no tabs yet", () => {
-    const getAdapter = renderProvider();
-
-    getAdapter().push("/butter/issues");
-
-    expect(getActiveTab(useTabStore.getState())?.url).toBe("/butter/issues");
-  });
-
-  it("still opens a deeper cross-workspace path under Issues", () => {
-    const store = useTabStore.getState();
-    store.switchWorkspace("butter", "/butter/projects");
-    store.switchWorkspace("acme");
-    const getAdapter = renderProvider();
-
-    getAdapter().push("/butter/issues/BUT-1");
-
-    expect(getActiveTab(useTabStore.getState())?.url).toBe(
-      "/butter/issues/BUT-1",
-    );
-  });
-
-  it("logs out instead of navigating for /login", () => {
+  it("ignores /login", () => {
     const getAdapter = renderProvider();
 
     getAdapter().push("/login");
 
-    expect(auth.logout).toHaveBeenCalledOnce();
     expect(getActiveTab(useTabStore.getState())?.url).toBe("/acme/issues");
   });
 
-  it("routes transition paths to the window overlay without touching sessions", () => {
-    const getAdapter = renderProvider();
-    const before = acmeGroup();
-
-    getAdapter().push("/workspaces/new");
-
-    expect(overlay.open).toHaveBeenCalledWith({ type: "new-workspace" });
-    expect(acmeGroup()).toBe(before);
-  });
 });
 
 describe("push with pinned active tab", () => {
@@ -255,13 +160,13 @@ describe("push with pinned active tab", () => {
     expect(group.tabs[0].url).toBe("/acme/issues?filter=open");
   });
 
-  it("leaves cross-workspace push to the workspace switcher (not pin)", () => {
+  it("ignores a cross-workspace push when pinned", () => {
     pinActive();
     const getAdapter = renderProvider();
 
     getAdapter().push("/butter/inbox");
 
-    expect(useTabStore.getState().activeWorkspaceSlug).toBe("butter");
+    expect(useTabStore.getState().activeWorkspaceSlug).toBe("acme");
     // No extra tab was opened in acme by the pin interception.
     expect(useTabStore.getState().byWorkspace.acme.tabs).toHaveLength(1);
   });
@@ -362,94 +267,13 @@ describe("routeContentLinkPath (links inside content — MUL-5208)", () => {
     expect(group.activeTabId).toBe(opened.id);
   });
 
-  it("switches workspace instead of opening the path under the active group", () => {
+  it("ignores the path under the active group", () => {
     routeContentLinkPath("/butter/issues/BUT-1");
 
     const state = useTabStore.getState();
-    expect(state.activeWorkspaceSlug).toBe("butter");
+    expect(state.activeWorkspaceSlug).toBe("acme");
     expect(
       state.byWorkspace.acme.tabs.some((t) => t.url === "/butter/issues/BUT-1"),
     ).toBe(false);
-  });
-});
-
-describe("existing reserved workspace navigation", () => {
-  it.each(["push", "replace", "openInNewTab", "content"])(
-    "routes %s through the workspace switch flow",
-    (action) => {
-      withWorkspaces(["dingtalk"]);
-      const adapter = renderProvider();
-      act(() => {
-        if (action === "content") routeContentLinkPath("/dingtalk/issues/ISS-1", "background-tab");
-        else if (action === "openInNewTab") adapter().openInNewTab!("/dingtalk/issues/ISS-1");
-        else if (action === "replace") adapter().replace("/dingtalk/issues/ISS-1");
-        else adapter().push("/dingtalk/issues");
-      });
-      expect(useTabStore.getState().activeWorkspaceSlug).toBe("dingtalk");
-      expect(getActiveTab(useTabStore.getState())?.url).toBe(
-        action === "push" ? "/dingtalk/issues" : "/dingtalk/issues/ISS-1",
-      );
-    },
-  );
-
-  it("does not send a known invite workspace entity route to the invite overlay", () => {
-    withWorkspaces(["invite"]);
-    const adapter = renderProvider();
-    act(() => adapter().push("/invite/issues/MUL-123"));
-    expect(overlay.open).not.toHaveBeenCalled();
-    expect(getActiveTab(useTabStore.getState())?.url).toBe("/invite/issues/MUL-123");
-  });
-});
-
-describe("workspaces shown in another window", () => {
-  function withOtherWindow(slug: string) {
-    const focusWorkspaceWindow = vi.fn(
-      (target: string, _path?: string) => target === slug,
-    );
-    Object.defineProperty(window, "desktopAPI", {
-      configurable: true,
-      value: {
-        runtimeConfig: { ok: true, config: { appUrl: "https://app.example" } },
-        windowContext: { kind: "main" },
-        focusWorkspaceWindow,
-      },
-    });
-    return focusWorkspaceWindow;
-  }
-
-  it.each(["push", "replace", "openInNewTab", "content"])(
-    "hands %s to the window that shows the workspace",
-    (action) => {
-      const focusWorkspaceWindow = withOtherWindow("butter");
-      const adapter = renderProvider();
-      act(() => {
-        if (action === "content") routeContentLinkPath("/butter/issues/BUT-1");
-        else if (action === "openInNewTab") adapter().openInNewTab!("/butter/issues/BUT-1");
-        else if (action === "replace") adapter().replace("/butter/issues/BUT-1");
-        else adapter().push("/butter/issues/BUT-1");
-      });
-
-      expect(focusWorkspaceWindow).toHaveBeenCalledWith("butter", "/butter/issues/BUT-1");
-      expect(useTabStore.getState().activeWorkspaceSlug).toBe("acme");
-      expect(useTabStore.getState().byWorkspace.butter).toBeUndefined();
-    },
-  );
-
-  it("focuses that window without a path for a workspace switcher click", () => {
-    const focusWorkspaceWindow = withOtherWindow("butter");
-    const adapter = renderProvider();
-    act(() => adapter().push("/butter/issues"));
-
-    expect(focusWorkspaceWindow).toHaveBeenCalledWith("butter", undefined);
-    expect(useTabStore.getState().activeWorkspaceSlug).toBe("acme");
-  });
-
-  it("switches in place when no other window shows the workspace", () => {
-    const focusWorkspaceWindow = withOtherWindow("butter");
-    const adapter = renderProvider();
-    act(() => adapter().push("/zebra/issues"));
-
-    expect(focusWorkspaceWindow).toHaveBeenCalledWith("zebra", undefined);
-    expect(useTabStore.getState().activeWorkspaceSlug).toBe("zebra");
   });
 });

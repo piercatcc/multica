@@ -6,8 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   user: {
     id: "user-1",
-    onboarded_at: "2026-01-01T00:00:00Z",
-  } as { id: string; onboarded_at: string | null } | null,
+
+  } as { id: string } | null,
   isAuthLoading: false,
   workspace: null as { id: string; slug: string } | null,
   workspacesBySlug: {} as Record<string, { id: string; slug: string } | null>,
@@ -106,7 +106,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.user = {
     id: "user-1",
-    onboarded_at: "2026-01-01T00:00:00Z",
+
   };
   state.isAuthLoading = false;
   state.workspace = null;

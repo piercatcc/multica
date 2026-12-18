@@ -353,7 +353,7 @@ func (h *Handler) ListDocTree(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) GetDoc(w http.ResponseWriter, r *http.Request) {
-	userID, wsUUID, workspaceID, ok := h.docWorkspace(w, r)
+	_, wsUUID, _, ok := h.docWorkspace(w, r)
 	if !ok {
 		return
 	}
@@ -361,18 +361,7 @@ func (h *Handler) GetDoc(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Agents and the CLI read what people have typed so far. Editors in the
-	// app already see it live, and refetch on every save. A doc over the
-	// limit is never open for live editing.
-	if h.Collab != nil && !fieldlimit.DocOverLiveLimit(doc.Content) {
-		actorType, _ := h.resolveActor(r, userID, workspaceID)
-		if actorType == "agent" || r.URL.Query().Get("flush") == "true" {
-			h.flushDocCollab(r.Context(), doc.ID)
-			if doc, ok = h.loadDoc(w, r, wsUUID); !ok {
-				return
-			}
-		}
-	}
+
 	writeJSON(w, http.StatusOK, DocResponse{DocSummaryResponse: docToSummary(doc), Content: doc.Content})
 }
 
@@ -556,16 +545,7 @@ func (h *Handler) UpdateDoc(w http.ResponseWriter, r *http.Request) {
 	taskID, issueID := h.docTaskContext(r, actorType)
 
 	ctx := r.Context()
-	if h.Collab != nil {
-		actor := h.collabActor(ctx, actorType, actorID)
-		if h.updateDocViaCollab(w, r, wsUUID, docUUID, req, actor, taskID) {
-			return
-		}
-		// A transition to solo editing must finish before live joins resume.
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, docDirectWriteTimeout)
-		defer cancel()
-	}
+
 	tx, err := h.TxStarter.Begin(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to update doc")
@@ -699,38 +679,19 @@ func (h *Handler) MoveDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	destVis := existing.Visibility
-	destOwner := existing.OwnerID
-	if destFolder != nil {
-		if req.Visibility != nil && *req.Visibility != destFolder.Visibility {
-			writeError(w, http.StatusBadRequest, "visibility does not match destination folder")
-			return
-		}
-		if destFolder.Visibility != existing.Visibility && req.Visibility == nil {
-			writeErrorCode(w, http.StatusBadRequest, "visibility_change_required", "moving a doc across workspace and private scopes requires explicit visibility")
-			return
-		}
-		destVis = destFolder.Visibility
-		destOwner = destFolder.OwnerID
-	} else if req.Visibility != nil {
-		destVis = *req.Visibility
+	if req.Visibility != nil && *req.Visibility != existing.Visibility {
+		writeError(w, http.StatusForbidden, "document access cannot be changed")
+		return
 	}
-
-	visibilityChanged := destVis != existing.Visibility
-	if visibilityChanged {
-		newOwner, ok := h.requireDocVisibilityChange(w, r, workspaceID, destVis, "doc", func(aid string, member db.Member) bool {
-			return h.canReclaimDocItem(r, wsUUID, aid, member, existing.CreatedByType, existing.CreatedByID)
-		})
-		if !ok {
-			return
-		}
-		destOwner = newOwner
+	if destFolder != nil && (destFolder.Visibility != existing.Visibility || destFolder.OwnerID != existing.OwnerID) {
+		writeErrorCode(w, http.StatusBadRequest, "incompatible_folder", "destination folder has different access")
+		return
 	}
 
 	doc, err := qtx.MoveDoc(ctx, db.MoveDocParams{
 		FolderID:    folderUUID,
-		Visibility:  destVis,
-		OwnerID:     destOwner,
+		Visibility:  existing.Visibility,
+		OwnerID:     existing.OwnerID,
 		ID:          docUUID,
 		WorkspaceID: wsUUID,
 	})
@@ -748,28 +709,7 @@ func (h *Handler) MoveDoc(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summary := docToSummary(doc)
-	if visibilityChanged && doc.Visibility == docVisibilityPrivate {
-		// Cancel active runs on this doc originated by other members now that it is private.
-		if err := h.TaskService.CancelTasksForDocExceptOriginator(ctx, doc.ID, doc.OwnerID); err != nil {
-			slog.Warn("reclaim doc: cancel non-owner runs failed", "doc_id", uuidToString(doc.ID), "error", err)
-		}
-		// Workspace broadcast carries only the doc_id so former viewers drop it
-		// from cache and collab revalidates live editors without leaking private metadata.
-		h.publish(protocol.EventDocUpdated, workspaceID, actorType, actorID, map[string]any{
-			"doc_id":             uuidToString(doc.ID),
-			"visibility_changed": true,
-		})
-		h.publishDocEvent(protocol.EventDocUpdated, workspaceID, actorType, actorID, doc.Visibility, doc.OwnerID, map[string]any{
-			"doc": summary,
-		})
-	} else if visibilityChanged {
-		h.publish(protocol.EventDocUpdated, workspaceID, actorType, actorID, map[string]any{
-			"doc":                summary,
-			"visibility_changed": true,
-		})
-	} else {
-		h.publishDocEvent(protocol.EventDocUpdated, workspaceID, actorType, actorID, doc.Visibility, doc.OwnerID, map[string]any{"doc": summary})
-	}
+	h.publishDocEvent(protocol.EventDocUpdated, workspaceID, actorType, actorID, doc.Visibility, doc.OwnerID, map[string]any{"doc": summary})
 	writeJSON(w, http.StatusOK, summary)
 }
 
@@ -1140,69 +1080,19 @@ func (h *Handler) MoveDocFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	destVis := existing.Visibility
-	destOwner := existing.OwnerID
-	if destParent != nil {
-		if req.Visibility != nil && *req.Visibility != destParent.Visibility {
-			writeError(w, http.StatusBadRequest, "visibility does not match destination folder")
-			return
-		}
-		if destParent.Visibility != existing.Visibility && req.Visibility == nil {
-			writeErrorCode(w, http.StatusBadRequest, "visibility_change_required", "moving a folder across workspace and private scopes requires explicit visibility")
-			return
-		}
-		destVis = destParent.Visibility
-		destOwner = destParent.OwnerID
-	} else if req.Visibility != nil {
-		destVis = *req.Visibility
+	if req.Visibility != nil && *req.Visibility != existing.Visibility {
+		writeError(w, http.StatusForbidden, "document access cannot be changed")
+		return
 	}
-
-	visibilityChanged := destVis != existing.Visibility
-	if visibilityChanged {
-		var subtreeFolders []db.ListDocFolderSubtreeFoldersRow
-		var subtreeDocs []db.ListDocFolderSubtreeDocsRow
-		if destVis == docVisibilityPrivate {
-			subtreeFolders, err = qtx.ListDocFolderSubtreeFolders(ctx, db.ListDocFolderSubtreeFoldersParams{
-				FolderID: folderUUID, WorkspaceID: wsUUID,
-			})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to move folder")
-				return
-			}
-			subtreeDocs, err = qtx.ListDocFolderSubtreeDocs(ctx, db.ListDocFolderSubtreeDocsParams{
-				FolderID: folderUUID, WorkspaceID: wsUUID,
-			})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to move folder")
-				return
-			}
-		}
-		newOwner, ok := h.requireDocVisibilityChange(w, r, workspaceID, destVis, "folder", func(aid string, member db.Member) bool {
-			if roleAllowed(member.Role, "owner", "admin") {
-				return true
-			}
-			for _, sf := range subtreeFolders {
-				if !h.canReclaimDocItem(r, wsUUID, aid, member, sf.CreatedByType, sf.CreatedByID) {
-					return false
-				}
-			}
-			for _, sd := range subtreeDocs {
-				if !h.canReclaimDocItem(r, wsUUID, aid, member, sd.CreatedByType, sd.CreatedByID) {
-					return false
-				}
-			}
-			return true
-		})
-		if !ok {
-			return
-		}
-		destOwner = newOwner
+	if destParent != nil && (destParent.Visibility != existing.Visibility || destParent.OwnerID != existing.OwnerID) {
+		writeErrorCode(w, http.StatusBadRequest, "incompatible_folder", "destination folder has different access")
+		return
 	}
 
 	folder, err := qtx.MoveDocFolder(ctx, db.MoveDocFolderParams{
 		ParentID:    parentUUID,
-		Visibility:  destVis,
-		OwnerID:     destOwner,
+		Visibility:  existing.Visibility,
+		OwnerID:     existing.OwnerID,
 		ID:          folderUUID,
 		WorkspaceID: wsUUID,
 	})
@@ -1214,58 +1104,13 @@ func (h *Handler) MoveDocFolder(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var affectedDocUUIDs []pgtype.UUID
-	if visibilityChanged {
-		if err := qtx.UpdateDocFolderSubtreeVisibility(ctx, db.UpdateDocFolderSubtreeVisibilityParams{
-			FolderID:    folderUUID,
-			WorkspaceID: wsUUID,
-			Visibility:  destVis,
-			OwnerID:     destOwner,
-		}); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to move folder")
-			return
-		}
-		affectedDocUUIDs, err = qtx.UpdateDocFolderSubtreeDocsVisibility(ctx, db.UpdateDocFolderSubtreeDocsVisibilityParams{
-			FolderID:    folderUUID,
-			WorkspaceID: wsUUID,
-			Visibility:  destVis,
-			OwnerID:     destOwner,
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to move folder")
-			return
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to move folder")
 		return
 	}
 
 	resp := docFolderToResponse(folder)
-	if visibilityChanged && folder.Visibility == docVisibilityPrivate {
-		affectedDocIDs := make([]string, len(affectedDocUUIDs))
-		for i, id := range affectedDocUUIDs {
-			affectedDocIDs[i] = uuidToString(id)
-			if err := h.TaskService.CancelTasksForDocExceptOriginator(ctx, id, folder.OwnerID); err != nil {
-				slog.Warn("reclaim folder: cancel non-owner runs failed", "doc_id", affectedDocIDs[i], "error", err)
-			}
-		}
-		h.publish(protocol.EventDocFolderUpdated, workspaceID, actorType, actorID, map[string]any{
-			"folder_id":          uuidToString(folder.ID),
-			"doc_ids":            affectedDocIDs,
-			"visibility_changed": true,
-		})
-		h.publishDocEvent(protocol.EventDocFolderUpdated, workspaceID, actorType, actorID, folder.Visibility, folder.OwnerID, map[string]any{
-			"folder": resp,
-		})
-	} else if visibilityChanged {
-		h.publish(protocol.EventDocFolderUpdated, workspaceID, actorType, actorID, map[string]any{
-			"folder":             resp,
-			"visibility_changed": true,
-		})
-	} else {
-		h.publishDocEvent(protocol.EventDocFolderUpdated, workspaceID, actorType, actorID, folder.Visibility, folder.OwnerID, map[string]any{"folder": resp})
-	}
+	h.publishDocEvent(protocol.EventDocFolderUpdated, workspaceID, actorType, actorID, folder.Visibility, folder.OwnerID, map[string]any{"folder": resp})
 	writeJSON(w, http.StatusOK, resp)
 }
 

@@ -58,7 +58,7 @@ URL; the old URL stops being valid immediately.
 
 `trigger` exits non-zero when the run did not start. Only `issue_created` and
 `running` mean work was dispatched; a `skipped` run — admission refused, runtime
-offline, quota exhausted, a duplicate already in flight — dispatched nothing, and
+offline, a duplicate already in flight — dispatched nothing, and
 its `failure_reason` says which. Do not report a manual run as done without
 seeing one of those two statuses.
 
@@ -111,7 +111,7 @@ material into comments, logs, docs, or PRs.
 3. If assigned to a squad, inspect the squad: `multica squad get <squad-id> --output json`; execution goes to the leader.
 4. Inspect the target agent/runtime: `multica agent get <agent-id> --output json` and `multica runtime list --output json`.
 5. For webhooks, inspect deliveries with `multica autopilot deliveries <id> --output json`: `queued` means the worker has not completed dispatch; `failed` carries the worker error. A provider retry with the same `X-GitHub-Delivery` / `Idempotency-Key` reuses the original delivery.
-   An `ignored` delivery created no run, so `runs` shows nothing for it. `trigger_disabled`, `autopilot_paused`, and `autopilot_archived` are recorded in its `error`; `quota_exceeded`, `event_filtered`, and `payload_filtered` in its `reason_code`. `event_filtered` means no row matched the event or action, and `payload_filtered` means a row matched but one of its `conditions` failed — `payload_condition_failure` names that condition and the payload value it saw.
+   An `ignored` delivery created no run, so `runs` shows nothing for it. `trigger_disabled`, `autopilot_paused`, and `autopilot_archived` are recorded in its `error`; `event_filtered` and `payload_filtered` in its `reason_code`. `event_filtered` means no row matched the event or action, and `payload_filtered` means a row matched but one of its `conditions` failed — `payload_condition_failure` names that condition and the payload value it saw.
 6. For `create_issue`, inspect the created issue if the run records one.
 
 ## Access

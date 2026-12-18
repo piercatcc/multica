@@ -21,7 +21,7 @@ import {
   useDisconnectTeamApp,
 } from "@multica/core/connected-apps";
 import type { AppAccountScope } from "@multica/core/types";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { useT } from "../../i18n";
 import { AccountOwner } from "./account-row";
 
@@ -77,7 +77,7 @@ export function DisconnectAccountDialog({
       <AlertDialogContent className="sm:max-w-md">
         <AlertDialogHeader>
           <div className="flex items-center gap-3">
-            <ComposioToolkitLogo slug={slug} name={name} fallbackLogo={logo} className="size-8 shrink-0" />
+            <AppLogo slug={slug} name={name} logo={logo} className="size-8 shrink-0" />
             <div className="min-w-0 space-y-0.5 text-left">
               <AlertDialogTitle>{t(($) => $.connected_apps.disconnect_dialog.title, { app: name })}</AlertDialogTitle>
               <AccountOwner scope={scope} />

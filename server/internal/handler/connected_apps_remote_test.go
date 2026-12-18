@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/connectedapps"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
 	"github.com/multica-ai/multica/server/pkg/remotemcp"
 )
@@ -113,7 +112,6 @@ func newRemoteAppsFixture(t *testing.T, opts ...func(*connectedapps.Config)) *re
 	up := &remoteFakeUpstream{}
 	cfg := connectedapps.Config{
 		Queries:        f.h.Queries,
-		Composio:       f.h.Composio,
 		TokenSecret:    connectedapps.DeriveTokenSecret([]byte("apps-test-secret")),
 		PublicBaseURL:  remoteTestBase,
 		SecretBox:      box,
@@ -128,7 +126,6 @@ func newRemoteAppsFixture(t *testing.T, opts ...func(*connectedapps.Config)) *re
 		t.Fatal(err)
 	}
 	apps.SetResumer(f.h)
-	apps.SetTeamConnectGate(f.h.TeamAppConnectGate)
 	f.h.ConnectedApps = apps
 	t.Cleanup(func() {
 		ctx := context.Background()
@@ -147,7 +144,7 @@ func (f *remoteAppsFixture) connect(t *testing.T, userID string) string {
 	if w.Code != http.StatusOK {
 		t.Fatalf("connect: %d %s", w.Code, w.Body.String())
 	}
-	var init ComposioConnectInitResponse
+	var init AppConnectInitResponse
 	json.Unmarshal(w.Body.Bytes(), &init)
 	authorize, err := url.Parse(init.RedirectURL)
 	if err != nil || authorize.Host != "auth.mobbin.test" {
@@ -413,11 +410,8 @@ func TestRemoteApps_RefreshSurvivesCallerAndDeadClient(t *testing.T) {
 	}
 	search := map[string]any{"name": "search_screens", "arguments": map[string]any{}}
 
-	// A Composio-style guess on multica_apps points at the app's own server.
-	for _, tool := range []string{"apps_get_tool", "apps_run_tool"} {
-		if _, text, _ := f.gateway(t, token, tool, map[string]any{"tool": "MOBBIN_SEARCH_SCREENS"}); !strings.Contains(text, `MCP server "mobbin"`) {
-			t.Fatalf("%s = %s", tool, text)
-		}
+	if _, _, rejected := f.gateway(t, token, "apps_run_tool", map[string]any{"tool": "MOBBIN_SEARCH_SCREENS"}); !rejected {
+		t.Fatal("generic execution must not bypass the remote gateway")
 	}
 
 	// The caller goes away after the app has rotated the single-use refresh
@@ -471,24 +465,18 @@ func TestRemoteApps_AccountIsolation(t *testing.T) {
 	var id string
 	testPool.QueryRow(context.Background(), `SELECT id FROM remote_app_connection WHERE owner_id = $1 AND app_slug = 'mobbin'`, testUserID).Scan(&id)
 	w := httptest.NewRecorder()
-	f.h.DeleteComposioConnection(w, withURLParam(appsReqAs(t, f.member, http.MethodDelete, "/api/integrations/composio/connections/"+id, nil), "id", id))
+	f.h.DeleteAppConnection(w, withURLParam(appsReqAs(t, f.member, http.MethodDelete, "/api/apps/personal/connections/"+id, nil), "id", id))
 	if w.Code != http.StatusNotFound || f.personalStatus(t) != "active" {
 		t.Fatalf("disconnect by another member: %d, status %s", w.Code, f.personalStatus(t))
 	}
-	w = httptest.NewRecorder()
-	f.h.ConnectTeamApp(w, appsReqAs(t, f.member, http.MethodPost, "/api/apps/team/connect", map[string]string{"toolkit_slug": "mobbin"}))
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("team connect by a member: %d, want 403", w.Code)
-	}
-
 	// A tampered state writes nothing and fails generically.
 	before := f.up.issued
-	if loc := f.callback(t, "state=forged&code=x"); !strings.Contains(loc, "error=composio_connect_failed") || f.up.issued != before {
+	if loc := f.callback(t, "state=forged&code=x"); !strings.Contains(loc, "error=app_connect_failed") || f.up.issued != before {
 		t.Fatalf("forged callback = %q", loc)
 	}
 
 	w = httptest.NewRecorder()
-	f.h.DeleteComposioConnection(w, withURLParam(appsReqAs(t, testUserID, http.MethodDelete, "/api/integrations/composio/connections/"+id, nil), "id", id))
+	f.h.DeleteAppConnection(w, withURLParam(appsReqAs(t, testUserID, http.MethodDelete, "/api/apps/personal/connections/"+id, nil), "id", id))
 	if w.Code != http.StatusNoContent || f.personalStatus(t) != "revoked" {
 		t.Fatalf("own disconnect: %d, status %s", w.Code, f.personalStatus(t))
 	}
@@ -500,7 +488,7 @@ func TestRemoteApps_AccountIsolation(t *testing.T) {
 }
 
 // Without the apps secret key, remote apps are off and nothing changes for
-// Composio apps.
+// connected app apps.
 func TestRemoteApps_OffWithoutKey(t *testing.T) {
 	f := newAppsFixture(t)
 	if _, ok := f.h.ConnectedApps.RemoteApp("mobbin"); ok {
@@ -515,44 +503,6 @@ func TestRemoteApps_OffWithoutKey(t *testing.T) {
 }
 
 // connectTeam runs the team connect handshake as an admin.
-func (f *remoteAppsFixture) connectTeam(t *testing.T) {
-	t.Helper()
-	w := httptest.NewRecorder()
-	f.h.ConnectTeamApp(w, appsReqAs(t, testUserID, http.MethodPost, "/api/apps/team/connect", map[string]string{"toolkit_slug": "mobbin"}))
-	if w.Code != http.StatusOK {
-		t.Fatalf("team connect: %d %s", w.Code, w.Body.String())
-	}
-	var init ComposioConnectInitResponse
-	json.Unmarshal(w.Body.Bytes(), &init)
-	authorize, err := url.Parse(init.RedirectURL)
-	if err != nil {
-		t.Fatalf("redirect_url = %q", init.RedirectURL)
-	}
-	f.callback(t, "state="+url.QueryEscape(authorize.Query().Get("state"))+"&code=auth-code")
-}
-
-// A connected remote team account is the workspace's account for the app:
-// reconnecting it is a reauthorization a plan without team accounts allows,
-// and members cannot ask an admin for it again.
-func TestRemoteApps_TeamAccountIsTheWorkspaces(t *testing.T) {
-	f := newRemoteAppsFixture(t)
-	f.connectTeam(t)
-
-	usePaidFeatureOn(t, f.h, entitlement.FeatureTeamAppAccounts, enforced())
-	w := httptest.NewRecorder()
-	f.h.ConnectTeamApp(w, appsReqAs(t, testUserID, http.MethodPost, "/api/apps/team/connect", map[string]string{"toolkit_slug": "mobbin"}))
-	if w.Code != http.StatusOK {
-		t.Fatalf("reconnecting the team account under enforcement: %d %s", w.Code, w.Body.String())
-	}
-
-	w = httptest.NewRecorder()
-	f.h.RequestTeamApp(w, appsReqAs(t, f.member, http.MethodPost, "/api/apps/team/requests", map[string]string{"toolkit_slug": "mobbin"}))
-	if w.Code != http.StatusConflict {
-		t.Fatalf("asking for a connected team account: %d %s, want 409", w.Code, w.Body.String())
-	}
-}
-
-// Disconnecting a personal remote account first lists the agents that lose it.
 func TestRemoteApps_PersonalDisconnectImpact(t *testing.T) {
 	f := newRemoteAppsFixture(t)
 	f.connect(t, testUserID)
@@ -561,13 +511,13 @@ func TestRemoteApps_PersonalDisconnectImpact(t *testing.T) {
 	testPool.QueryRow(context.Background(), `SELECT id FROM remote_app_connection WHERE owner_id = $1 AND app_slug = 'mobbin'`, testUserID).Scan(&id)
 	impact := func(userID string) *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
-		f.h.GetComposioConnectionImpact(w, withURLParam(appsReqAs(t, userID, http.MethodGet, "/api/integrations/composio/connections/"+id+"/impact", nil), "id", id))
+		f.h.GetAppConnectionImpact(w, withURLParam(appsReqAs(t, userID, http.MethodGet, "/api/apps/personal/connections/"+id+"/impact", nil), "id", id))
 		return w
 	}
 
 	w := impact(testUserID)
 	var resp struct {
-		Agents []ComposioImpactAgent `json:"agents"`
+		Agents []AppImpactAgent `json:"agents"`
 	}
 	json.Unmarshal(w.Body.Bytes(), &resp)
 	if w.Code != http.StatusOK || len(resp.Agents) != 1 || resp.Agents[0].ID != f.agentID || resp.Agents[0].WorkspaceID != testWorkspaceID {
@@ -575,5 +525,20 @@ func TestRemoteApps_PersonalDisconnectImpact(t *testing.T) {
 	}
 	if w := impact(f.member); w.Code != http.StatusNotFound {
 		t.Fatalf("another member's impact check: %d, want 404", w.Code)
+	}
+}
+
+func TestRemoteApps_AccountRateLimit(t *testing.T) {
+	f := newRemoteAppsFixture(t, func(cfg *connectedapps.Config) { cfg.CallsPerMinute = 1 })
+	f.connect(t, testUserID)
+	if w := f.putAgentApps(t, testUserID, []map[string]string{{"toolkit_slug": "mobbin", "account_scope": "personal", "level": "read"}}); w.Code != http.StatusOK {
+		t.Fatalf("attach: %d %s", w.Code, w.Body.String())
+	}
+	token := f.token(t)
+	args := map[string]any{"name": "search_screens", "arguments": map[string]any{}}
+	_, first := f.remote(t, token, "tools/call", args)
+	_, second := f.remote(t, token, "tools/call", args)
+	if !strings.Contains(string(first), `"type":"image"`) || !strings.Contains(string(second), "rate limited") || len(f.up.calls) != 1 {
+		t.Fatalf("first=%s second=%s forwarded=%d", first, second, len(f.up.calls))
 	}
 }

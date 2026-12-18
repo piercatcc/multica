@@ -12,7 +12,7 @@
  * only to compare the two.
  *
  * The default scenario opens a doc. It creates a doc of 24 paragraphs with a
- * comment, opens it once so the collaboration service saves its state, then,
+ * comment, then,
  * from the docs home page, hovers the doc's link, clicks it, and records
  * every animation frame until the page settles. --from, --link and --until
  * time any other link instead:
@@ -96,14 +96,13 @@ const slug = JSON.parse(execFileSync("bash", [join(repoRoot, "scripts", "dev-env
 
 const browser = await chromium.launch();
 async function newContext() {
-  // The selectors below match English labels ("Live", "Connecting").
   const context = await browser.newContext({ viewport: { width: 1400, height: 900 }, locale: "en-US" });
   await context.addInitScript((token) => localStorage.setItem("multica_token", token), profile.token);
   return context;
 }
 
 // Body text the doc scenario waits for, in either renderer: the read-only
-// copy shown first or the live editor.
+// copy shown first or the editor.
 const DOC_MARKER = "Paragraph 1.";
 async function seedDoc() {
   const paragraphs = Array.from({ length: 24 }, (_, i) =>
@@ -124,21 +123,7 @@ async function seedDoc() {
     anchor_prefix: "This paragraph holds the ",
     anchor_suffix: " that a discussion points at",
   });
-  // A doc opened live once has a saved collaboration state, which is what
-  // later opens start from. Without collab it saves through the API instead.
-  const ticket = await api("POST", `/api/docs/${doc.id}/collab-ticket`, {});
-  if (ticket.enabled) {
-    const context = await newContext();
-    const page = await context.newPage();
-    await page.goto(`${base}/${slug}/docs/${doc.id}`);
-    await page.getByText("Live", { exact: true }).waitFor({ timeout: 30_000 });
-    await context.close();
-    for (let i = 0; i < 40; i++) {
-      if ((await api("POST", `/api/docs/${doc.id}/collab-ticket`, { state: true })).state) break;
-      await new Promise((done) => setTimeout(done, 250));
-    }
-  }
-  return { from: `/${slug}/docs`, link: title, live: Boolean(ticket.enabled) };
+  return { from: `/${slug}/docs`, link: title };
 }
 
 let scenario;
@@ -164,7 +149,6 @@ function installRecorder({ kind, until, marker }) {
         state.editor = !!body && body.matches(".ProseMirror");
         state.highlight = !!globalThis.CSS?.highlights?.get("doc-comment")?.size;
         state.connecting = [...document.querySelectorAll('[role="status"]')].some((s) => /Connecting/.test(s.textContent ?? ""));
-        state.live = [...document.querySelectorAll('[role="status"]')].some((s) => /\bLive\b/.test(s.textContent ?? ""));
       } else {
         state.content = [...document.querySelectorAll(until)].some((el) => !before.has(el) && visible(el));
       }
@@ -284,7 +268,7 @@ console.log(`\n${label}: ${base}${scenario.from} -> "${scenario.link}"`);
 console.log(`latency ${latency}ms, hover ${hoverMs}ms, ${repeats} samples (fresh context each)\n`);
 console.log("last sample, requests (ms from click):");
 for (const r of last.requests) {
-  if (!/_rsc=|\/api\/|\.js$|\.css$|^\/collab|^\/ws/.test(r.path)) continue;
+  if (!/_rsc=|\/api\/|\.js$|\.css$|^\/ws/.test(r.path)) continue;
   console.log(`  ${pad(r.start, 6)} -> ${pad(r.end, 6)}  ${r.method.padEnd(4)} ${r.type.padEnd(8)} ${r.path}`);
 }
 console.log("\nlast sample, frames (ms from click):");

@@ -16,7 +16,7 @@ func TestChatThreadSourceResponse(t *testing.T) {
 	agentID, sessionID, runtimeID := newChatSourceSession(t)
 	taskID := dbfx.Task(t, agentID, testutil.Cols{"runtime_id": runtimeID, "chat_session_id": sessionID, "status": "completed"})
 	fake := &fakeChatHistoryReader{page: channel.HistoryPage{ChannelType: "slack", ChannelID: "C1", ChannelName: "engineering", Permalink: "https://example.slack.com/archives/C1/p200000000", ThreadID: "200.000000", Messages: []channel.HistoryMessage{{ID: "201.000000", Text: "retained"}}, NextCursor: "201.000000"}}
-	withSlackHistory(t, fake)
+	withChannelHistory(t, fake)
 	var got ChatChannelHistoryResponse
 	testutil.Call(t, testHandler.GetChatThread, taskActorReq("/api/chat/thread?id=200.000000&channel_id=C2&limit=1", taskID)).Want(http.StatusOK).JSON(&got)
 	if got.ChannelID != "C1" || got.ChannelName != "engineering" || got.Permalink != fake.page.Permalink || got.ThreadID != "200.000000" || got.NextCursor != "201.000000" || len(got.Messages) != 1 || fake.gotThreadID != "200.000000" {
@@ -91,7 +91,7 @@ func TestClaimChatSourceDeliverySnapshotAndRetry(t *testing.T) {
 	firstID := dbfx.Task(t, agentID, testutil.Cols{"runtime_id": runtimeID, "chat_session_id": sessionID})
 	seedChatSourceDelivery(t, firstID, bindingID, installationID, "slack")
 	reader := &claimSourceReader{}
-	withSlackHistory(t, reader)
+	withChannelHistory(t, reader)
 	// A later inbound message mutates the binding before the older task claims.
 	dbfx.Exec(t, `UPDATE channel_chat_session_binding SET last_message_id='901.000000',last_thread_id='900.000000' WHERE chat_session_id=$1`, sessionID)
 	claimed := claimTaskSource(t, runtimeID)
@@ -120,7 +120,7 @@ func TestClaimChatSourceAbsentWithoutSlackDelivery(t *testing.T) {
 				seedChatSourceDelivery(t, taskID, bindingID, installationID, platform)
 			}
 			reader := &claimSourceReader{}
-			withSlackHistory(t, reader)
+			withChannelHistory(t, reader)
 			claimed := claimTaskSource(t, runtimeID)
 			if claimed.ID != taskID || claimed.ChatSource != nil || len(reader.deliveries) != 0 {
 				t.Fatalf("source invented: %+v", claimed.ChatSource)
@@ -172,7 +172,7 @@ func TestClaimFeishuSourceAbsentForOtherSurfaces(t *testing.T) {
 			if platform != "" {
 				seedChatSourceDelivery(t, taskID, bindingID, installationID, platform)
 			}
-			withSlackHistory(t, &claimSourceReader{})
+			withChannelHistory(t, &claimSourceReader{})
 			claimed := claimTaskSource(t, runtimeID)
 			if claimed.ID != taskID || claimed.ChatFeishuSource != nil {
 				t.Fatalf("feishu source invented: %+v", claimed.ChatFeishuSource)

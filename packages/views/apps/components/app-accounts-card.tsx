@@ -4,7 +4,6 @@ import { useState } from "react";
 import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
-import { useCurrentWorkspace } from "@multica/core/paths";
 import type { AppAccountScope, AppConnection, AppsOverview } from "@multica/core/types";
 import { accountFor } from "../../common/app-status";
 import { ConnectAppDialog } from "../../common/connect-app-dialog";
@@ -28,7 +27,6 @@ export function AppAccountsSection({
   overview: AppsOverview;
 }) {
   const { t } = useT("settings");
-  const workspace = useCurrentWorkspace()?.name ?? t(($) => $.page.workspace_fallback);
   const [connecting, setConnecting] = useState<{ scope: AppAccountScope; initialStep?: "disclosure" | "auth" } | null>(null);
   const [activity, setActivity] = useState<AppAccountScope | null>(null);
   const [disconnecting, setDisconnecting] = useState<{ scope: AppAccountScope; connection: AppConnection } | null>(null);
@@ -64,37 +62,7 @@ export function AppAccountsSection({
 
   return (
     <ObjectSection title={t(($) => $.connected_apps.app_page.accounts_title)}>
-      <p className="-mt-1 text-caption text-muted-foreground">
-        {t(($) => $.connected_apps.app_page.accounts_description, { app: name, workspace })}
-      </p>
       <ObjectSectionCard>
-        {isLarkCLI ? (
-          <div className="space-y-0.5 px-4 py-3">
-            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body font-medium">
-              {t(($) => $.connected_apps.owner.team)}
-              <Badge variant="secondary" className="text-micro font-normal">
-                {t(($) => $.connected_apps.lark_connect.team_coming_soon_badge)}
-              </Badge>
-            </div>
-            <p className="text-caption text-muted-foreground">
-              {t(($) => $.connected_apps.lark_connect.team_coming_soon_hint)}
-            </p>
-          </div>
-        ) : (
-          <AccountRow
-            scope="team"
-            slug={slug}
-            name={name}
-            overview={overview}
-            title={t(($) => $.connected_apps.owner.team)}
-            subtitle={
-              <p className="truncate text-caption text-muted-foreground">
-                {t(($) => $.connected_apps.app_page.team_account_hint, { workspace })}
-              </p>
-            }
-            on={on}
-          />
-        )}
         <AccountRow
           scope="personal"
           slug={slug}

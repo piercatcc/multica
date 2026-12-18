@@ -2,15 +2,7 @@
 # Wait for the self-hosted stack to answer /health, then print connection info.
 # Shared by `make selfhost` and `make selfhost-build`.
 #
-# Why the host port is read back from Compose instead of re-derived here: the
-# recipes used to probe `${PORT:-8080}` while Compose published `${BACKEND_PORT:-8080}`.
-# Two different variables as the source of truth means any config where they
-# disagree breaks — `.env` setting PORT with BACKEND_PORT unset probed the custom
-# port while the stack sat on 8080, and `make selfhost PORT=8080` over a .env
-# with BACKEND_PORT=9100 probed 8080 while the stack sat on 9100, hammering the
-# wrong port for 60s and then reporting "Services are still starting" on a
-# healthy install. `docker compose port` is the only authority on what Compose
-# actually published, so ask it rather than re-deriving the answer.
+# Read the actual port from the running service or its published mapping.
 
 set -euo pipefail
 
@@ -40,7 +32,11 @@ read -r -a compose_cmd <<<"${COMPOSE:-docker compose}"
 compose_host_port() {
   local service=$1 container_port=$2 fallback=$3 published
 
-  published=$("${compose_cmd[@]}" "${compose_files[@]}" port "$service" "$container_port" 2>/dev/null | tail -n 1) || published=""
+  if [[ "$mode" == build ]]; then
+    published=$("${compose_cmd[@]}" "${compose_files[@]}" exec -T "$service" printenv PORT 2>/dev/null) || published=""
+  else
+    published=$("${compose_cmd[@]}" "${compose_files[@]}" port "$service" "$container_port" 2>/dev/null | tail -n 1) || published=""
+  fi
   published=${published##*:}
   published=${published%$'\r'}
 
@@ -87,13 +83,6 @@ else
   echo "Images: ${MULTICA_BACKEND_IMAGE:-ghcr.io/multica-ai/multica-backend}:${MULTICA_IMAGE_TAG:-latest}"
   echo "        ${MULTICA_WEB_IMAGE:-ghcr.io/multica-ai/multica-web}:${MULTICA_IMAGE_TAG:-latest}"
 fi
-case ",${COMPOSE_PROFILES:-}," in
-  *,collab,*) echo "Live doc co-editing: on (collab service)" ;;
-esac
-echo ""
-echo "Log in: configure RESEND_API_KEY in .env for email codes,"
-echo "        or read the generated code from backend logs when Resend is unset."
-echo ""
-echo "Next — install the CLI and connect your machine:"
-echo "  brew install multica-ai/tap/multica"
-echo "  multica setup self-host"
+if [ "$mode" = "build" ]; then
+  echo "Open the frontend on this computer. Keep both ports private."
+fi

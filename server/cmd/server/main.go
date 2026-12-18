@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
@@ -24,7 +23,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
-	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/maintenance"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -32,7 +30,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/profiling"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/scheduler"
-	"github.com/multica-ai/multica/server/internal/selfhosttelemetry"
 	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
@@ -331,10 +328,6 @@ func main() {
 	} else if res.Skipped {
 		slog.Warn("process dump protection disabled by " + processhardening.EnvAllowDump)
 	}
-	// Read the opt-out before constructing any telemetry dependency. In the
-	// disabled case no collector or HTTP client is ever created.
-	telemetryConfig := selfhosttelemetry.ConfigFromDoNotTrack(os.Getenv("DO_NOT_TRACK"))
-	selfhosttelemetry.LogStartupStatus(slog.Default(), telemetryConfig)
 	// Warn about missing configuration
 	if err := jwtSecretBootError(os.Getenv("JWT_SECRET"), os.Getenv("APP_ENV")); err != nil {
 		slog.Error(
@@ -347,17 +340,6 @@ func main() {
 	if os.Getenv("JWT_SECRET") == "" {
 		slog.Warn("JWT_SECRET is not set — using insecure dev default (allowed only because APP_ENV is a dev/test environment).", "app_env", os.Getenv("APP_ENV"))
 	}
-	if os.Getenv("RESEND_API_KEY") == "" && strings.TrimSpace(os.Getenv("SMTP_HOST")) == "" {
-		slog.Warn("no email backend configured (RESEND_API_KEY and SMTP_HOST both empty) — verification codes will be printed to the log instead of emailed.")
-	}
-	if os.Getenv("MULTICA_DEV_VERIFICATION_CODE") != "" {
-		if !auth.IsDevEnv(os.Getenv("APP_ENV")) {
-			slog.Warn("MULTICA_DEV_VERIFICATION_CODE is set but ignored outside development/local/test environments.", "app_env", os.Getenv("APP_ENV"))
-		} else {
-			slog.Warn("MULTICA_DEV_VERIFICATION_CODE is enabled. Use it only for local development or private test instances.")
-		}
-	}
-
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -438,16 +420,6 @@ func main() {
 		service.TaskWakeupNotifier
 		handler.RuntimeGoneNotifier
 	} = daemonHub
-	// Nil unless a Redis relay is running: without one there is only one
-	// replica, and it both publishes the completion and holds the socket.
-	var wecomRelay WecomRelay
-	// Built here rather than in the router because the relay's shard readers
-	// start before the router exists, and a deliverer registered after they
-	// start would miss the replay window they open with. The registry is a
-	// bare map with no dependencies, so it can be minted this early and handed
-	// down.
-	wecomSenders := wecom.NewSendersRegistry()
-	var wecomRelayOutbound *wecom.RelayOutbound
 
 	// MUL-1138: when REDIS_URL is set, route fanout through a Redis relay so
 	// multiple API nodes can deliver each other's events. Without it the hub
@@ -463,7 +435,6 @@ func main() {
 	var apiRateLimitRedis redis.UniversalClient
 	var channelLeaseRedis redis.UniversalClient
 	var relayWriteRedis redis.UniversalClient
-	var wecomClaimRedis redis.UniversalClient
 	var relayReadRedis redis.UniversalClient
 	var shardedReadRedis redis.UniversalClient
 	var legacyReadRedis redis.UniversalClient
@@ -486,9 +457,6 @@ func main() {
 			if relay != nil {
 				relay.Wait()
 			}
-			// Join the dispatcher BEFORE its Redis clients go away, or the
-			// drain races the teardown it depends on.
-			wecomRelayOutbound.Wait()
 		})
 	}
 	defer func() {
@@ -496,7 +464,6 @@ func main() {
 		closeRedisClient("realtime-read-legacy", legacyReadRedis)
 		closeRedisClient("realtime-read-sharded", shardedReadRedis)
 		closeRedisClient("realtime-read", relayReadRedis)
-		closeRedisClient("wecom-claim", wecomClaimRedis)
 		closeRedisClient("realtime-write", relayWriteRedis)
 		closeRedisClient("channel-lease", channelLeaseRedis)
 		closeRedisClient("store", storeRedis)
@@ -545,7 +512,6 @@ func main() {
 				legacyReadRedis = newNamedRedisClient(opts, "realtime-read-legacy")
 				sharded := realtime.NewShardedStreamRelay(hub, relayWriteRedis, shardedReadRedis, relayConfig)
 				sharded.SetDaemonRuntimeDeliverer(daemonHub)
-				wecomRelay = sharded
 				legacy := realtime.NewRedisRelayWithClientsAndConfig(hub, relayWriteRedis, legacyReadRedis, relayConfig.RetentionConfig())
 				relay = realtime.NewMirroredRelay(sharded, legacy)
 				daemonWakeup = daemonws.NewRelayNotifier(daemonHub, sharded)
@@ -553,30 +519,8 @@ func main() {
 				relayReadRedis = newNamedRedisClient(opts, "realtime-read")
 				sharded := realtime.NewShardedStreamRelay(hub, relayWriteRedis, relayReadRedis, relayConfig)
 				sharded.SetDaemonRuntimeDeliverer(daemonHub)
-				wecomRelay = sharded
 				relay = sharded
 				daemonWakeup = daemonws.NewRelayNotifier(daemonHub, sharded)
-			}
-			if wecomRelay != nil {
-				// LeaseSettle comes from the supervisor's own knob rather than
-				// from a constant here: the re-offer chain exists to outlast a
-				// lease move, and how long that takes is the supervisor's poll
-				// interval, which a deployment can tune.
-				leaseSettle, err := channelLeasePollInterval()
-				if err != nil {
-					slog.Warn("wecom relay: unreadable lease poll interval, using the dispatcher default",
-						"error", err)
-					leaseSettle = 0
-				}
-				wecomClaimRedis = newClaimRedisClient(opts, "wecom-claim")
-				wecomRelayOutbound = wecom.NewRelayOutbound(wecomRelay,
-					wecom.NewRedisDedupe(wecomClaimRedis, 0, slog.Default()),
-					wecom.RelayConfig{
-						ReplayGrace: relayConfig.ReplayGrace,
-						LeaseSettle: leaseSettle,
-					}, slog.Default())
-				wecomRelay.SetWecomOutboundDeliverer(wecomRelayOutbound)
-				wecomRelayOutbound.Start(relayCtx)
 			}
 			// Every deliverer is registered by this point. The shard readers
 			// open on a replay window, so anything registered after Start
@@ -614,9 +558,6 @@ func main() {
 	}
 	registerListeners(bus, broadcaster, newPrivateProjectAudience(db.New(pool)))
 
-	analyticsClient := analytics.NewFromEnv()
-	defer analyticsClient.Close()
-
 	queries := db.New(pool)
 	hub.SetAuthorizer(newScopeAuthorizer(queries))
 	// Order matters: subscriber listeners must register BEFORE notification listeners.
@@ -637,7 +578,6 @@ func main() {
 	var businessMetrics *obsmetrics.BusinessMetrics
 	var channelMediaMetrics *obsmetrics.ChannelMediaReconcilerMetrics
 	var channelLeaseMetrics *obsmetrics.ChannelLeaseMetrics
-	var wecomMetrics *obsmetrics.WecomMetrics
 	var dbRoutingMetrics *obsmetrics.DBRoutingMetrics
 	if metricsConfig.Enabled() {
 		metricsRegistry := obsmetrics.NewRegistry(obsmetrics.RegistryOptions{
@@ -653,7 +593,6 @@ func main() {
 		businessMetrics = metricsRegistry.Business
 		channelMediaMetrics = metricsRegistry.ChannelMedia
 		channelLeaseMetrics = metricsRegistry.ChannelLease
-		wecomMetrics = metricsRegistry.Wecom
 		dbRoutingMetrics = metricsRegistry.DBRouting
 		// Forward inbound daemon WS frames into the per-kind counter so
 		// dashboards can split heartbeat / unknown / invalid traffic.
@@ -712,27 +651,21 @@ func main() {
 	// before the router starts serving, like the access allowlist above.
 	auth.SetAccountStates(auth.NewAccountStates(storeRedis, accountDeletedLookup(queries)))
 
-	r, h := NewRouterWithOptions(pool, hub, bus, analyticsClient, storeRedis, RouterOptions{
+	r, h := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, storeRedis, RouterOptions{
 		AgentSecrets:        agentSecrets,
 		InboxReadMetrics:    inboxReadMetrics,
 		HTTPMetrics:         httpMetrics,
 		BusinessMetrics:     businessMetrics,
 		ChannelLeaseMetrics: channelLeaseMetrics,
 		ChannelLeaseRedis:   channelLeaseRedis,
-		WecomMetrics:        wecomMetrics,
 		DaemonHub:           daemonHub,
 		DaemonWakeup:        daemonWakeup,
-		WecomSenders:        wecomSenders,
-		WecomRelayOutbound:  wecomRelayOutbound,
 		FeatureFlags:        flags,
 		HeartbeatScheduler:  heartbeatScheduler,
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
 		APIRateLimitRedis:   apiRateLimitRedis,
 	})
-	// member_delegation_day exists only for self-host telemetry; DO_NOT_TRACK
-	// stops writing it as well as sending the snapshot.
-	h.TaskService.RecordMemberActivity = telemetryConfig.Enabled
 	h.InboxTrimmer = inboxTrimmer
 	// A nil *pgxpool.Pool must reach the selector as an untyped nil, which is
 	// how it knows no replica is configured.
@@ -751,8 +684,11 @@ func main() {
 	// the scheduler's Run goroutine starts so the field write is race-free.
 	heartbeatScheduler.RecoveryNotifier = h
 
-	srv := newMainHTTPServer(":"+port, r)
-	collabCallbackServer := newCollabCallbackServer(h, os.Getenv("COLLAB_CALLBACK_ADDR"))
+	if err := h.InitializePersonal(context.Background(), allowedOrigins()); err != nil {
+		slog.Error("cannot open the local account", "error", err)
+		os.Exit(1)
+	}
+	srv := newMainHTTPServer("127.0.0.1:"+port, r)
 	profilingServer := profiling.NewServer()
 	maintenanceServer, maintenanceErr := maintenance.NewServer(os.Getenv("MAINTENANCE_PORT"), maintenance.NewService(pool, maintenance.StatusCategory{}))
 	if maintenanceErr != nil {
@@ -762,7 +698,6 @@ func main() {
 	// Start background workers.
 	sweepCtx, sweepCancel := context.WithCancel(context.Background())
 	autopilotCtx, autopilotCancel := context.WithCancel(context.Background())
-	telemetryWorker := selfhosttelemetry.New(pool, version, telemetryConfig, slog.Default())
 	// Reuse the router's services here. In particular, the router wires the
 	// EmptyClaim cache into TaskService; constructing a second TaskService for
 	// scheduled Autopilot dispatch would send the daemon wakeup without bumping
@@ -792,11 +727,7 @@ func main() {
 	// Queued work now expires on the same runtime-liveness signal as in-flight
 	// work, so there is no separate queue TTL to tune: a busy runtime keeps its
 	// backlog, and a departed one retires everything it owned at once.
-	go h.RunQoderConnections(sweepCtx, pool, "http://localhost:"+port)
 	go runRuntimeSweeper(sweepCtx, queries, liveness, taskSvc, bus, runtimeReconnectGrace)
-	if telemetryWorker != nil {
-		go telemetryWorker.Run(sweepCtx)
-	}
 	// Seven-day runtime retention does not share the 30-second liveness tick:
 	// its bounded transactions run independently once per hour, so a slow GC
 	// round cannot delay offline detection or task recovery.
@@ -813,21 +744,12 @@ func main() {
 	}
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
-	if autopilotSvc.QuotaEnabled() {
-		go runAutopilotQuotaReconciler(autopilotCtx, autopilotSvc)
-	}
 	go runDBStatsLogger(sweepCtx, "primary", pool)
 	if replicaPool != nil {
 		go runDBStatsLogger(sweepCtx, "replica", replicaPool)
 	}
 	if h.WebhookDeliveryWorker != nil {
 		go h.WebhookDeliveryWorker.Run(sweepCtx)
-	}
-	if h.SeatCapacityWorker != nil {
-		go h.SeatCapacityWorker.Run(sweepCtx)
-	}
-	if h.TelegramOutbound != nil {
-		h.TelegramOutbound.Start(sweepCtx)
 	}
 	if h.WeixinOutbound != nil {
 		h.WeixinOutbound.Start(sweepCtx)
@@ -866,14 +788,6 @@ func main() {
 	if h.ChannelMediaReconciler != nil {
 		h.ChannelMediaReconciler.Metrics = channelMediaMetrics
 		go h.ChannelMediaReconciler.Run(sweepCtx)
-	}
-
-	// WeCom scan-code install worker: drives QR generate + poll out of band, so
-	// no HTTP request waits on WeCom. Started even when the scan flow is
-	// unconfigured, so any session already in flight reaches a terminal state
-	// instead of spinning forever in the admin's dialog.
-	if h.WecomInstallWorker != nil {
-		go h.WecomInstallWorker.Run(sweepCtx)
 	}
 
 	// MUL-2957: DB-backed execution scheduler. The scheduler turns the
@@ -928,14 +842,6 @@ func main() {
 	// machinery. The job is inert while plugins_v1 is disabled.
 	if err := schedulerMgr.Register(scheduler.PluginHookScheduleDispatchJob(queries, h.PluginService)); err != nil {
 		slog.Warn("scheduler: failed to register plugin_hook_schedule_dispatch job", "error", err)
-	}
-	// MUL-10578: finishes account deletions — leaving or deleting the
-	// account's workspaces and removing its personal data — and retries any
-	// the deletion request's own pass did not finish.
-	if err := schedulerMgr.Register(scheduler.AccountDeletionCleanupJob(func(ctx context.Context) int {
-		return h.RunAccountDeletionCleanup(ctx, pgtype.UUID{})
-	})); err != nil {
-		slog.Error("scheduler: register account deletion cleanup", "error", err)
 	}
 	// MUL-10967: settles agent turns that ended without a completion event or
 	// passed the max-silence window; one replica per bucket.
@@ -997,17 +903,6 @@ func main() {
 		}
 	}()
 
-	if collabCallbackServer != nil {
-		go func() {
-			slog.Info("collab callback server starting", "addr", collabCallbackServer.Addr)
-			if err := collabCallbackServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				// Live editing cannot load or save without it. The API keeps
-				// serving, and editors fall back to saving through it.
-				slog.Error("collab callback server disabled after startup error", "error", err)
-			}
-		}()
-	}
-
 	go func() {
 		slog.Info("server starting", "port", port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -1051,13 +946,6 @@ func main() {
 				os.Exit(1)
 			}
 			apiShutdownCancel()
-			if collabCallbackServer != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				if err := collabCallbackServer.Shutdown(ctx); err != nil {
-					slog.Error("collab callback server forced to shutdown", "error", err)
-				}
-				cancel()
-			}
 		},
 		StopOutboundRelay: stopRelay,
 		CancelWorkers:     sweepCancel,
@@ -1067,12 +955,9 @@ func main() {
 				slog.Warn("webhook delivery worker did not exit within shutdown timeout")
 			}
 		},
-		JoinTelegram: func() {
+		JoinWeixin: func() {
 			if h.WeixinOutbound != nil && !h.WeixinOutbound.WaitWithTimeout(5*time.Second) {
 				slog.Warn("weixin outbound workers did not exit within shutdown timeout")
-			}
-			if h.TelegramOutbound != nil && !h.TelegramOutbound.WaitWithTimeout(5*time.Second) {
-				slog.Warn("telegram outbound workers did not exit within shutdown timeout")
 			}
 		},
 		// Joined so the lease renewer can issue a final release before exit;

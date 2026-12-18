@@ -14,102 +14,6 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
-func installAutopilotSubscriberInsertFailure(t *testing.T) {
-	t.Helper()
-	ctx := context.Background()
-	suffix := time.Now().UnixNano()
-	functionName := fmt.Sprintf("autopilot_subscriber_fail_fn_%d", suffix)
-	triggerName := fmt.Sprintf("autopilot_subscriber_fail_%d", suffix)
-	t.Cleanup(func() {
-		if err := testutil.ExecDDL(ctx, testPool, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON autopilot_subscriber`, triggerName)); err != nil {
-			t.Errorf("drop failure trigger: %v", err)
-		}
-		testPool.Exec(ctx, fmt.Sprintf(`DROP FUNCTION IF EXISTS %s()`, functionName))
-	})
-
-	// Only this package's workspace fails: other packages write
-	// autopilot_subscriber in the same database while the trigger exists.
-	if _, err := testPool.Exec(ctx, fmt.Sprintf(`
-CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-	IF EXISTS (SELECT 1 FROM autopilot WHERE id = NEW.autopilot_id AND workspace_id = '%s'::uuid) THEN
-		RAISE EXCEPTION 'forced autopilot subscriber insert failure';
-	END IF;
-	RETURN NEW;
-END;
-$$;
-`, functionName, testWorkspaceID)); err != nil {
-		t.Fatalf("install failure function: %v", err)
-	}
-	if err := testutil.ExecDDL(ctx, testPool, fmt.Sprintf(`
-CREATE TRIGGER %s
-BEFORE INSERT ON autopilot_subscriber
-FOR EACH ROW EXECUTE FUNCTION %s();
-`, triggerName, functionName)); err != nil {
-		t.Fatalf("install failure trigger: %v", err)
-	}
-}
-
-// TestCreateAutopilotPersistsMemberSubscribers covers the happy path:
-// supplying a non-empty `subscribers` array on POST /api/autopilots stores
-// the rows and the response echoes them back. This is the create half of the
-// MUL-2533 RFC ("autopilot default subscriber template").
-func TestCreateAutopilotPersistsMemberSubscribers(t *testing.T) {
-	ctx := context.Background()
-	var autopilotID string
-	defer func() {
-		if autopilotID != "" {
-			testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
-		}
-	}()
-
-	var agentID string
-	if err := testPool.QueryRow(ctx, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load test agent: %v", err)
-	}
-
-	w := httptest.NewRecorder()
-	req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-		"title":          "Subscriber template autopilot",
-		"assignee_id":    agentID,
-		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
-	})
-	testHandler.CreateAutopilot(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("CreateAutopilot: expected 201, got %d: %s", w.Code, w.Body.String())
-	}
-	var resp AutopilotResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode autopilot: %v", err)
-	}
-	autopilotID = resp.ID
-	if len(resp.Subscribers) != 1 {
-		t.Fatalf("subscribers in response = %d, want 1", len(resp.Subscribers))
-	}
-	if resp.Subscribers[0].UserType != "member" || resp.Subscribers[0].UserID != testUserID {
-		t.Fatalf("subscribers[0] = %+v, want member/%s", resp.Subscribers[0], testUserID)
-	}
-
-	// Confirm the row landed in the DB. Belt-and-braces: the response could
-	// in principle be assembled from the request without writing.
-	var count int
-	if err := testPool.QueryRow(ctx, `
-		SELECT count(*) FROM autopilot_subscriber WHERE autopilot_id = $1
-	`, autopilotID).Scan(&count); err != nil {
-		t.Fatalf("count subscribers: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("autopilot_subscriber rows = %d, want 1", count)
-	}
-}
-
-// TestCreateAutopilotRejectsNonMemberSubscriberType locks in the first-version
-// constraint: only user_type='member' is accepted on the API. The DB CHECK
-// would also reject anything else; the 400 here exists so the client gets a
-// clear message instead of a 500 with a constraint-name leak.
 func TestCreateAutopilotRejectsNonMemberSubscriberType(t *testing.T) {
 	var agentID string
 	if err := testPool.QueryRow(context.Background(), `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
@@ -155,330 +59,6 @@ func TestCreateAutopilotRejectsForeignSubscriber(t *testing.T) {
 	}
 }
 
-// TestAutopilotSubscriberSave_LosesToConcurrentRevoke covers the race between
-// subscriber validation and member removal for both create and update. The
-// revoke transaction has already pruned templates and deleted the member, but
-// has not committed, so a validation outside the serialized write transaction
-// can still see the old member snapshot and recreate a subscriber row behind
-// the cleanup. Saves must wait for revoke's lock, then reject the departed
-// member from their fresh in-transaction membership check.
-func TestAutopilotSubscriberSave_LosesToConcurrentRevoke(t *testing.T) {
-	ctx := context.Background()
-
-	var agentID string
-	if err := testPool.QueryRow(ctx, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load test agent: %v", err)
-	}
-
-	for _, tc := range []struct {
-		name    string
-		prepare func(t *testing.T, targetUserID string) func() (status int, body string, autopilotID string)
-	}{
-		{
-			name: "create",
-			prepare: func(t *testing.T, targetUserID string) func() (int, string, string) {
-				title := fmt.Sprintf("Concurrent revoke create %d", time.Now().UnixNano())
-				return func() (int, string, string) {
-					w := httptest.NewRecorder()
-					req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-						"title":          title,
-						"assignee_id":    agentID,
-						"execution_mode": "create_issue",
-						"subscribers": []map[string]any{
-							{"user_type": "member", "user_id": targetUserID},
-						},
-					})
-					testHandler.CreateAutopilot(w, req)
-
-					var autopilotID string
-					testPool.QueryRow(ctx, `SELECT id FROM autopilot WHERE workspace_id = $1 AND title = $2`, testWorkspaceID, title).Scan(&autopilotID)
-					return w.Code, w.Body.String(), autopilotID
-				}
-			},
-		},
-		{
-			name: "update",
-			prepare: func(t *testing.T, targetUserID string) func() (int, string, string) {
-				createReq := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-					"title":          fmt.Sprintf("Concurrent revoke update %d", time.Now().UnixNano()),
-					"assignee_id":    agentID,
-					"execution_mode": "create_issue",
-				})
-				var created AutopilotResponse
-				testutil.Call(t, testHandler.CreateAutopilot, createReq).
-					Want(http.StatusCreated).
-					JSON(&created)
-
-				return func() (int, string, string) {
-					w := httptest.NewRecorder()
-					req := newRequest("PATCH", "/api/autopilots/"+created.ID+"?workspace_id="+testWorkspaceID, map[string]any{
-						"subscribers": []map[string]any{
-							{"user_type": "member", "user_id": targetUserID},
-						},
-					})
-					req = withURLParam(req, "id", created.ID)
-					testHandler.UpdateAutopilot(w, req)
-					return w.Code, w.Body.String(), created.ID
-				}
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			targetUserID := createPlainMember(t, fmt.Sprintf("autopilot-revoke-race-%s-%d@multica.ai", tc.name, time.Now().UnixNano()))
-			run := tc.prepare(t, targetUserID)
-
-			revokeTx, err := testPool.Begin(ctx)
-			if err != nil {
-				t.Fatalf("begin revoke tx: %v", err)
-			}
-			defer revokeTx.Rollback(context.Background())
-			holderPID := holderBackendPID(t, ctx, revokeTx)
-			qtx := testHandler.Queries.WithTx(revokeTx)
-
-			if err := qtx.LockSubscriberWrites(ctx, db.LockSubscriberWritesParams{
-				WorkspaceID: parseUUID(testWorkspaceID),
-				UserID:      parseUUID(targetUserID),
-			}); err != nil {
-				t.Fatalf("revoke lock: %v", err)
-			}
-			if err := qtx.DeleteAutopilotSubscribersByMember(ctx, db.DeleteAutopilotSubscribersByMemberParams{
-				WorkspaceID: parseUUID(testWorkspaceID),
-				UserID:      parseUUID(targetUserID),
-			}); err != nil {
-				t.Fatalf("revoke cleanup: %v", err)
-			}
-			if _, err := revokeTx.Exec(ctx,
-				`DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`,
-				testWorkspaceID, targetUserID,
-			); err != nil {
-				t.Fatalf("revoke member delete: %v", err)
-			}
-
-			type result struct {
-				status      int
-				body        string
-				autopilotID string
-			}
-			done := make(chan result, 1)
-			go func() {
-				status, body, autopilotID := run()
-				done <- result{status: status, body: body, autopilotID: autopilotID}
-			}()
-
-			// Parked on the revoke transaction itself, not merely slow: a fixed
-			// window cost 400ms per case and could not tell the two apart.
-			if !waitForWaiterBlockedBy(t, holderPID, 10*time.Second) {
-				select {
-				case got := <-done:
-					t.Fatalf("autopilot %s completed (status %d: %s) while revoke held the subscriber lock", tc.name, got.status, got.body)
-				default:
-					t.Fatalf("autopilot %s never blocked on revoke's subscriber lock (pid %d)", tc.name, holderPID)
-				}
-			}
-
-			if err := revokeTx.Commit(context.Background()); err != nil {
-				t.Fatalf("commit revoke: %v", err)
-			}
-
-			var got result
-			select {
-			case got = <-done:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("autopilot %s never returned after revoke committed", tc.name)
-			}
-			if got.status != http.StatusBadRequest {
-				t.Fatalf("autopilot %s status = %d, want 400 after subscriber left: %s", tc.name, got.status, got.body)
-			}
-			if got.autopilotID != "" {
-				t.Cleanup(func() {
-					testPool.Exec(context.Background(), `DELETE FROM autopilot WHERE id = $1`, got.autopilotID)
-				})
-			}
-
-			var staleRows int
-			if err := testPool.QueryRow(context.Background(), `
-				SELECT count(*)
-				FROM autopilot_subscriber s
-				JOIN autopilot a ON a.id = s.autopilot_id
-				WHERE a.workspace_id = $1 AND s.user_id = $2
-			`, testWorkspaceID, targetUserID).Scan(&staleRows); err != nil {
-				t.Fatalf("count stale subscriber rows: %v", err)
-			}
-			if staleRows != 0 {
-				t.Fatalf("autopilot %s recreated %d subscriber row(s) after revoke cleanup", tc.name, staleRows)
-			}
-		})
-	}
-}
-
-func TestCreateAutopilotRollsBackWhenSubscriberInsertFails(t *testing.T) {
-	ctx := context.Background()
-	title := fmt.Sprintf("Subscriber rollback create %d", time.Now().UnixNano())
-
-	var agentID string
-	if err := testPool.QueryRow(ctx, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load test agent: %v", err)
-	}
-
-	installAutopilotSubscriberInsertFailure(t)
-
-	w := httptest.NewRecorder()
-	req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-		"title":          title,
-		"assignee_id":    agentID,
-		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
-	})
-	testHandler.CreateAutopilot(w, req)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("CreateAutopilot: expected 500 for forced subscriber insert failure, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var count int
-	if err := testPool.QueryRow(ctx, `
-		SELECT count(*) FROM autopilot
-		WHERE workspace_id = $1 AND title = $2
-	`, testWorkspaceID, title).Scan(&count); err != nil {
-		t.Fatalf("count rolled-back autopilots: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("autopilot rows after failed subscriber insert = %d, want 0", count)
-	}
-}
-
-// TestUpdateAutopilotFullReplaceSubscribers covers the PATCH semantics from
-// the RFC: sending `subscribers` wipes whatever was there and re-inserts the
-// new set. Omitting the field would leave the previous template untouched;
-// that branch is exercised separately by TestUpdateAutopilotPreservesSubscribersWhenOmitted.
-func TestUpdateAutopilotFullReplaceSubscribers(t *testing.T) {
-	ctx := context.Background()
-	var autopilotID string
-	defer func() {
-		if autopilotID != "" {
-			testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
-		}
-	}()
-
-	var agentID string
-	if err := testPool.QueryRow(ctx, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load test agent: %v", err)
-	}
-
-	w := httptest.NewRecorder()
-	req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-		"title":          "Replace subscribers autopilot",
-		"assignee_id":    agentID,
-		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
-	})
-	testHandler.CreateAutopilot(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("CreateAutopilot: expected 201, got %d: %s", w.Code, w.Body.String())
-	}
-	var created AutopilotResponse
-	if err := json.NewDecoder(w.Body).Decode(&created); err != nil {
-		t.Fatalf("decode created: %v", err)
-	}
-	autopilotID = created.ID
-
-	// PATCH with an empty array → expect zero subscribers afterward.
-	w = httptest.NewRecorder()
-	req = newRequest("PATCH", "/api/autopilots/"+autopilotID+"?workspace_id="+testWorkspaceID, map[string]any{
-		"subscribers": []map[string]any{},
-	})
-	req = withURLParam(req, "id", autopilotID)
-	testHandler.UpdateAutopilot(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("UpdateAutopilot: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	var updated AutopilotResponse
-	if err := json.NewDecoder(w.Body).Decode(&updated); err != nil {
-		t.Fatalf("decode updated: %v", err)
-	}
-	if len(updated.Subscribers) != 0 {
-		t.Fatalf("subscribers after empty replace = %d, want 0", len(updated.Subscribers))
-	}
-
-	var count int
-	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_subscriber WHERE autopilot_id = $1`, autopilotID).Scan(&count); err != nil {
-		t.Fatalf("count after replace: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("DB rows after empty replace = %d, want 0", count)
-	}
-}
-
-func TestUpdateAutopilotRollsBackWhenSubscriberInsertFails(t *testing.T) {
-	ctx := context.Background()
-	originalTitle := fmt.Sprintf("Subscriber rollback update %d", time.Now().UnixNano())
-	updatedTitle := originalTitle + " changed"
-	var autopilotID string
-	defer func() {
-		if autopilotID != "" {
-			testPool.Exec(ctx, `DELETE FROM autopilot WHERE id = $1`, autopilotID)
-		}
-	}()
-
-	var agentID string
-	if err := testPool.QueryRow(ctx, `SELECT id FROM agent WHERE workspace_id = $1 LIMIT 1`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load test agent: %v", err)
-	}
-
-	w := httptest.NewRecorder()
-	req := newRequest("POST", "/api/autopilots?workspace_id="+testWorkspaceID, map[string]any{
-		"title":          originalTitle,
-		"assignee_id":    agentID,
-		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
-	})
-	testHandler.CreateAutopilot(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("CreateAutopilot: expected 201, got %d: %s", w.Code, w.Body.String())
-	}
-	var created AutopilotResponse
-	if err := json.NewDecoder(w.Body).Decode(&created); err != nil {
-		t.Fatalf("decode created: %v", err)
-	}
-	autopilotID = created.ID
-
-	installAutopilotSubscriberInsertFailure(t)
-
-	w = httptest.NewRecorder()
-	req = newRequest("PATCH", "/api/autopilots/"+autopilotID+"?workspace_id="+testWorkspaceID, map[string]any{
-		"title": updatedTitle,
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
-	})
-	req = withURLParam(req, "id", autopilotID)
-	testHandler.UpdateAutopilot(w, req)
-	if w.Code != http.StatusInternalServerError {
-		t.Fatalf("UpdateAutopilot: expected 500 for forced subscriber insert failure, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var gotTitle string
-	if err := testPool.QueryRow(ctx, `SELECT title FROM autopilot WHERE id = $1`, autopilotID).Scan(&gotTitle); err != nil {
-		t.Fatalf("load autopilot title after rollback: %v", err)
-	}
-	if gotTitle != originalTitle {
-		t.Fatalf("autopilot title after failed subscriber replace = %q, want %q", gotTitle, originalTitle)
-	}
-
-	var count int
-	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_subscriber WHERE autopilot_id = $1`, autopilotID).Scan(&count); err != nil {
-		t.Fatalf("count subscribers after rollback: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("subscriber rows after failed replace = %d, want 1", count)
-	}
-}
-
 // TestUpdateAutopilotPreservesSubscribersWhenOmitted asserts the
 // "omit the field to leave it alone" contract — a previously-set template
 // must NOT be wiped just because the client sent a partial PATCH.
@@ -501,9 +81,6 @@ func TestUpdateAutopilotPreservesSubscribersWhenOmitted(t *testing.T) {
 		"title":          "Preserve subscribers autopilot",
 		"assignee_id":    agentID,
 		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
 	})
 	testHandler.CreateAutopilot(w, req)
 	if w.Code != http.StatusCreated {
@@ -514,7 +91,7 @@ func TestUpdateAutopilotPreservesSubscribersWhenOmitted(t *testing.T) {
 		t.Fatalf("decode created: %v", err)
 	}
 	autopilotID = created.ID
-
+	dbfx.Exec(t, "INSERT INTO autopilot_subscriber (autopilot_id,user_type,user_id) VALUES ($1,'member',$2)", autopilotID, testUserID)
 	// PATCH a different field, leave subscribers out → row count unchanged.
 	w = httptest.NewRecorder()
 	req = newRequest("PATCH", "/api/autopilots/"+autopilotID+"?workspace_id="+testWorkspaceID, map[string]any{
@@ -556,14 +133,12 @@ func TestAutopilotDepartedSubscriberReadRepair(t *testing.T) {
 		"title":          "Departed subscriber read repair",
 		"assignee_id":    agentID,
 		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": departedUserID},
-		},
 	})
 	var created AutopilotResponse
 	testutil.Call(t, testHandler.CreateAutopilot, createReq).
 		Want(http.StatusCreated).
 		JSON(&created)
+	dbfx.Exec(t, "INSERT INTO autopilot_subscriber (autopilot_id,user_type,user_id) VALUES ($1,'member',$2)", created.ID, departedUserID)
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM autopilot WHERE id = $1`, created.ID)
 	})
@@ -584,17 +159,6 @@ func TestAutopilotDepartedSubscriberReadRepair(t *testing.T) {
 		t.Fatalf("GET subscribers = %+v, want departed member omitted", detail.Autopilot.Subscribers)
 	}
 
-	updateReq := newRequest("PATCH", "/api/autopilots/"+created.ID+"?workspace_id="+testWorkspaceID, map[string]any{
-		"subscribers": detail.Autopilot.Subscribers,
-	})
-	updateReq = withURLParam(updateReq, "id", created.ID)
-	testutil.Call(t, testHandler.UpdateAutopilot, updateReq).Want(http.StatusOK)
-
-	var count int
-	dbfx.QueryRow(t, `SELECT count(*) FROM autopilot_subscriber WHERE autopilot_id = $1`, created.ID).Scan(&count)
-	if count != 0 {
-		t.Fatalf("legacy autopilot_subscriber rows after save = %d, want 0", count)
-	}
 }
 
 // TestAutopilotDispatchFansOutSubscribersToIssue is the integration check
@@ -628,9 +192,6 @@ func TestAutopilotDispatchFansOutSubscribersToIssue(t *testing.T) {
 		"assignee_id":          agentID,
 		"execution_mode":       "create_issue",
 		"issue_title_template": title,
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
 	})
 	testHandler.CreateAutopilot(w, req)
 	if w.Code != http.StatusCreated {
@@ -641,7 +202,7 @@ func TestAutopilotDispatchFansOutSubscribersToIssue(t *testing.T) {
 		t.Fatalf("decode autopilot: %v", err)
 	}
 	autopilotID = autopilot.ID
-
+	dbfx.Exec(t, "INSERT INTO autopilot_subscriber (autopilot_id,user_type,user_id) VALUES ($1,'member',$2)", autopilotID, testUserID)
 	queries := db.New(testPool)
 	ap, err := queries.GetAutopilot(ctx, parseUUID(autopilotID))
 	if err != nil {
@@ -701,9 +262,6 @@ func TestAutopilotDispatchNotifiesSubscribersOnCreate(t *testing.T) {
 		"assignee_id":          agentID,
 		"execution_mode":       "create_issue",
 		"issue_title_template": title,
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
 	})
 	testHandler.CreateAutopilot(w, req)
 	if w.Code != http.StatusCreated {
@@ -714,7 +272,7 @@ func TestAutopilotDispatchNotifiesSubscribersOnCreate(t *testing.T) {
 		t.Fatalf("decode autopilot: %v", err)
 	}
 	autopilotID = autopilot.ID
-
+	dbfx.Exec(t, "INSERT INTO autopilot_subscriber (autopilot_id,user_type,user_id) VALUES ($1,'member',$2)", autopilotID, testUserID)
 	queries := db.New(testPool)
 	ap, err := queries.GetAutopilot(ctx, parseUUID(autopilotID))
 	if err != nil {
@@ -855,9 +413,6 @@ func TestDeleteAutopilotArchivesAndPreservesHistory(t *testing.T) {
 		"title":          "Delete-with-subscribers autopilot",
 		"assignee_id":    agentID,
 		"execution_mode": "create_issue",
-		"subscribers": []map[string]any{
-			{"user_type": "member", "user_id": testUserID},
-		},
 	})
 	testHandler.CreateAutopilot(w, req)
 	if w.Code != http.StatusCreated {
@@ -868,7 +423,7 @@ func TestDeleteAutopilotArchivesAndPreservesHistory(t *testing.T) {
 		t.Fatalf("decode created: %v", err)
 	}
 	autopilotID = created.ID
-
+	dbfx.Exec(t, "INSERT INTO autopilot_subscriber (autopilot_id,user_type,user_id) VALUES ($1,'member',$2)", autopilotID, testUserID)
 	var before int
 	if err := testPool.QueryRow(ctx, `SELECT count(*) FROM autopilot_subscriber WHERE autopilot_id = $1`, autopilotID).Scan(&before); err != nil {
 		t.Fatalf("count subscribers before delete: %v", err)

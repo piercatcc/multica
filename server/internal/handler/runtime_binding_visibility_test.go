@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/multica-ai/multica/server/internal/middleware"
-	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -46,9 +45,6 @@ func runtimeBindingVisibilityRequest(t *testing.T, h *Handler, entry string) (*t
 		})
 		sessionID = fx.ChatSession(t, builderID)
 		method, path, handler = http.MethodPatch, "/api/agent-builder/sessions/"+sessionID+"/runtime", h.SwitchAgentBuilderRuntime
-	case "mika create":
-		path, handler = "/api/agents/mika", h.CreateMikaAgent
-		body["language"] = "en"
 	default:
 		t.Fatalf("unknown binding entry %q", entry)
 	}
@@ -74,7 +70,7 @@ func TestSystemAgentBindingRechecksRuntimeVisibilityInTransaction(t *testing.T) 
 	if testHandler == nil {
 		t.Fatal("database-backed handler fixture is required")
 	}
-	for _, entry := range []string{"builder create", "builder switch", "mika create"} {
+	for _, entry := range []string{"builder create", "builder switch"} {
 		t.Run(entry, func(t *testing.T) {
 			h := *testHandler
 			fx, runtimeID, handler, req := runtimeBindingVisibilityRequest(t, &h, entry)
@@ -108,7 +104,7 @@ func TestSystemAgentBindingWaitsForRuntimeAccessChange(t *testing.T) {
 	if testHandler == nil {
 		t.Fatal("database-backed handler fixture is required")
 	}
-	for _, entry := range []string{"builder create", "builder switch", "mika create"} {
+	for _, entry := range []string{"builder create", "builder switch"} {
 		t.Run(entry, func(t *testing.T) {
 			h := *testHandler
 			fx, runtimeID, handler, req := runtimeBindingVisibilityRequest(t, &h, entry)
@@ -171,40 +167,5 @@ func TestAgentBuilderBindingRechecksRuntimeOnlineInTransaction(t *testing.T) {
 				t.Fatalf("offline runtime received %d new bindings", got)
 			}
 		})
-	}
-}
-
-func TestMikaExistingAgentRecheckDoesNotRequireRuntimeAccess(t *testing.T) {
-	if testHandler == nil {
-		t.Fatal("database-backed handler fixture is required")
-	}
-	h := *testHandler
-	fx, runtimeID, _, req := runtimeBindingVisibilityRequest(t, &h, "mika create")
-	existingID := ""
-	h.TxStarter = privacyBeginHook(func(ctx context.Context) (pgx.Tx, error) {
-		// Another provisioning request wins after this request's fast lookup.
-		existingID = fx.Agent(t, service.MikaDefaultName, "", testutil.Cols{
-			"system_key": service.MikaSystemKey,
-		})
-		fx.Exec(t, `UPDATE agent_runtime SET visibility = 'private' WHERE id = $1`, runtimeID)
-		return testPool.Begin(ctx)
-	})
-	var response struct {
-		AgentID string `json:"agent_id"`
-		Created bool   `json:"created"`
-	}
-	testutil.Call(t, func(w http.ResponseWriter, r *http.Request) {
-		agent, created, ok := h.resolveMikaAgent(w, r, fx.WorkspaceID, fx.UserID, createMikaAgentRequest{
-			RuntimeID: runtimeID, Language: "en",
-		})
-		if ok {
-			writeJSON(w, http.StatusOK, map[string]any{"agent_id": uuidToString(agent.ID), "created": created})
-		}
-	}, req).Want(http.StatusOK).JSON(&response)
-	if response.AgentID != existingID || response.Created {
-		t.Fatalf("existing Mika was not reused: response=%+v existing=%q", response, existingID)
-	}
-	if got := fx.Count(t, `SELECT count(*) FROM agent WHERE workspace_id = $1`, fx.WorkspaceID); got != 1 {
-		t.Fatalf("idempotent Mika request left %d agents, want 1", got)
 	}
 }

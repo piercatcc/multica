@@ -241,26 +241,6 @@
       "add_description": "添加描述",
       "version": "版本",
       "no_versions": "暂无版本"
-    },
-    "access": {
-      "title": "访问权限",
-      "group_label": "谁可以查看该 skill",
-      "choice": {
-        "workspace": "所有人",
-        "members": "指定成员"
-      },
-      "label": {
-        "workspace": "工作区所有成员",
-        "members": "指定成员"
-      },
-      "picker_title": "谁可以查看",
-      "members_empty": "仅创建者和管理员",
-      "members_count_other": "{{count}} 位成员",
-      "edit": "编辑",
-      "members_note": "创建者和工作区管理员始终可以查看。智能体会继续使用它。",
-      "toast_updated": "访问权限已设为{{access}}",
-      "toast_failed": "更新访问权限失败",
-      "toast_disabled": "当前服务器不支持限制 skill 的查看范围。"
     }
   },
   "create": {

@@ -14,7 +14,6 @@ import { Button } from "@multica/ui/components/ui/button";
 import { MulticaIcon } from "@multica/ui/components/common/multica-icon";
 import { ModalRegistry } from "@multica/views/modals/registry";
 import { WorkspacePresencePrefetch } from "@multica/views/layout";
-import { VoiceWorkspaceWords } from "@multica/views/voice";
 import { DragStrip, WindowTitleBarProvider } from "@multica/views/platform";
 import { useT } from "@multica/views/i18n";
 import type { IssueWindowContext } from "../../../shared/issue-window";
@@ -88,7 +87,6 @@ function IssueWindowRoute() {
       <IssueWindowNavigationProvider>
         <DocumentTitleSync />
         <WorkspacePresencePrefetch />
-        <VoiceWorkspaceWords />
         <IssueWindowFrame pageOwnsTitleBar>
           <IssueDetailPage onDelete={() => window.desktopAPI.closeWindow()} />
         </IssueWindowFrame>

@@ -20,12 +20,6 @@ import type {
   AgentBuilderSessionSummary,
   Attachment,
   AutopilotRun,
-  BillingBalance,
-  BillingBatchesPage,
-  BillingCheckoutSessionStatus,
-  BillingPriceTier,
-  BillingTopupsPage,
-  BillingTransactionsPage,
   CancelTaskResponse,
   ChatMessage,
   ChatDraftRestoresResponse,
@@ -36,45 +30,8 @@ import type {
   SendChatMessageResponse,
   StartMikaOnboardingResponse,
   Comment,
-  CreateBillingCheckoutSessionResponse,
-  CreateBillingPortalSessionResponse,
-  WorkspaceSubscriptionEntitlements,
-  WorkspaceFeatureState,
-  WorkspaceFeatures,
-  MemberLimit,
-  GuestLimit,
-  StorageUsage,
-  AppCallUsage,
-  WorkspaceSubscriptionSummary,
-  WorkspaceSubscriptionPrice,
-  WorkspaceSubscriptionPlanPrices,
-  WorkspaceSubscriptionPrices,
-  WorkspacePlanLimits,
-  CreateWorkspaceAutopilotAddonCheckoutResponse,
-  WorkspaceAutopilotAddonCheckout,
-  WorkspaceAutopilotAddonPrice,
-  WorkspaceLaunchDiscount,
-  CreateWorkspaceSubscriptionCheckoutResponse,
-  WorkspacePlanChangePreview,
-  ChangeWorkspacePlanResponse,
-  WorkspaceSubscriptionSeatReconcileResult,
-  WorkspaceSeatPurchasePreview,
-  PurchaseWorkspaceSeatsResponse,
-  CreateWorkspaceSubscriptionPortalResponse,
   CronPreviewResponse,
-  DingTalkInstallation,
-  ListDingTalkInstallationsResponse,
-  ListDingTalkGroupsResponse,
-  RedeemDingTalkBindingTokenResponse,
-  WecomInstallation,
   ListLarkInstallationsResponse,
-  ListWecomInstallationsResponse,
-  BeginWecomInstallResponse,
-  WecomInstallStatusResponse,
-  RedeemWecomBindingTokenResponse,
-  TelegramInstallation,
-  ListTelegramInstallationsResponse,
-  RedeemTelegramBindingTokenResponse,
   GitHubConnectResponse,
   IssuePullRequestsResponse,
   IssueEnvironmentsResponse,
@@ -88,7 +45,6 @@ import type {
   ProjectProgressDetail,
   ProjectActivityPage,
   ListProjectsResponse,
-  MemberWithUser,
   IssueProperty,
   ListPropertiesResponse,
   QuickAction,
@@ -116,8 +72,6 @@ import type {
   RuntimeModelListRequest,
   SearchIssuesResponse,
   SearchProjectsResponse,
-  ShareLink,
-  ShareLinkInfo,
   Skill,
   SkillImportResult,
   SkillSummary,
@@ -128,10 +82,7 @@ import type {
   User,
   WebhookDelivery,
   WorkspaceMcpServer,
-  AccountDeletionBlocker,
-  AccountDeletionPreflight,
 } from "../types";
-import type { CreateFeedbackResponse } from "../feedback/types";
 
 export const PluginConfigFieldSchema = z.object({
   key: z.string(),
@@ -979,7 +930,6 @@ export const QuickActionSchema = z.object({
   // Both default to the pessimistic reading on an older server: "not known to
   // be public" and "not known to be missing" keep the settings row honest
   // rather than asserting a state the server never sent.
-  target_public: z.boolean().optional().default(false),
   target_missing: z.boolean().optional().default(false),
 }).loose();
 
@@ -998,7 +948,6 @@ export const EMPTY_QUICK_ACTION: QuickAction = {
   created_by_id: "",
   created_at: "",
   updated_at: "",
-  target_public: false,
   target_missing: true,
 };
 
@@ -1059,18 +1008,12 @@ export interface AppConfigResponse {
   // publicly fetchable and must not be used as native media sources
   // (MUL-3254). Older servers omit the field; treat that as false.
   cdn_signed?: boolean;
-  allow_signup: boolean;
-  google_client_id?: string;
   /** Whether this deployment explicitly opts in to RFC 1918 IPv4 CLI callbacks
    * (self-host LAN only; off by default so only loopback callbacks are allowed). */
   allow_private_cli_callback?: boolean;
-  posthog_key?: string;
-  posthog_host?: string;
-  analytics_environment?: string;
   daemon_server_url?: string;
   daemon_app_url?: string;
   daemon_setup_target?: "cloud" | "self_host" | "unknown";
-  workspace_creation_disabled?: boolean;
   /** Whether this deployment offers the self-hosted Git provider integration
    * (self-host only; off on the managed cloud). Absent/false hides the whole
    * Settings → Integrations "Git providers" section. */
@@ -1095,10 +1038,6 @@ export interface AppConfigResponse {
    * DELETE /api/comments/{id}/keep-replies. Older servers deleted the replies
    * too, so absent must be treated as false (#8296). */
   comment_delete_keep_replies_supported?: boolean;
-  /** Whether this server serves the community theme store under
-   * /api/theme-store. Off when the operator turned it off, and absent on older
-   * servers, so the app shows no Browse entry and makes no store requests. */
-  theme_store_enabled?: boolean;
   server_version?: string;
 }
 
@@ -1439,16 +1378,10 @@ export const AppConfigSchema = z.object({
   cdn_domain: z.string().default(""),
   attachment_public_url: OptionalStringSchema,
   cdn_signed: BooleanWithDefaultSchema(false),
-  allow_signup: BooleanWithDefaultSchema(true),
-  google_client_id: OptionalStringSchema,
   allow_private_cli_callback: BooleanWithDefaultSchema(false).optional(),
-  posthog_key: OptionalStringSchema,
-  posthog_host: OptionalStringSchema,
-  analytics_environment: OptionalStringSchema,
   daemon_server_url: OptionalStringSchema,
   daemon_app_url: OptionalStringSchema,
   daemon_setup_target: z.enum(["cloud", "self_host", "unknown"]).optional().catch("unknown"),
-  workspace_creation_disabled: BooleanWithDefaultSchema(false).optional(),
   vcs_integration_available: BooleanWithDefaultSchema(false).optional(),
   feature_flags: FeatureFlagsSchema,
   local_worktree_supported: BooleanWithDefaultSchema(false),
@@ -1456,7 +1389,6 @@ export const AppConfigSchema = z.object({
   webhook_payload_conditions_supported: BooleanWithDefaultSchema(false),
   issue_create_properties_supported: BooleanWithDefaultSchema(false),
   comment_delete_keep_replies_supported: BooleanWithDefaultSchema(false),
-  theme_store_enabled: BooleanWithDefaultSchema(false),
   server_version: OptionalStringSchema,
 }).loose();
 
@@ -1464,13 +1396,10 @@ export const EMPTY_APP_CONFIG: AppConfigResponse = {
   cdn_domain: "",
   attachment_public_url: "",
   cdn_signed: false,
-  allow_signup: true,
-  google_client_id: "",
   allow_private_cli_callback: false,
   daemon_server_url: "",
   daemon_app_url: "",
   daemon_setup_target: "unknown",
-  workspace_creation_disabled: false,
   vcs_integration_available: false,
   // Fail closed: an unreadable config must not look like a server that
   // validates execution_mode.
@@ -1482,70 +1411,9 @@ export const EMPTY_APP_CONFIG: AppConfigResponse = {
   issue_create_properties_supported: false,
   // Fail closed: old servers delete a comment's replies with it.
   comment_delete_keep_replies_supported: false,
-  theme_store_enabled: false,
   feature_flags: {},
 };
 
-export type StoreThemeMode = "light" | "dark";
-
-/** A theme of the community registry, as /api/theme-store lists it. */
-export interface StoreTheme {
-  id: string;
-  name: string;
-  author: string;
-  /** The author's GitHub repository, `owner/name`. */
-  repo: string;
-  description?: string;
-  modes: StoreThemeMode[];
-  /** The release the registry checked; installs always get this one. */
-  version: string;
-  size: number;
-  /** Modes the registry rendered a screenshot for. */
-  screenshots: StoreThemeMode[];
-  /**
-   * Each mode's current screenshot. The registry re-renders screenshots
-   * without a new release; absent from servers that predate this.
-   */
-  screenshot_revisions?: Partial<Record<StoreThemeMode, string>>;
-  updated_at?: string;
-  /** Installs and updates served by this server, all users together. */
-  downloads: number;
-}
-
-const StoreThemeModesSchema = z.preprocess(
-  (value) => (Array.isArray(value) ? value.filter((m) => m === "light" || m === "dark") : []),
-  z.array(z.enum(["light", "dark"])),
-);
-
-const StoreThemeSchema = z
-  .object({
-    id: z.string(),
-    name: z.string(),
-    author: z.string(),
-    repo: z.string(),
-    description: OptionalStringSchema,
-    modes: StoreThemeModesSchema,
-    version: z.string(),
-    size: z.number(),
-    screenshots: StoreThemeModesSchema,
-    screenshot_revisions: z
-      .object({ light: z.string().optional(), dark: z.string().optional() })
-      .optional()
-      .catch(undefined),
-    updated_at: OptionalStringSchema,
-    downloads: z.number().catch(0).default(0),
-  })
-  .loose();
-
-/** One malformed entry drops that theme, not the whole list. */
-export const StoreThemeListSchema = z.object({
-  themes: z.preprocess(
-    (value) => (Array.isArray(value) ? value.filter((item) => StoreThemeSchema.safeParse(item).success) : []),
-    z.array(StoreThemeSchema),
-  ),
-});
-
-export const EMPTY_STORE_THEME_LIST: { themes: StoreTheme[] } = { themes: [] };
 
 // Preference keys may grow over time, so keep both the key and value spaces
 // forward-compatible while still rejecting non-string persisted data.
@@ -1558,16 +1426,6 @@ export const NotificationPreferenceResponseSchema = z.object({
 export const EMPTY_NOTIFICATION_PREFERENCE_RESPONSE: NotificationPreferenceResponse = {
   workspace_id: "",
   preferences: {},
-};
-
-export const CreateFeedbackResponseSchema = z.object({
-  id: z.string(),
-  created_at: z.string(),
-}).loose();
-
-export const EMPTY_CREATE_FEEDBACK_RESPONSE: CreateFeedbackResponse = {
-  id: "",
-  created_at: "",
 };
 
 export const CommentSchema = z.object({
@@ -2085,12 +1943,6 @@ export const ListPrivateProjectsResponseSchema = z.object({
     }),
   ),
   total: z.number().default(0).catch(0),
-}).loose();
-
-// The viewer's own project subscription (`/api/projects/:id/subscription`).
-// Anything but an explicit `true` reads as not subscribed.
-export const ProjectSubscriptionSchema = z.object({
-  subscribed: z.boolean().catch(false),
 }).loose();
 
 const SearchProjectResultSchema = ProjectSchema.extend({
@@ -3018,7 +2870,6 @@ export const StoredAgentDraftSchema = z.object({
     .catch("private"),
   member_ids: z.array(z.string()).catch([]),
   team_ids: z.array(z.string()).catch([]),
-  qoder_agent_id: z.string().catch(""),
   applied_message_id: z.string().nullable().catch(null),
   dismissed_message_id: z.string().nullish().catch(null),
 }).loose();
@@ -3336,18 +3187,6 @@ export const AutopilotRunSchema = z.object({
   created_at: z.string().default(""),
 }).loose();
 
-export const AutopilotQuotaUsageSchema = z.object({
-  action: z.enum(["off", "observe", "enforce"]).default("off"),
-  used: z.number().nullable().default(null),
-  reserved: z.number().nullable().default(null),
-  total: z.number().nullable().default(null),
-  limit: z.number().nullable().default(null),
-  reached: z.boolean().nullable().default(null),
-  period_start: z.string().nullable().default(null),
-  period_end: z.string().nullable().default(null),
-  reset_at: z.string().nullable().default(null),
-  blocked_counts: z.record(z.string(), z.number().int().nonnegative()).nullable().catch(null).default(null),
-}).loose();
 
 export const FALLBACK_AUTOPILOT_RUN: AutopilotRun = {
   id: "",
@@ -3417,8 +3256,8 @@ export const UserSchema = z.object({
   name: z.string().default(""),
   email: z.string().default(""),
   avatar_url: z.string().nullable().default(null),
-  onboarded_at: z.string().nullable().default(null),
-  onboarding_questionnaire: z.record(z.string(), z.unknown()).default({}),
+
+
   language: z.string().nullable().default(null),
   profile_description: z.string().default(""),
   timezone: z.string().nullable().default(null),
@@ -3426,13 +3265,6 @@ export const UserSchema = z.object({
   github_noreply_email: z.string().nullable().optional().catch(undefined),
   git_name: z.string().nullable().optional().catch(undefined),
   git_email: z.string().nullable().optional().catch(undefined),
-  // No default: absence is the "server cannot track" signal. A malformed
-  // value degrades to that state instead of discarding the whole user.
-  whats_new_seen_version: z.string().nullable().optional().catch(undefined),
-  // Same "absent means unsupported" contract as above.
-  star_prompt_shown_count: z.number().int().nonnegative().optional().catch(undefined),
-  star_prompt_last_shown_at: z.string().nullable().optional().catch(undefined),
-  star_prompt_starred_at: z.string().nullable().optional().catch(undefined),
   created_at: z.string().default(""),
   updated_at: z.string().default(""),
 }).loose();
@@ -3442,8 +3274,8 @@ export const EMPTY_USER: User = {
   name: "",
   email: "",
   avatar_url: null,
-  onboarded_at: null,
-  onboarding_questionnaire: {},
+
+
   language: null,
   profile_description: "",
   timezone: null,
@@ -3451,91 +3283,7 @@ export const EMPTY_USER: User = {
   updated_at: "",
 };
 
-// Account deletion (`/api/me/deletion/*`, MUL-10578). Lenient like the rest:
-// unknown blocker kinds pass through as strings and still block. A preflight
-// that fails to parse falls back to "cannot delete" — for an irreversible
-// action the safe degradation is to refuse, not to show an empty checklist
-// that looks like nothing is in the way.
-
-const AccountDeletionWorkspaceSchema = z
-  .object({
-    id: z.string(),
-    name: z.string().default(""),
-    slug: z.string().default(""),
-    role: z.string().default(""),
-    member_count: z.number().default(0),
-  })
-  .loose();
-
-const AccountDeletionBlockerSchema = z
-  .object({
-    kind: z.string(),
-    workspace: AccountDeletionWorkspaceSchema.nullable().default(null),
-  })
-  .loose();
-
-export const AccountDeletionPreflightSchema = z
-  .object({
-    email: z.string().default(""),
-    can_delete: z.boolean(),
-    blockers: z.array(AccountDeletionBlockerSchema).default([]),
-    workspaces_to_delete: z.array(AccountDeletionWorkspaceSchema).default([]),
-    workspaces_to_leave: z.array(AccountDeletionWorkspaceSchema).default([]),
-  })
-  .loose()
-  // A server that reports a blocker never allows the deletion, whatever
-  // can_delete says.
-  .transform((p) => ({ ...p, can_delete: p.can_delete && p.blockers.length === 0 }));
-
-export const EMPTY_ACCOUNT_DELETION_PREFLIGHT: AccountDeletionPreflight = {
-  email: "",
-  can_delete: false,
-  blockers: [],
-  workspaces_to_delete: [],
-  workspaces_to_leave: [],
-};
-
-const AccountDeletionBlockedBodySchema = z
-  .object({
-    code: z.literal("account_deletion_blocked"),
-    blockers: z.array(AccountDeletionBlockerSchema).default([]),
-  })
-  .loose();
-
-const AccountDeletionChangedBodySchema = z
-  .object({
-    code: z.literal("account_deletion_changed"),
-    preflight: AccountDeletionPreflightSchema,
-  })
-  .loose();
-
-/**
- * The current preflight a 409 `account_deletion_changed` from `POST
- * /api/me/deletion` carries: more workspaces would now be deleted than the
- * user confirmed, so they review this one and confirm again. Null for any
- * other error body.
- */
-export function parseAccountDeletionChanged(body: unknown): AccountDeletionPreflight | null {
-  const result = AccountDeletionChangedBodySchema.safeParse(body);
-  return result.success ? (result.data.preflight as AccountDeletionPreflight) : null;
-}
-
-/**
- * The blockers a 409 from `POST /api/me/deletion/code` or `POST
- * /api/me/deletion` carries (the server re-checks them at both steps), or
- * null when the error body is not a deletion-blocked response.
- */
-export function parseAccountDeletionBlockers(body: unknown): AccountDeletionBlocker[] | null {
-  const result = AccountDeletionBlockedBodySchema.safeParse(body);
-  return result.success ? (result.data.blockers as AccountDeletionBlocker[]) : null;
-}
-
-// Cross-workspace unread inbox summary (`/api/inbox/unread-summary` GET).
-// One entry per workspace the user belongs to that has unread items; the
-// sidebar derives the workspace-switcher dot from it. Lenient per the usual
-// rules so a future field addition can't blank the dot — on malformed JSON
-// parseWithFallback returns the empty list, which simply hides the dot.
-
+// The inbox and desktop badges share this account-level summary.
 export const InboxUnreadSummarySchema = z.array(
   z
     .object({
@@ -3742,415 +3490,6 @@ export const UnsnoozeInboxIssueSchema = z
   })
   .loose();
 
-// Billing schemas (cloud-billing proxy surface)
-//
-// All billing JSON we receive comes from multica-cloud verbatim — we proxy
-// the bytes without re-shaping. These schemas use `loose()` so a future
-// non-breaking field addition on the cloud side doesn't crash us; required
-// fields are still strictly enforced. EMPTY_* constants supply the
-// fallback parseWithFallback uses when the upstream response is malformed
-// or unparseable.
-
-export const BillingBalanceSchema = z.object({
-  owner_id: z.string(),
-  balance_micro: z.number(),
-  balance_credit: z.number(),
-  updated_at: z.string(),
-}).loose();
-
-export const EMPTY_BILLING_BALANCE: BillingBalance = {
-  owner_id: "",
-  balance_micro: 0,
-  balance_credit: 0,
-  updated_at: "",
-};
-
-// `tx_type` and `source` are kept as plain strings here; the cloud doc
-// enumerates the canonical values but the frontend display tolerates
-// unknown ones gracefully. Strict enums would crash the page on a future
-// addition (e.g. a new `topup` source kind).
-export const BillingTransactionSchema = z.object({
-  id: z.string(),
-  owner_id: z.string(),
-  idempotency_key: z.string().default(""),
-  tx_type: z.string(),
-  source: z.string(),
-  amount_micro: z.number(),
-  balance_after: z.number(),
-  reference_id: z.string().default(""),
-  description: z.string().default(""),
-  metadata: z.record(z.string(), z.unknown()).default({}),
-  created_at: z.string(),
-}).loose();
-
-export const BillingTransactionsPageSchema = z.object({
-  items: z.array(BillingTransactionSchema).default([]),
-  total: z.number().default(0),
-  page: z.number().default(1),
-  page_size: z.number().default(20),
-}).loose();
-
-export const EMPTY_BILLING_TRANSACTIONS_PAGE: BillingTransactionsPage = {
-  items: [],
-  total: 0,
-  page: 1,
-  page_size: 20,
-};
-
-export const BillingBatchSchema = z.object({
-  id: z.string(),
-  owner_id: z.string(),
-  source_tx_id: z.string().default(""),
-  source_type: z.string(),
-  total_micro: z.number(),
-  remaining_micro: z.number(),
-  // Cloud either omits the key (never expires) or sends a string
-  // timestamp. Null is also tolerated since some serializers emit
-  // explicit nulls for absent timestamps.
-  expires_at: z.string().nullable().optional(),
-  created_at: z.string(),
-  updated_at: z.string(),
-}).loose();
-
-export const BillingBatchesPageSchema = z.object({
-  items: z.array(BillingBatchSchema).default([]),
-  total: z.number().default(0),
-  page: z.number().default(1),
-  page_size: z.number().default(20),
-}).loose();
-
-export const EMPTY_BILLING_BATCHES_PAGE: BillingBatchesPage = {
-  items: [],
-  total: 0,
-  page: 1,
-  page_size: 20,
-};
-
-export const BillingTopupSchema = z.object({
-  id: z.string(),
-  owner_id: z.string(),
-  amount_cents: z.number(),
-  currency: z.string().default("usd"),
-  credits: z.number(),
-  bonus_credits: z.number().default(0),
-  status: z.string(),
-  tier_id: z.string().default(""),
-  stripe_checkout_id: z.string().default(""),
-  // Only set after status reaches `credited` — leave optional rather
-  // than coerce to "" so a UI can branch on existence.
-  purchase_batch_id: z.string().optional(),
-  created_at: z.string(),
-  updated_at: z.string(),
-}).loose();
-
-export const BillingTopupsPageSchema = z.object({
-  items: z.array(BillingTopupSchema).default([]),
-  total: z.number().default(0),
-  page: z.number().default(1),
-  page_size: z.number().default(20),
-}).loose();
-
-export const EMPTY_BILLING_TOPUPS_PAGE: BillingTopupsPage = {
-  items: [],
-  total: 0,
-  page: 1,
-  page_size: 20,
-};
-
-export const BillingPriceTierSchema = z.object({
-  id: z.string(),
-  // Cloud doc says display_name falls back to id; tolerate empty too.
-  display_name: z.string().default(""),
-  amount_cents: z.number(),
-  credits: z.number(),
-  bonus_credits: z.number().optional(),
-  bonus_expires_in: z.string().optional(),
-}).loose();
-
-export const BillingPriceTierListSchema = z.array(BillingPriceTierSchema);
-
-export const EMPTY_BILLING_PRICE_TIER_LIST: BillingPriceTier[] = [];
-
-export const CreateBillingCheckoutSessionResponseSchema = z.object({
-  order_id: z.string(),
-  session_id: z.string(),
-  url: z.string(),
-}).loose();
-
-export const EMPTY_CREATE_BILLING_CHECKOUT_SESSION_RESPONSE: CreateBillingCheckoutSessionResponse = {
-  order_id: "",
-  session_id: "",
-  url: "",
-};
-
-export const BillingCheckoutSessionStatusSchema = z.object({
-  order_id: z.string(),
-  status: z.string(),
-  amount_cents: z.number(),
-  credits: z.number(),
-  bonus_credits: z.number().default(0),
-  currency: z.string().default("usd"),
-  tier_id: z.string().default(""),
-}).loose();
-
-export const EMPTY_BILLING_CHECKOUT_SESSION_STATUS: BillingCheckoutSessionStatus = {
-  order_id: "",
-  status: "pending",
-  amount_cents: 0,
-  credits: 0,
-  bonus_credits: 0,
-  currency: "usd",
-  tier_id: "",
-};
-
-export const CreateBillingPortalSessionResponseSchema = z.object({
-  url: z.string(),
-}).loose();
-
-export const EMPTY_CREATE_BILLING_PORTAL_SESSION_RESPONSE: CreateBillingPortalSessionResponse = {
-  url: "",
-};
-
-// Workspace subscriptions (`/api/cloud-subscriptions/*`)
-//
-// These schemas are the compatibility boundary with multica-cloud. Three rules
-// hold for all of them:
-//
-//  1. There is no fallback value. Callers get `null` on any parse failure and
-//     must render "unavailable" — never a synthetic Free plan, because that
-//     turns an upstream outage or an older cloud into a silent downgrade of a
-//     paying workspace.
-//  2. `.loose()` keeps unknown keys, so a cloud that adds fields does not break
-//     an older client.
-//  3. `plan` and `status` stay open strings. A new plan or Stripe status must
-//     surface as unknown rather than be coerced into a known one.
-
-const WorkspaceSubscriptionIntervalSchema = z.enum(["month", "year"]);
-const WorkspaceSubscriptionPaidPlanSchema = z.enum(["pro", "business"]);
-
-// Stripe hosts Checkout and Portal, so those URLs leave the app. `z.string()
-// .url()` is not enough on its own — `new URL("javascript:...")` parses — and
-// the caller hands this value to location.assign, so the scheme is pinned here.
-const StripeHostedURLSchema = z.string().url().refine(
-  (value) => value.startsWith("https://"),
-  { message: "Stripe hosted URL must use HTTPS" },
-);
-
-const WorkspaceEntitlementLimitSchema = z
-  .discriminatedUnion("mode", [
-    z
-      .object({
-        mode: z.literal("limited"),
-        limit: z.number().int().positive(),
-      })
-      .loose(),
-    z.object({ mode: z.literal("unlimited") }).loose(),
-  ])
-  .transform(
-    (value): WorkspaceSubscriptionEntitlements["limits"]["autopilotRuns"] =>
-      value.mode === "limited"
-        ? { mode: "limited", limit: value.limit }
-        : { mode: "unlimited", limit: null },
-  );
-
-export const WorkspaceSubscriptionEntitlementsSchema = z
-  .object({
-    workspace_id: z.string(),
-    plan: z.string(),
-    status: z.string(),
-    // Cloud documents seats as >= 1, but accepting 0 costs nothing and keeps a
-    // workspace that momentarily reports no human members readable instead of
-    // failing the whole snapshot.
-    seats: z.number().int().nonnegative(),
-    limits: z
-      .object({
-        autopilot_runs: WorkspaceEntitlementLimitSchema,
-        // Optional: a Cloud without the storage limit omits it, and a
-        // malformed one must not fail the whole snapshot.
-        storage_bytes: WorkspaceEntitlementLimitSchema.nullable().optional().catch(null),
-        // Newer than autopilot_runs: an older Cloud omits it, and a malformed
-        // one only hides its own row.
-        dashboard_history_days: WorkspaceEntitlementLimitSchema.nullable().catch(null).default(null),
-        // Newer still: an older Cloud omits it, and a malformed one only
-        // hides its own row.
-        app_tool_calls: WorkspaceEntitlementLimitSchema.nullable().catch(null).default(null),
-      })
-      .loose(),
-    current_period_end: z.string().nullable().optional(),
-    snapshot_expires_at: z.string().nullable().optional(),
-    version: z.number().int().nonnegative(),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSubscriptionEntitlements => ({
-      workspaceId: value.workspace_id,
-      plan: value.plan,
-      status: value.status,
-      seats: value.seats,
-      limits: {
-        autopilotRuns: value.limits.autopilot_runs,
-        storageBytes: value.limits.storage_bytes ?? null,
-        dashboardHistoryDays: value.limits.dashboard_history_days,
-        appToolCalls: value.limits.app_tool_calls,
-      },
-      currentPeriodEnd: value.current_period_end ?? null,
-      snapshotExpiresAt: value.snapshot_expires_at ?? null,
-      version: value.version,
-    }),
-  );
-
-export const WorkspaceSubscriptionSummarySchema = z
-  .object({
-    entitlement: WorkspaceSubscriptionEntitlementsSchema,
-    billing_interval: WorkspaceSubscriptionIntervalSchema.nullable(),
-    human_members: z.number().int().nonnegative(),
-    seat_capacity: z
-      .object({
-        purchased: z.number().int().positive(),
-        used: z.number().int().nonnegative(),
-        reserved: z.number().int().nonnegative(),
-        available: z.number().int().nonnegative(),
-        overcommitted: z.boolean(),
-        version: z.number().int().positive(),
-        pending_quantity: z.number().int().positive().nullable(),
-        active_purchase: z
-          .object({
-            request_id: z.string(),
-            target_seats: z.number().int().positive(),
-            status: z.enum(["pending", "processing", "submitted"]),
-            expires_at: z.string().min(1).optional(),
-          })
-          .loose()
-          .optional(),
-      })
-      .loose()
-      .nullable(),
-    cancel_at_period_end: z.boolean(),
-    grace_until: z.string().nullable(),
-    has_stripe_customer: z.boolean(),
-    available_actions: z.object({
-      checkout: z.boolean(),
-      portal: z.boolean(),
-      purchase_seats: z.boolean(),
-      // Absent on a cloud that predates plan switching: no switch is offered.
-      change_plan: z.boolean().optional(),
-      check_plan_change: z.boolean().optional(),
-      // Absent on a cloud that predates add-ons; a malformed value offers none.
-      purchase_autopilot_runs: z.boolean().optional().catch(undefined),
-      // Absent on a cloud that predates starting a trial; malformed offers none.
-      start_trial: z.boolean().optional().catch(undefined),
-    }).loose(),
-    // Absent on an older cloud, and a malformed value reads as no add-ons:
-    // the limit in the entitlement already includes them.
-    autopilot_addon: z
-      .object({
-        purchased_runs: z.number().int().nonnegative(),
-        period_start: z.string().min(1),
-        period_end: z.string().min(1),
-      })
-      .loose()
-      .nullable()
-      .optional()
-      .catch(null),
-    // Absent on an older cloud, and a malformed value reads as no hold: the
-    // server still refuses the operations a hold blocks.
-    plan_change: z
-      .object({
-        target_plan: z.string().min(1),
-        // An unknown state from a newer cloud is shown as still confirming,
-        // the state that asks the user to wait rather than act.
-        state: z.enum(["confirming", "unresolved"]).catch("confirming"),
-        since: z.string().min(1),
-      })
-      .loose()
-      .nullable()
-      .optional()
-      .catch(null),
-    // Absent on a cloud that predates trials. A malformed value reads as no
-    // trial: the entitlement still carries the plan the workspace has.
-    trial: z
-      .object({
-        plan: z.string().min(1),
-        state: z.enum(["active", "expired", "converted"]),
-        started_at: z.string().min(1),
-        ends_at: z.string().min(1),
-      })
-      .loose()
-      .refine(
-        (value) =>
-          !Number.isNaN(Date.parse(value.started_at)) &&
-          !Number.isNaN(Date.parse(value.ends_at)),
-      )
-      .nullable()
-      .optional()
-      .catch(null),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSubscriptionSummary => ({
-      entitlement: value.entitlement,
-      billingInterval: value.billing_interval,
-      humanMembers: value.human_members,
-      seatCapacity: value.seat_capacity
-        ? {
-            purchased: value.seat_capacity.purchased,
-            used: value.seat_capacity.used,
-            reserved: value.seat_capacity.reserved,
-            available: value.seat_capacity.available,
-            overcommitted: value.seat_capacity.overcommitted,
-            version: value.seat_capacity.version,
-            pendingQuantity: value.seat_capacity.pending_quantity,
-            activePurchase: value.seat_capacity.active_purchase
-              ? {
-                  requestId:
-                    value.seat_capacity.active_purchase.request_id,
-                  targetSeats:
-                    value.seat_capacity.active_purchase.target_seats,
-                  status: value.seat_capacity.active_purchase.status,
-                  expiresAt:
-                    value.seat_capacity.active_purchase.expires_at ?? null,
-                }
-              : null,
-          }
-        : null,
-      cancelAtPeriodEnd: value.cancel_at_period_end,
-      graceUntil: value.grace_until,
-      hasStripeCustomer: value.has_stripe_customer,
-      availableActions: {
-        checkout: value.available_actions.checkout,
-        portal: value.available_actions.portal,
-        purchaseSeats: value.available_actions.purchase_seats,
-        changePlan: value.available_actions.change_plan ?? false,
-        checkPlanChange: value.available_actions.check_plan_change ?? false,
-        purchaseAutopilotRuns:
-          value.available_actions.purchase_autopilot_runs ?? false,
-        startTrial: value.available_actions.start_trial ?? false,
-      },
-      autopilotAddon: value.autopilot_addon
-        ? {
-            purchasedRuns: value.autopilot_addon.purchased_runs,
-            periodStart: value.autopilot_addon.period_start,
-            periodEnd: value.autopilot_addon.period_end,
-          }
-        : null,
-      planChange: value.plan_change
-        ? {
-            targetPlan: value.plan_change.target_plan,
-            state: value.plan_change.state,
-            since: value.plan_change.since,
-          }
-        : null,
-      trial: value.trial
-        ? {
-            plan: value.trial.plan,
-            state: value.trial.state,
-            startedAt: value.trial.started_at,
-            endsAt: value.trial.ends_at,
-          }
-        : null,
-    }),
-  );
-
 const BATCH_ISSUE_OUTCOMES: readonly string[] = [
   "updated",
   "unchanged",
@@ -4254,464 +3593,6 @@ export const UNCONFIRMED_BATCH_AGENT_ENV: BatchUpdateAgentEnvResponse = {
   unconfirmed: true,
 };
 
-const WorkspaceSubscriptionPriceSchema = (
-  expected: "month" | "year",
-) =>
-  z
-    .object({
-      currency: z.string().min(1),
-      // Reject 0 and negatives: a free or malformed Price must read as
-      // "price unavailable", not as a real amount shown next to a purchase
-      // button.
-      unit_amount: z.number().int().positive(),
-      // Pinned to the slot it arrived in. Cloud validates this too, but a
-      // schema that accepted a yearly Price under `month` would let the UI
-      // quote a yearly amount as a monthly one — the schema is an independent
-      // boundary, so it checks the correspondence itself.
-      interval: z.literal(expected),
-      interval_count: z.literal(1),
-    })
-    .loose()
-    .transform(
-      (value): WorkspaceSubscriptionPrice => ({
-        currency: value.currency,
-        unitAmount: value.unit_amount,
-        interval: value.interval,
-        intervalCount: value.interval_count,
-      }),
-    );
-
-const WorkspaceSubscriptionPlanPricesSchema = z
-  .object({
-    month: WorkspaceSubscriptionPriceSchema("month"),
-    year: WorkspaceSubscriptionPriceSchema("year"),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSubscriptionPlanPrices => ({
-      month: value.month,
-      year: value.year,
-    }),
-  );
-
-// The add-on pack is optional and read on its own: a missing or malformed
-// pack price hides the add-on without taking the plan prices down with it.
-const WorkspaceAutopilotAddonPriceSchema = z
-  .object({
-    currency: z.string().regex(/^[a-z]{3}$/),
-    unit_amount: z.number().int().positive(),
-    runs_per_pack: z.number().int().positive(),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceAutopilotAddonPrice => ({
-      currency: value.currency,
-      unitAmount: value.unit_amount,
-      runsPerPack: value.runs_per_pack,
-    }),
-  );
-
-// Every paid plan must be priced: a response missing one plan reads as "prices
-// unavailable" as a whole rather than offering one plan without the other.
-// A day count from a newer or malformed Cloud reads as unknown, never as a
-// number: the plan labels it feeds are hints, and a wrong one would point a
-// user at the wrong plan.
-const PlanDaysSchema = z.number().int().positive().nullable().catch(null).default(null);
-
-const WorkspacePlanLimitSchema = z
-  .object({ dashboard_history_days: PlanDaysSchema })
-  .loose()
-  .transform((value) => ({ dashboardHistoryDays: value.dashboard_history_days }));
-
-// Plan limits are optional: an older Cloud does not send them, and a malformed
-// block reads as absent rather than failing the prices themselves.
-const WorkspacePlanLimitsSchema = z
-  .object({
-    free: WorkspacePlanLimitSchema,
-    pro: WorkspacePlanLimitSchema,
-    business: WorkspacePlanLimitSchema,
-  })
-  .loose()
-  .transform(
-    (value): WorkspacePlanLimits => ({
-      free: value.free,
-      pro: value.pro,
-      business: value.business,
-    }),
-  )
-  .nullable()
-  .catch(null)
-  .default(null);
-
-// A discount the client cannot describe is not shown. Checkout still follows
-// Cloud, so a hidden discount is applied anyway, never the reverse.
-const WorkspaceLaunchDiscountSchema = z
-  .object({
-    interval: z.literal("year"),
-    percent_off: z.number().positive().lt(100),
-    duration: z.enum(["once", "repeating", "forever"]),
-    duration_in_months: z.number().int().positive().optional(),
-    ends_at: z.string().min(1).refine((value) => !Number.isNaN(Date.parse(value))),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceLaunchDiscount => ({
-      interval: value.interval,
-      percentOff: value.percent_off,
-      duration: value.duration,
-      durationInMonths: value.duration_in_months ?? null,
-      endsAt: value.ends_at,
-    }),
-  );
-
-export const WorkspaceSubscriptionPricesSchema = z
-  .object({
-    pro: WorkspaceSubscriptionPlanPricesSchema,
-    business: WorkspaceSubscriptionPlanPricesSchema,
-    autopilot_addon: WorkspaceAutopilotAddonPriceSchema.nullable()
-      .optional()
-      .catch(null),
-    launch_discount: WorkspaceLaunchDiscountSchema.nullable().optional().catch(null),
-    plan_limits: WorkspacePlanLimitsSchema,
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSubscriptionPrices => ({
-      pro: value.pro,
-      business: value.business,
-      autopilotAddon: value.autopilot_addon ?? null,
-      launchDiscount: value.launch_discount ?? null,
-      planLimits: value.plan_limits,
-    }),
-  );
-
-export const CreateWorkspaceAutopilotAddonCheckoutResponseSchema = z
-  .object({
-    session_id: z.string().min(1),
-    url: StripeHostedURLSchema,
-  })
-  .loose()
-  .transform(
-    (value): CreateWorkspaceAutopilotAddonCheckoutResponse => ({
-      sessionId: value.session_id,
-      url: value.url,
-    }),
-  );
-
-// A session status this client does not know reads as open: the page keeps
-// waiting for Stripe instead of claiming success or failure.
-export const WorkspaceAutopilotAddonCheckoutSchema = z
-  .object({
-    session_id: z.string().min(1),
-    status: z.enum(["paid", "open", "unpaid", "expired"]).catch("open"),
-    packs: z.number().int().positive(),
-    runs: z.number().int().positive(),
-    currency: z.string().regex(/^[a-z]{3}$/),
-    amount: z.number().int().nonnegative(),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceAutopilotAddonCheckout => ({
-      sessionId: value.session_id,
-      status: value.status,
-      packs: value.packs,
-      runs: value.runs,
-      currency: value.currency,
-      amount: value.amount,
-    }),
-  );
-
-// An unknown state from a newer server reads as available: the server still
-// enforces on write, so the worst case is an upgrade prompt after the attempt
-// instead of before it. A malformed entry is dropped the same way.
-const WorkspaceFeatureStateSchema = z
-  .object({ state: z.enum(["available", "locked"]).catch("available") })
-  .loose()
-  .transform((value): WorkspaceFeatureState => value.state)
-  .catch("available" as const);
-
-// A limit that is missing (an older server) or malformed reads as none: the
-// server still cuts every dashboard response to the enforced range.
-const WorkspaceFeatureLimitsSchema = z
-  .object({ dashboard_history_days: PlanDaysSchema })
-  .loose()
-  .transform((value) => ({ dashboardHistoryDays: value.dashboard_history_days }))
-  .catch({ dashboardHistoryDays: null })
-  .default({ dashboardHistoryDays: null });
-
-export const WorkspaceFeaturesSchema = z
-  .object({
-    features: z.record(z.string(), WorkspaceFeatureStateSchema).catch({}),
-    limits: WorkspaceFeatureLimitsSchema,
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceFeatures => ({
-      features: value.features as WorkspaceFeatures["features"],
-      limits: value.limits,
-    }),
-  );
-
-// A limit that cannot be read, or an action from a newer server, reads as off:
-// the server still checks every admission, so the worst case is a refusal
-// shown after the attempt instead of before it.
-export const MemberLimitSchema = z
-  .object({
-    action: z.enum(["off", "observe", "enforce"]).catch("off"),
-    limit: z.number().int().nonnegative().nullable().catch(null).default(null),
-    members: z.number().int().nonnegative().nullable().catch(null).default(null),
-    pending_invitations: z.number().int().nonnegative().nullable().catch(null).default(null),
-  })
-  .loose()
-  .transform(
-    (value): MemberLimit =>
-      value.action === "off" || value.limit === null
-        ? { action: "off", limit: null, members: null, pendingInvitations: null }
-        : {
-            action: value.action,
-            limit: value.limit,
-            members: value.members ?? 0,
-            pendingInvitations: value.pending_invitations ?? 0,
-          },
-  );
-
-// Same reading as MemberLimitSchema, for the guest limit (MUL-10513).
-export const GuestLimitSchema = z
-  .object({
-    action: z.enum(["off", "observe", "enforce"]).catch("off"),
-    limit: z.number().int().nonnegative().nullable().catch(null).default(null),
-    guests: z.number().int().nonnegative().nullable().catch(null).default(null),
-    pending_invitations: z.number().int().nonnegative().nullable().catch(null).default(null),
-  })
-  .loose()
-  .transform(
-    (value): GuestLimit =>
-      value.action === "off" || value.limit === null
-        ? { action: "off", limit: null, guests: null, pendingInvitations: null }
-        : {
-            action: value.action,
-            limit: value.limit,
-            guests: value.guests ?? 0,
-            pendingInvitations: value.pending_invitations ?? 0,
-          },
-  );
-
-// Storage usage that cannot be read, or an action from a newer server, reads
-// as off: the server still checks every upload.
-export const StorageUsageSchema = z
-  .object({
-    action: z.enum(["off", "observe", "enforce"]).catch("off"),
-    used_bytes: z.number().int().nonnegative().nullable().catch(null).default(null),
-    limit_bytes: z.number().int().nonnegative().nullable().catch(null).default(null),
-    reached: z.boolean().nullable().catch(null).default(null),
-  })
-  .loose()
-  .transform(
-    (value): StorageUsage =>
-      value.action === "off" || value.limit_bytes === null
-        ? { action: "off", usedBytes: null, limitBytes: null, reached: null }
-        : {
-            action: value.action,
-            // Missing when the server could not read usage in time.
-            usedBytes: value.used_bytes,
-            limitBytes: value.limit_bytes,
-            reached:
-              value.action === "enforce" && value.used_bytes !== null ? (value.reached ?? false) : null,
-          },
-  );
-
-// App call usage that cannot be read, or an action from a newer server, reads
-// as off: the gateway still checks every call. A malformed breakdown only
-// drops the breakdown.
-export const AppCallUsageSchema = z
-  .object({
-    action: z.enum(["off", "observe", "enforce"]).catch("off"),
-    used: z.number().int().nonnegative().nullable().catch(null).default(null),
-    limit: z.number().int().nonnegative().nullable().catch(null).default(null),
-    reached: z.boolean().nullable().catch(null).default(null),
-    reset_at: z.string().nullable().catch(null).default(null),
-    members: z
-      .array(
-        z.object({
-          user_id: z.string().nullable().catch(null).default(null),
-          calls: z.number().int().nonnegative(),
-        }),
-      )
-      .nullable()
-      .catch(null)
-      .default(null),
-  })
-  .loose()
-  .transform(
-    (value): AppCallUsage =>
-      value.action === "off" || value.limit === null || value.used === null
-        ? { action: "off", used: null, limit: null, reached: null, resetAt: null, members: [] }
-        : {
-            action: value.action,
-            used: value.used,
-            limit: value.limit,
-            reached: value.action === "enforce" ? (value.reached ?? value.used >= value.limit) : null,
-            resetAt: value.reset_at,
-            members: (value.members ?? []).map((m) => ({ userId: m.user_id, calls: m.calls })),
-          },
-  );
-
-export const CreateWorkspaceSubscriptionCheckoutResponseSchema = z
-  .object({
-    request_id: z.string(),
-    session_id: z.string(),
-    url: StripeHostedURLSchema,
-  })
-  .loose()
-  .transform(
-    (value): CreateWorkspaceSubscriptionCheckoutResponse => ({
-      requestId: value.request_id,
-      sessionId: value.session_id,
-      url: value.url,
-    }),
-  );
-
-export const WorkspaceSubscriptionSeatReconcileResultSchema = z
-  .object({
-    workspace_id: z.string(),
-    action: z.string(),
-    version: z.number().int().nonnegative(),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSubscriptionSeatReconcileResult => ({
-      workspaceId: value.workspace_id,
-      action: value.action,
-      version: value.version,
-    }),
-  );
-
-export const WorkspaceSeatPurchasePreviewSchema = z
-  .object({
-    current_seats: z.number().int().positive(),
-    additional_seats: z.number().int().positive(),
-    resulting_seats: z.number().int().positive(),
-    purchase_version: z.number().int().positive(),
-    currency: z.string().regex(/^[a-z]{3}$/),
-    proration_amount: z.number().int().nonnegative(),
-    next_invoice_amount: z.number().int().nonnegative(),
-    quoted_at: z.string().min(1),
-  })
-  .loose()
-  .transform(
-    (value): WorkspaceSeatPurchasePreview => ({
-      currentSeats: value.current_seats,
-      additionalSeats: value.additional_seats,
-      resultingSeats: value.resulting_seats,
-      purchaseVersion: value.purchase_version,
-      currency: value.currency,
-      prorationAmount: value.proration_amount,
-      nextInvoiceAmount: value.next_invoice_amount,
-      quotedAt: value.quoted_at,
-    }),
-  );
-
-export const PurchaseWorkspaceSeatsResponseSchema = z
-  .object({
-    request_id: z.string(),
-    current_seats: z.number().int().positive(),
-    additional_seats: z.number().int().positive(),
-    resulting_seats: z.number().int().positive(),
-    currency: z.string().regex(/^[a-z]{3}$/),
-    proration_amount: z.number().int().nonnegative(),
-    next_invoice_amount: z.number().int().nonnegative(),
-    status: z.enum(["pending", "submitted", "confirmed"]),
-  })
-  .loose()
-  .transform(
-    (value): PurchaseWorkspaceSeatsResponse => ({
-      requestId: value.request_id,
-      currentSeats: value.current_seats,
-      additionalSeats: value.additional_seats,
-      resultingSeats: value.resulting_seats,
-      currency: value.currency,
-      prorationAmount: value.proration_amount,
-      nextInvoiceAmount: value.next_invoice_amount,
-      status: value.status,
-    }),
-  );
-
-export const WorkspacePlanChangePreviewSchema = z
-  .object({
-    current_plan: WorkspaceSubscriptionPaidPlanSchema,
-    target_plan: WorkspaceSubscriptionPaidPlanSchema,
-    interval: WorkspaceSubscriptionIntervalSchema,
-    seats: z.number().int().positive(),
-    subscription_version: z.number().int().positive(),
-    currency: z.string().regex(/^[a-z]{3}$/),
-    // Negative for a downgrade: the unused difference is a credit.
-    proration_amount: z.number().int(),
-    next_invoice_amount: z.number().int().nonnegative(),
-    invoice_now: z.boolean(),
-    quoted_at: z.string().min(1),
-    // Absent on a cloud that predates add-ons.
-    autopilot_runs_limit_after: z
-      .number()
-      .int()
-      .nonnegative()
-      .nullable()
-      .optional()
-      .catch(null),
-  })
-  .loose()
-  .refine((value) => value.current_plan !== value.target_plan, {
-    message: "plan change preview must name two different plans",
-  })
-  .transform(
-    (value): WorkspacePlanChangePreview => ({
-      currentPlan: value.current_plan,
-      targetPlan: value.target_plan,
-      interval: value.interval,
-      seats: value.seats,
-      subscriptionVersion: value.subscription_version,
-      currency: value.currency,
-      prorationAmount: value.proration_amount,
-      nextInvoiceAmount: value.next_invoice_amount,
-      invoiceNow: value.invoice_now,
-      quotedAt: value.quoted_at,
-      autopilotRunsLimitAfter: value.autopilot_runs_limit_after ?? null,
-    }),
-  );
-
-export const ChangeWorkspacePlanResponseSchema = z
-  .object({
-    plan: WorkspaceSubscriptionPaidPlanSchema,
-    previous_plan: WorkspaceSubscriptionPaidPlanSchema,
-    interval: WorkspaceSubscriptionIntervalSchema,
-    seats: z.number().int().positive(),
-    currency: z.string().regex(/^[a-z]{3}$/),
-    proration_amount: z.number().int(),
-    invoice_now: z.boolean(),
-  })
-  .loose()
-  .transform(
-    (value): ChangeWorkspacePlanResponse => ({
-      plan: value.plan,
-      previousPlan: value.previous_plan,
-      interval: value.interval,
-      seats: value.seats,
-      currency: value.currency,
-      prorationAmount: value.proration_amount,
-      invoiceNow: value.invoice_now,
-    }),
-  );
-
-export const CreateWorkspaceSubscriptionPortalResponseSchema = z
-  .object({
-    url: StripeHostedURLSchema,
-  })
-  .loose()
-  .transform(
-    (value): CreateWorkspaceSubscriptionPortalResponse => ({
-      url: value.url,
-    }),
-  );
-
 // Runtime model discovery (`POST /api/runtimes/:id/models`,
 // `GET /api/runtimes/:id/models/:requestId`). Both endpoints return the same
 // request record, and the UI drives a state machine off `status`, so the two
@@ -4799,215 +3680,6 @@ export const MALFORMED_RUNTIME_MODEL_LIST_REQUEST: RuntimeModelListRequest = {
   error: "invalid model discovery response",
   created_at: "",
   updated_at: "",
-};
-
-export const DingTalkInstallationSchema = z.object({
-  id: z.string(),
-  workspace_id: z.string().default(""),
-  agent_id: z.string().default(""),
-  installer_user_id: z.string().default(""),
-  status: z.string().default("revoked"),
-  installed_at: z.string().default(""),
-  created_at: z.string().default(""),
-  updated_at: z.string().default(""),
-  agent_available: z.boolean().optional(),
-  bound_dingtalk_user_ids: z.array(z.string()).catch([]).default([]),
-}).loose();
-
-export const EMPTY_DINGTALK_INSTALLATION: DingTalkInstallation = {
-  id: "",
-  workspace_id: "",
-  agent_id: "",
-  installer_user_id: "",
-  status: "revoked",
-  installed_at: "",
-  created_at: "",
-  updated_at: "",
-  bound_dingtalk_user_ids: [],
-};
-
-export const ListDingTalkInstallationsResponseSchema = z.object({
-  installations: z.array(DingTalkInstallationSchema).default([]),
-  configured: z.boolean().default(false),
-  install_supported: z.boolean().optional(),
-}).loose();
-
-export const EMPTY_LIST_DINGTALK_INSTALLATIONS_RESPONSE: ListDingTalkInstallationsResponse = {
-  installations: [],
-  configured: false,
-};
-
-export const DingTalkGroupBotSchema = z.object({
-  installation_id: z.string().default(""),
-  agent_id: z.string().default(""),
-  bot_name: z.string().default(""),
-  bot_identity_issue: z.string().default(""),
-  last_active_at: z.string().optional(),
-  mention_count: z.number().int().nonnegative().optional(),
-}).loose();
-
-export const DingTalkGroupSchema = z.object({
-  conversation_id: z.string(),
-  conversation_title: z.string().default(""),
-  bots: z.array(DingTalkGroupBotSchema).catch([]).default([]),
-}).loose();
-
-export const ListDingTalkGroupsResponseSchema = z.object({
-  groups: z.array(DingTalkGroupSchema).default([]),
-  group_discovery_supported: z.boolean().default(false),
-  inactive_group_counts: z.record(z.string(), z.number().int().nonnegative()).optional(),
-  bot_identities: z.record(z.string(), DingTalkGroupBotSchema).optional(),
-  next_offset: z.number().int().nonnegative().optional(),
-}).loose();
-
-export const EMPTY_LIST_DINGTALK_GROUPS_RESPONSE: ListDingTalkGroupsResponse = {
-  groups: [],
-  group_discovery_supported: false,
-};
-
-export const RedeemDingTalkBindingTokenResponseSchema = z.object({
-  workspace_id: z.string().default(""),
-  installation_id: z.string().default(""),
-  dingtalk_user_id: z.string().default(""),
-}).loose();
-
-export const EMPTY_REDEEM_DINGTALK_BINDING_TOKEN_RESPONSE: RedeemDingTalkBindingTokenResponse = {
-  workspace_id: "",
-  installation_id: "",
-  dingtalk_user_id: "",
-};
-
-// WeCom smart-bot ("智能机器人" / aibot) installation responses. `.loose()` so a
-// newer backend field never fails the parse on an older desktop build.
-// Defaults are chosen so a malformed response
-// degrades safely: `configured` defaults false (renders the "ask your operator"
-// state rather than a Connect dialog whose submit is guaranteed to fail), and a
-// missing `status` defaults to "revoked" rather than "active" so a broken read
-// never shows a bot as connected when it may not be.
-export const WecomInstallationSchema = z.object({
-  id: z.string(),
-  workspace_id: z.string().default(""),
-  agent_id: z.string().default(""),
-  bot_id: z.string().default(""),
-  bot_name: z.string().optional(),
-  installer_user_id: z.string().default(""),
-  status: z.string().default("revoked"),
-}).loose();
-
-export const EMPTY_WECOM_INSTALLATION: WecomInstallation = {
-  id: "",
-  workspace_id: "",
-  agent_id: "",
-  bot_id: "",
-  installer_user_id: "",
-  status: "revoked",
-};
-
-export const ListWecomInstallationsResponseSchema = z.object({
-  installations: z.array(WecomInstallationSchema).default([]),
-  configured: z.boolean().default(false),
-  install_supported: z.boolean().optional(),
-  // The settings tab gates the QR install entry point on this, so it is
-  // declared and validated here rather than left to pass through the loose
-  // object unchecked.
-  scan_install_supported: z.boolean().optional(),
-}).loose();
-
-export const EMPTY_LIST_WECOM_INSTALLATIONS_RESPONSE: ListWecomInstallationsResponse = {
-  installations: [],
-  configured: false,
-};
-
-export const BeginWecomInstallResponseSchema = z.object({
-  session_id: z.string(),
-  status: z.string().default("error"),
-  poll_interval_seconds: z.number().optional().default(1),
-}).loose();
-
-// A malformed begin response degrades to a terminal error rather than a session
-// the client would poll forever with an empty id.
-export const MALFORMED_BEGIN_WECOM_INSTALL_RESPONSE: BeginWecomInstallResponse = {
-  session_id: "",
-  status: "error",
-  poll_interval_seconds: 1,
-};
-
-export const WecomInstallStatusResponseSchema = z.object({
-  status: z.string().default("error"),
-  qr_code_url: z.string().optional(),
-  expires_in_seconds: z.number().optional(),
-  poll_interval_seconds: z.number().optional().default(2),
-  installation_id: z.string().optional(),
-  error_reason: z.string().optional(),
-}).loose();
-
-// Same reasoning: an unparseable status stops the poll loop instead of leaving
-// the dialog spinning on a response nobody can read.
-export const MALFORMED_WECOM_INSTALL_STATUS_RESPONSE: WecomInstallStatusResponse = {
-  status: "error",
-  poll_interval_seconds: 2,
-  error_reason: "internal_error",
-};
-
-export const RedeemWecomBindingTokenResponseSchema = z.object({
-  workspace_id: z.string().default(""),
-  installation_id: z.string().default(""),
-  wecom_user_id: z.string().default(""),
-}).loose();
-
-export const EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE: RedeemWecomBindingTokenResponse = {
-  workspace_id: "",
-  installation_id: "",
-  wecom_user_id: "",
-};
-
-export const TelegramInstallationSchema = z.object({
-  id: z.string(),
-  workspace_id: z.string().default(""),
-  agent_id: z.string().default(""),
-  bot_id: z.string().default(""),
-  bot_username: z.string().default(""),
-  installer_user_id: z.string().default(""),
-  status: z.string().default("revoked"),
-  installed_at: z.string().default(""),
-  created_at: z.string().default(""),
-  updated_at: z.string().default(""),
-}).loose();
-
-export const EMPTY_TELEGRAM_INSTALLATION: TelegramInstallation = {
-  id: "",
-  workspace_id: "",
-  agent_id: "",
-  bot_id: "",
-  bot_username: "",
-  installer_user_id: "",
-  status: "revoked",
-  installed_at: "",
-  created_at: "",
-  updated_at: "",
-};
-
-export const ListTelegramInstallationsResponseSchema = z.object({
-  installations: z.array(TelegramInstallationSchema).default([]),
-  configured: z.boolean().default(false),
-  install_supported: z.boolean().optional(),
-}).loose();
-
-export const EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE: ListTelegramInstallationsResponse = {
-  installations: [],
-  configured: false,
-};
-
-export const RedeemTelegramBindingTokenResponseSchema = z.object({
-  workspace_id: z.string().default(""),
-  installation_id: z.string().default(""),
-  telegram_user_id: z.string().default(""),
-}).loose();
-
-export const EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE: RedeemTelegramBindingTokenResponse = {
-  workspace_id: "",
-  installation_id: "",
-  telegram_user_id: "",
 };
 
 // Skills. Introduced for `POST /api/skills/:id/refresh` (update a skill from
@@ -5189,51 +3861,6 @@ export const EMPTY_WORKSPACE_MCP_SERVER: WorkspaceMcpServer = {
   updated_at: "",
 };
 
-// Share links. Introduced with the workspace share-link invite flow; schemas
-// mirror the API responses so malformed payloads fall back to safe defaults.
-export const ShareLinkSchema = z.object({
-  id: z.string(),
-  workspace_id: z.string(),
-  code: z.string(),
-  created_by: z.string(),
-  role: z.string(),
-  expires_at: z.string().nullable().optional().default(null),
-  max_uses: z.number().nullable().optional().default(null),
-  use_count: z.number().optional().default(0),
-  is_active: z.boolean().optional().default(true),
-  created_at: z.string().optional().default(""),
-  creator_name: z.string().optional().default(""),
-  creator_email: z.string().optional().default(""),
-}).loose();
-
-export const EMPTY_SHARE_LINK: ShareLink = {
-  id: "",
-  workspace_id: "",
-  code: "",
-  created_by: "",
-  role: "member",
-  expires_at: null,
-  max_uses: null,
-  use_count: 0,
-  is_active: false,
-  created_at: "",
-};
-
-export const ShareLinkListResponseSchema = z.array(ShareLinkSchema).default([]);
-
-export const ShareLinkInfoSchema = z.object({
-  workspace_name: z.string().optional().default(""),
-  workspace_slug: z.string().optional().default(""),
-  creator_name: z.string().optional().default(""),
-  role: z.string().optional().default("member"),
-}).loose();
-
-export const EMPTY_SHARE_LINK_INFO: ShareLinkInfo = {
-  workspace_name: "",
-  workspace_slug: "",
-  role: "member",
-};
-
 export const MemberWithUserSchema = z.object({
   id: z.string(),
   workspace_id: z.string(),
@@ -5244,31 +3871,6 @@ export const MemberWithUserSchema = z.object({
   email: z.string().optional().default(""),
   avatar_url: z.string().nullable().optional().default(null),
 }).loose();
-
-export const JoinShareLinkResponseSchema = z.object({
-  member: MemberWithUserSchema,
-  workspace_id: z.string(),
-  workspace_slug: z.string().optional().default(""),
-}).loose();
-
-export const EMPTY_JOIN_SHARE_LINK_RESPONSE: {
-  member: MemberWithUser;
-  workspace_id: string;
-  workspace_slug: string;
-} = {
-  member: {
-    id: "",
-    workspace_id: "",
-    user_id: "",
-    role: "member",
-    created_at: "",
-    name: "",
-    email: "",
-    avatar_url: null,
-  },
-  workspace_id: "",
-  workspace_slug: "",
-};
 
 export const WakeupConditionSchema = z.union([
   z.object({ type: z.literal("issue_field"), field: z.literal("status"), value: z.string() }),
@@ -5512,6 +4114,9 @@ export const AppRulesResponseSchema = z.object({
   }).loose()).default([]),
 }).loose();
 
+// Older activity records include a retired refusal outcome.
+const AppCallOutcomeSchema = z.string().transform((value) => value === "quota_exceeded" ? "blocked" : value);
+
 export const AppActivityResponseSchema = z.object({
   calls: z.array(z.object({
     id: z.string(),
@@ -5521,7 +4126,7 @@ export const AppActivityResponseSchema = z.object({
     triggered_by: appNullableString,
     tool_slug: z.string(),
     action_class: AppActionClassSchema,
-    outcome: z.string(),
+    outcome: AppCallOutcomeSchema,
     error: appNullableString,
     created_at: z.string(),
   }).loose()).default([]),
@@ -5581,7 +4186,7 @@ export const IssueAppCallsResponseSchema = z.object({
     toolkit_slug: z.string(),
     tool_slug: z.string(),
     action_class: AppActionClassSchema,
-    outcome: z.string(),
+    outcome: AppCallOutcomeSchema,
     request_id: appNullableString,
     error: appNullableString,
     created_at: z.string(),
@@ -5676,19 +4281,12 @@ export const EMPTY_TEAM_APP_IMPACT: TeamAppImpact = {
   pending_requests: 0,
 };
 
-// Only `pinned_at` is new here; every other field keeps its pre-schema
-// leniency so one odd workspace can never empty the whole switcher.
 export const WorkspaceListItemSchema = z.object({
   id: z.string(),
   name: z.string(),
   slug: z.string(),
   created_at: z.string(),
-  pinned_at: z.iso.datetime({ offset: true }).nullable().optional().catch(null).default(null),
 }).loose();
-
-export const WorkspacePinnedSchema = z.object({
-  pinned_at: z.iso.datetime({ offset: true }).nullable().catch(null),
-});
 
 // Public MCP OAuth 2.1 grant list (consumed by Settings -> Multica MCP on Web & Desktop).
 // Uses loose() and tolerant defaults so future fields never break older desktop clients.

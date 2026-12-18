@@ -93,21 +93,4 @@ export default [
       ],
     },
   },
-  {
-    files: ["src/renderer/src/components/desktop-dev-toolbar.tsx"],
-    rules: {
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector:
-            "CallExpression[callee.object.name='router'][callee.property.name='navigate']",
-          message:
-            "Direct router.navigate from application code breaks the Coordinator protocol (MUL-4741). Route it through the navigation adapter in src/platform.",
-        },
-        NO_ROUND_CONTROLS,
-        NO_RAW_CHECKBOX,
-        NO_SYSTEM_ONLY_REDUCED_MOTION,
-      ],
-    },
-  },
 ];

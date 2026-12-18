@@ -26,7 +26,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
-  useAgentsViewStore.setState({ scope: "mine", search: "" });
+  useAgentsViewStore.setState({ scope: "all", search: "" });
   setCurrentWorkspace(null, null);
 });
 
@@ -54,49 +54,46 @@ describe("useAgentsViewStore", () => {
     expect(parsed.state.scope).toBe("all");
   });
 
-  it("rehydrates a different saved scope on workspace switch", async () => {
+  it("preserves archived and migrates the retired personal scope on workspace switch", async () => {
     localStorage.setItem(
       "multica_agents_view:acme",
-      JSON.stringify({ state: { scope: "all" }, version: 0 }),
+      JSON.stringify({ state: { scope: "archived" }, version: 0 }),
     );
     localStorage.setItem(
       "multica_agents_view:beta",
-      JSON.stringify({ state: { scope: "mine" }, version: 0 }),
+      JSON.stringify({ state: { scope: "mine" }, version: 2 }),
     );
 
     setCurrentWorkspace("acme", "ws_a");
     await flush();
     await flush();
-    expect(useAgentsViewStore.getState().scope).toBe("all");
+    expect(useAgentsViewStore.getState().scope).toBe("archived");
 
     setCurrentWorkspace("beta", "ws_b");
     await flush();
     await flush();
-    expect(useAgentsViewStore.getState().scope).toBe("mine");
+    expect(useAgentsViewStore.getState().scope).toBe("all");
   });
 
-  it("resets to 'mine' when switching to a workspace with no persisted value", async () => {
+  it("resets to 'all' when switching to a workspace with no persisted value", async () => {
     localStorage.setItem(
       "multica_agents_view:acme",
-      JSON.stringify({ state: { scope: "all" }, version: 0 }),
+      JSON.stringify({ state: { scope: "archived" }, version: 0 }),
     );
 
     setCurrentWorkspace("acme", "ws_a");
     await flush();
     await flush();
-    expect(useAgentsViewStore.getState().scope).toBe("all");
+    expect(useAgentsViewStore.getState().scope).toBe("archived");
 
     setCurrentWorkspace("beta", "ws_b");
     await flush();
     await flush();
-    expect(useAgentsViewStore.getState().scope).toBe("mine");
+    expect(useAgentsViewStore.getState().scope).toBe("all");
     expect(localStorage.getItem("multica_agents_view:acme")).not.toBeNull();
   });
 
-  it("backfills new filter dimensions when rehydrating a pre-owners payload", async () => {
-    // A payload persisted before the `owners` filter existed must not drop
-    // the key to undefined (the agents list filter predicate reads
-    // `filters.owners.length` and would crash).
+  it("backfills new filter dimensions when rehydrating a pre-models payload", async () => {
     localStorage.setItem(
       "multica_agents_view:acme",
       JSON.stringify({
@@ -110,81 +107,10 @@ describe("useAgentsViewStore", () => {
     await flush();
 
     const filters = useAgentsViewStore.getState().filters;
-    expect(filters.owners).toEqual([]);
+    expect(filters.models).toEqual([]);
     expect(filters.availability).toEqual(["online"]);
   });
 
-  describe("access filter dimension", () => {
-    it("toggleFilter('access', value) adds and removes the value", () => {
-      const { toggleFilter } = useAgentsViewStore.getState();
-      toggleFilter("access", "owner-only");
-      expect(useAgentsViewStore.getState().filters.access).toEqual(["owner-only"]);
-      toggleFilter("access", "workspace");
-      expect(useAgentsViewStore.getState().filters.access).toEqual([
-        "owner-only",
-        "workspace",
-      ]);
-      toggleFilter("access", "owner-only");
-      expect(useAgentsViewStore.getState().filters.access).toEqual(["workspace"]);
-    });
-
-    it("persists the access filter under the workspace-namespaced key", async () => {
-      setCurrentWorkspace("acme", "ws_a");
-      await flush();
-      useAgentsViewStore.getState().toggleFilter("access", "specific-people");
-      await flush();
-
-      const raw = localStorage.getItem("multica_agents_view:acme");
-      expect(raw).not.toBeNull();
-      const parsed = JSON.parse(raw as string);
-      expect(parsed.state.filters.access).toEqual(["specific-people"]);
-    });
-
-    it("rehydrates a saved access filter on workspace switch", async () => {
-      localStorage.setItem(
-        "multica_agents_view:acme",
-        JSON.stringify({
-          state: { filters: { access: ["owner-only"] } },
-          version: 0,
-        }),
-      );
-      localStorage.setItem(
-        "multica_agents_view:beta",
-        JSON.stringify({
-          state: { filters: { access: ["workspace"] } },
-          version: 0,
-        }),
-      );
-
-      setCurrentWorkspace("acme", "ws_a");
-      await flush();
-      await flush();
-      expect(useAgentsViewStore.getState().filters.access).toEqual(["owner-only"]);
-
-      setCurrentWorkspace("beta", "ws_b");
-      await flush();
-      await flush();
-      expect(useAgentsViewStore.getState().filters.access).toEqual(["workspace"]);
-    });
-
-    it("backfills access to [] when rehydrating a pre-access payload", async () => {
-      // Pre-access payloads would leave filters.access undefined and crash
-      // the row-filter predicate (`filters.access.length`).
-      localStorage.setItem(
-        "multica_agents_view:acme",
-        JSON.stringify({
-          state: { filters: { availability: ["online"] } },
-          version: 0,
-        }),
-      );
-
-      setCurrentWorkspace("acme", "ws_a");
-      await flush();
-      await flush();
-
-      expect(useAgentsViewStore.getState().filters.access).toEqual([]);
-    });
-  });
   describe("model column default (GitHub #9500)", () => {
     it("shows the model column by default", async () => {
       setCurrentWorkspace("acme", "ws_a");
@@ -238,8 +164,6 @@ describe("useAgentsViewStore", () => {
       await flush();
 
       expect(useAgentsViewStore.getState().hiddenColumns).toEqual([
-        "owner",
-        "access",
         "created",
       ]);
     });

@@ -32,7 +32,6 @@ import (
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
-	"github.com/multica-ai/multica/server/internal/qoderruntime"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	agentpkg "github.com/multica-ai/multica/server/pkg/agent"
@@ -108,9 +107,8 @@ type IssueResponse struct {
 	Metadata map[string]any `json:"metadata"`
 	// Properties is the custom-property value bag keyed by property definition
 	// UUID (see property.go). Always emitted, mirroring Metadata.
-	Properties  map[string]any          `json:"properties"`
-	Reactions   []IssueReactionResponse `json:"reactions,omitempty"`
-	Attachments []AttachmentResponse    `json:"attachments,omitempty"`
+	Properties  map[string]any       `json:"properties"`
+	Attachments []AttachmentResponse `json:"attachments,omitempty"`
 	// Labels are bulk-attached by list/detail endpoints so the client can render
 	// chips without an N+1 round-trip per row. Pointer + omitempty so paths that
 	// don't load labels (e.g. UpdateIssue, batch UpdateIssues, the issue:updated
@@ -2747,9 +2745,6 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	// Agents quote the description back in edits; give them what people
-	// have typed, not the last autosave.
-	issue = h.flushIssueDescriptionCollab(r, issue)
 	hidden, ok := h.requestHiddenProjects(w, r, uuidToString(issue.WorkspaceID))
 	if !ok {
 		return
@@ -2773,16 +2768,6 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 	} else {
 		blocking := issueDependentRefs(detail.dependents, prefix, hidden)
 		resp.Blocking = &blocking
-	}
-
-	if writeQueryCancellation(w, r, detail.reactionsErr) {
-		return
-	}
-	if detail.reactionsErr == nil && len(detail.reactions) > 0 {
-		resp.Reactions = make([]IssueReactionResponse, len(detail.reactions))
-		for i, rx := range detail.reactions {
-			resp.Reactions[i] = issueReactionToResponse(rx)
-		}
 	}
 
 	if writeQueryCancellation(w, r, detail.attachmentsErr) {
@@ -3193,10 +3178,6 @@ func (h *Handler) QuickCreateIssue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status, payload)
 		return
 	}
-	if status, payload := h.checkQuickCreateQoderLimits(r.Context(), obsmetrics.RuntimeLookupSourceIssue, agent.RuntimeID, len(req.AttachmentIDs) > 0); status != 0 {
-		writeJSON(w, status, payload)
-		return
-	}
 	if priority != "" || dueDate != "" {
 		if status, payload := h.checkQuickCreateDaemonVersionAtLeast(
 			r.Context(), obsmetrics.RuntimeLookupSourceIssue, agent.RuntimeID, agentpkg.MinQuickCreateFieldsCLIVersion,
@@ -3318,22 +3299,6 @@ func (h *Handler) checkQuickCreateDaemonVersion(ctx context.Context, source stri
 	return h.checkQuickCreateDaemonVersionAtLeast(ctx, source, runtimeID, agentpkg.MinQuickCreateCLIVersion)
 }
 
-// checkQuickCreateQoderLimits keeps attachment-backed quick-create blocked:
-// the bridge can run squad leaders, but cannot draft from these attachments.
-func (h *Handler) checkQuickCreateQoderLimits(ctx context.Context, source string, runtimeID pgtype.UUID, attachments bool) (int, map[string]any) {
-	if !attachments {
-		return 0, nil
-	}
-	rt, err := h.getAgentRuntime(ctx, source, runtimeID)
-	if err != nil || rt.Provider != qoderruntime.Provider {
-		return 0, nil
-	}
-	return http.StatusUnprocessableEntity, map[string]any{
-		"code":   "agent_unavailable",
-		"reason": "Qoder Cloud Agents cannot read attachments; remove them or pick another agent",
-	}
-}
-
 func (h *Handler) checkQuickCreateDaemonVersionAtLeast(ctx context.Context, source string, runtimeID pgtype.UUID, minimum string) (int, map[string]any) {
 	rt, err := h.getAgentRuntime(ctx, source, runtimeID)
 	if err != nil {
@@ -3343,10 +3308,6 @@ func (h *Handler) checkQuickCreateDaemonVersionAtLeast(ctx context.Context, sour
 			"code":   "agent_unavailable",
 			"reason": "agent's runtime is no longer registered",
 		}
-	}
-	// The Qoder bridge creates the issue itself instead of running the CLI.
-	if rt.Provider == qoderruntime.Provider {
-		return 0, nil
 	}
 	current := readRuntimeCLIVersion(rt.Metadata)
 	switch err := agentpkg.CheckMinCLIVersionFor(current, minimum); {
@@ -4022,9 +3983,7 @@ type UpdateIssueRequest struct {
 	// it and receive conservative channel-media preservation.
 	DescriptionBase *string `json:"description_base,omitempty"`
 	// DescriptionBaseRevision is the description_revision the writer read
-	// before producing Description. With live editing the write is merged
-	// with what changed since, block by block; without it a stale revision
-	// is refused instead of overwriting newer text.
+	// before producing Description. A stale revision is rejected under the row lock.
 	DescriptionBaseRevision *int64   `json:"description_base_revision,omitempty"`
 	Status                  *string  `json:"status"`
 	Priority                *string  `json:"priority"`
@@ -4150,9 +4109,7 @@ func refreshUntouchedNullableIssueParams(params *db.UpdateIssueParams, current d
 
 var errIssueFieldConflict = errors.New("issue text field conflict")
 
-// errIssueDescriptionRevisionConflict: a description written from a
-// description_base_revision that is no longer current, without the live
-// session that could merge it.
+// A newer description was saved after the editor read its base revision.
 var errIssueDescriptionRevisionConflict = errors.New("issue description revision conflict")
 
 func (h *Handler) updateIssueAtomically(ctx context.Context, workspaceID pgtype.UUID, params db.UpdateIssueParams, rawFields map[string]json.RawMessage, blockers *issueBlockerEdit, titleBase, descriptionBase *string, descriptionBaseRevision *int64, attachmentIDs []pgtype.UUID, statusKey string, workflowAssignee bool) (db.Issue, db.Issue, bool, error) {
@@ -4628,31 +4585,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// With live editing on, a write of the description alone goes through its
-	// live session, merged into what people are typing. One that changes other
-	// fields too, or is pinned to expected_revision, commits as a single
-	// transaction below, so a field refused there never leaves the description
-	// changed; the live session takes the new description afterwards.
-	liveClient := h.issueCollab(r.Context())
-	if liveClient != nil && req.Description != nil && req.ExpectedRevision == nil && issueUpdateOnlyDescription(rawFields) {
-		writerType, writerID := h.resolveActor(r, userID, workspaceID)
-		handled, ok := h.updateIssueDescriptionViaCollab(w, r, liveClient, prevIssue, req, writerType, writerID)
-		if !ok {
-			return
-		}
-		if handled {
-			updated, err := h.Queries.GetIssueInWorkspace(r.Context(), db.GetIssueInWorkspaceParams{ID: prevIssue.ID, WorkspaceID: prevIssue.WorkspaceID})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to load issue")
-				return
-			}
-			h.writeIssueForCaller(w, r, updated)
-			return
-		}
-		// The service is unreachable; there is no session to tell.
-		liveClient = nil
-	}
-
 	// The agent this write hands the issue to gets the change as its own run,
 	// not also through its event wakeups.
 	writeCtx := withWakeupHandedTo(r.Context(), h.handedToAgent(r.Context(), prevIssue, params, handoff != nil))
@@ -4709,10 +4641,6 @@ func (h *Handler) UpdateIssue(w http.ResponseWriter, r *http.Request) {
 	// Determine actor identity: agent (via X-Agent-ID header) or member.
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	h.advanceRunStep(r.Context(), callerRun, prevIssue, issue)
-	if liveClient != nil && issue.Description != prevIssue.Description {
-		h.syncIssueDescriptionCollab(r, liveClient, prevIssue, issue, actorType, actorID)
-	}
-
 	prefix := h.getIssuePrefix(r.Context(), issue.WorkspaceID)
 	resp := issueToResponse(issue, prefix)
 	slog.Info("issue updated", append(logger.RequestAttrs(r), "issue_id", id, "workspace_id", workspaceID)...)

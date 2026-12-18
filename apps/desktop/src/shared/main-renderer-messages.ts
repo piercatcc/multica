@@ -27,20 +27,14 @@ export function parseTabSelectionShortcutKey(
 
 /** Open a workspace-scoped path in the window that shows that workspace. */
 export const WORKSPACE_OPEN_PATH_CHANNEL = "workspace:open-path";
-/** Cmd/Ctrl+Shift+N: the renderer picks which workspace gets the new window. */
-export const NEW_WINDOW_SHORTCUT_CHANNEL = "window:new-by-shortcut";
 
 export const MAIN_RENDERER_MESSAGE_CHANNELS = [
-  "auth:token",
-  "auth:callback-rejected",
-  "invite:open",
   "issue:open",
   APP_CONNECT_CALLBACK_CHANNEL,
   "inbox:open",
   "settings:open",
   TAB_SELECTION_SHORTCUT_CHANNEL,
   WORKSPACE_OPEN_PATH_CHANNEL,
-  NEW_WINDOW_SHORTCUT_CHANNEL,
   APP_MENU_COMMAND_CHANNEL,
 ] as const;
 

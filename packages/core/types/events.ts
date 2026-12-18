@@ -1,10 +1,10 @@
-import type { Issue, IssueMetadata, IssueReaction } from "./issue";
+import type { Issue, IssueMetadata } from "./issue";
 import type { IssueProperty, IssuePropertyValues } from "./property";
 import type { Agent } from "./agent";
 import type { InboxItem } from "./inbox";
-import type { Comment, Reaction } from "./comment";
+import type { Comment } from "./comment";
 import type { TimelineEntry } from "./activity";
-import type { Workspace, MemberWithUser, Invitation } from "./workspace";
+import type { Workspace } from "./workspace";
 import type { Project, ProjectResource } from "./project";
 import type { Label } from "./label";
 
@@ -51,8 +51,6 @@ export type WSEventType =
   | "inbox:batch-archived"
   | "workspace:updated"
   | "workspace:deleted"
-  | "member:added"
-  | "member:updated"
   | "member:removed"
   | "daemon:heartbeat"
   | "daemon:register"
@@ -62,10 +60,6 @@ export type WSEventType =
   | "subscriber:added"
   | "subscriber:removed"
   | "activity:created"
-  | "reaction:added"
-  | "reaction:removed"
-  | "issue_reaction:added"
-  | "issue_reaction:removed"
   | "chat:message"
   | "chat:done"
   | "chat:reply_notification"
@@ -103,10 +97,6 @@ export type WSEventType =
   | "pin:created"
   | "pin:deleted"
   | "pin:reordered"
-  | "invitation:created"
-  | "invitation:accepted"
-  | "invitation:declined"
-  | "invitation:revoked"
   | "github_installation:created"
   | "github_installation:deleted"
   | "pull_request:linked"
@@ -339,16 +329,6 @@ export interface WorkspaceDeletedPayload {
   workspace_id: string;
 }
 
-export interface MemberUpdatedPayload {
-  member: MemberWithUser;
-}
-
-export interface MemberAddedPayload {
-  member: MemberWithUser;
-  workspace_id: string;
-  workspace_name?: string;
-}
-
 export interface MemberRemovedPayload {
   member_id: string;
   user_id: string;
@@ -494,35 +474,6 @@ export interface TaskCancelledPayload {
   chat_session_id?: string;
   status: string;
   /** The issue revision after the run's last write. Absent from older servers. */
-  issue_revision?: number;
-}
-
-export interface ReactionAddedPayload {
-  reaction: Reaction;
-  issue_id: string;
-  comment_revision?: number;
-}
-
-export interface ReactionRemovedPayload {
-  comment_id: string;
-  issue_id: string;
-  emoji: string;
-  actor_type: string;
-  actor_id: string;
-  comment_revision?: number;
-}
-
-export interface IssueReactionAddedPayload {
-  reaction: IssueReaction;
-  issue_id: string;
-  issue_revision?: number;
-}
-
-export interface IssueReactionRemovedPayload {
-  issue_id: string;
-  emoji: string;
-  actor_type: string;
-  actor_id: string;
   issue_revision?: number;
 }
 
@@ -673,26 +624,6 @@ export interface ProjectResourceDeletedPayload {
   resource_id: string;
 }
 
-export interface InvitationCreatedPayload {
-  invitation: Invitation;
-  workspace_name?: string;
-}
-
-export interface InvitationAcceptedPayload {
-  invitation_id: string;
-  member: MemberWithUser;
-}
-
-export interface InvitationDeclinedPayload {
-  invitation_id: string;
-  invitee_email: string;
-}
-
-export interface InvitationRevokedPayload {
-  invitation_id: string;
-  invitee_email: string;
-}
-
 export interface ChatSessionCreatedPayload {
   workspace_id: string;
   chat_session_id: string;
@@ -734,15 +665,11 @@ export interface WSEventPayloadMap {
   "issue_workflow:changed": IssueWorkflowChangedPayload;
   "issue_view:changed": IssueViewChangedPayload;
   "issue_view_preference:changed": IssueViewPreferenceChangedPayload;
-  "issue_reaction:added": IssueReactionAddedPayload;
-  "issue_reaction:removed": IssueReactionRemovedPayload;
   "comment:created": CommentCreatedPayload;
   "comment:updated": CommentUpdatedPayload;
   "comment:deleted": CommentDeletedPayload;
   "comment:resolved": CommentResolvedPayload;
   "comment:unresolved": CommentUnresolvedPayload;
-  "reaction:added": ReactionAddedPayload;
-  "reaction:removed": ReactionRemovedPayload;
   "agent:status": AgentStatusPayload;
   "agent:created": AgentCreatedPayload;
   "agent:archived": AgentArchivedPayload;
@@ -768,8 +695,6 @@ export interface WSEventPayloadMap {
   "inbox:batch-archived": InboxBatchArchivedPayload;
   "workspace:updated": WorkspaceUpdatedPayload;
   "workspace:deleted": WorkspaceDeletedPayload;
-  "member:added": MemberAddedPayload;
-  "member:updated": MemberUpdatedPayload;
   "member:removed": MemberRemovedPayload;
   "subscriber:added": SubscriberAddedPayload;
   "subscriber:removed": SubscriberRemovedPayload;
@@ -790,10 +715,6 @@ export interface WSEventPayloadMap {
   "project_resource:created": ProjectResourceCreatedPayload;
   "project_resource:updated": ProjectResourceUpdatedPayload;
   "project_resource:deleted": ProjectResourceDeletedPayload;
-  "invitation:created": InvitationCreatedPayload;
-  "invitation:accepted": InvitationAcceptedPayload;
-  "invitation:declined": InvitationDeclinedPayload;
-  "invitation:revoked": InvitationRevokedPayload;
   // No formal payload interfaces yet — server emits domain objects clients
   // currently consume as opaque triggers (refetch on receipt).
   "daemon:heartbeat": unknown;

@@ -25,15 +25,13 @@ import { CliRemoteAuthorizePage } from "./cli-remote-authorize-page";
 const CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM";
 const CODE = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
-function renderPage(codeChallenge = CHALLENGE, onSwitchAccount = vi.fn()) {
+function renderPage(codeChallenge = CHALLENGE) {
   renderWithI18n(
     <CliRemoteAuthorizePage
       email="user@example.com"
       codeChallenge={codeChallenge}
-      onSwitchAccount={onSwitchAccount}
     />,
   );
-  return { onSwitchAccount };
 }
 
 describe("CliRemoteAuthorizePage", () => {
@@ -109,11 +107,4 @@ describe("CliRemoteAuthorizePage", () => {
     },
   );
 
-  it("offers switching accounts before approval", () => {
-    const { onSwitchAccount } = renderPage();
-
-    fireEvent.click(screen.getByRole("button", { name: "Switch account" }));
-
-    expect(onSwitchAccount).toHaveBeenCalledTimes(1);
-  });
 });

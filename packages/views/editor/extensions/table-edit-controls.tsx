@@ -88,7 +88,7 @@ type TableCommand = (chain: ChainedCommands) => ChainedCommands;
 /**
  * A menu bound to one cell. Opening it records the cell's node; while it is
  * open, the menu acts only if that node is still where the cell resolves. A
- * collaborator's change can hand the cell's DOM to a different cell, so the
+ * document update can hand the cell's DOM to a different cell, so the
  * DOM alone does not identify it. When the node is gone, the menu closes.
  */
 function useCellMenu(

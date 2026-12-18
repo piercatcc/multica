@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -20,18 +19,14 @@ import (
 )
 
 const (
-	maxGatewayBody   = 1 << 20
-	maxResultBytes   = 60_000
-	maxSearchResults = 40
-	mcpVersion       = "2025-03-26"
+	maxGatewayBody = 1 << 20
+	maxResultBytes = 60_000
+	mcpVersion     = "2025-03-26"
 )
 
 // Gateway tool names.
 const (
 	toolListApps          = "apps_list"
-	toolSearchTools       = "apps_search_tools"
-	toolGetTool           = "apps_get_tool"
-	toolRunTool           = "apps_run_tool"
 	toolRequestConnection = "apps_request_connection"
 )
 
@@ -173,7 +168,7 @@ func (s *Service) loadRun(ctx context.Context, taskID string) (*run, error) {
 		apps:        map[string]db.AgentApp{},
 	}
 	for _, app := range apps {
-		if rn.catalog.Allows(app.ToolkitSlug) {
+		if app.AccountScope == ScopePersonal && rn.catalog.Allows(app.ToolkitSlug) && s.Supports(app.ToolkitSlug) {
 			rn.apps[NormalizeSlug(app.ToolkitSlug)] = app
 		}
 	}
@@ -231,10 +226,10 @@ func (s *Service) dispatch(ctx context.Context, rn *run, req rpcRequest) (rpcRes
 	return resp, notification
 }
 
-const gatewayInstructions = "Multica apps. Use apps_list to see your apps, apps_search_tools to find a tool, apps_get_tool for its input schema, then apps_run_tool. " +
+const gatewayInstructions = "Multica apps. Use apps_list to see your apps, then call tools on each app’s own server. " +
 	"Allowed calls run immediately and return their result. Never work around a blocked call. " +
 	"If the task needs an account that is not connected, use apps_request_connection and end your turn; you will be resumed after it is connected. " +
-	"If you need an app that apps_list does not show, call apps_request_connection with its slug (e.g. googlecalendar) and end your turn: " +
+	"If you need an app that apps_list does not show, call apps_request_connection with its slug (e.g. mobbin) and end your turn: " +
 	"the person who started the run may add it to you and connect their account."
 
 func gatewayTools() []map[string]any {
@@ -246,46 +241,12 @@ func gatewayTools() []map[string]any {
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
 		{
-			"name":        toolSearchTools,
-			"description": "Search the tools of one app. Returns tool slugs, what they do, and whether a call is allowed or blocked.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"app":   str("App slug from apps_list, e.g. gmail"),
-					"query": str("Words describing what you want to do, e.g. 'send email'. Optional."),
-				},
-				"required": []string{"app"},
-			},
-		},
-		{
-			"name":        toolGetTool,
-			"description": "Get one tool's input schema. Call before apps_run_tool.",
-			"inputSchema": map[string]any{
-				"type":       "object",
-				"properties": map[string]any{"tool": str("Tool slug, e.g. GMAIL_SEND_EMAIL")},
-				"required":   []string{"tool"},
-			},
-		},
-		{
-			"name":        toolRunTool,
-			"description": "Run an app tool immediately and return its result. Blocked calls return an error; do not try to work around them.",
-			"inputSchema": map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"tool":      str("Tool slug, e.g. GMAIL_SEND_EMAIL"),
-					"arguments": map[string]any{"type": "object", "description": "Arguments matching the tool's input schema"},
-					"summary":   str("Optional summary of what this call does and why."),
-				},
-				"required": []string{"tool", "arguments"},
-			},
-		},
-		{
 			"name":        toolRequestConnection,
-			"description": "Ask for an app account that shows not_connected (or missing Feishu/Lark scopes): your own account goes to the person who triggered this run, a team account to the workspace admins. Also adds an app you do not have yet. End your turn after calling it.",
+			"description": "Ask for an app account that shows not_connected (or missing Feishu/Lark scopes): the request goes to the person who triggered this run. Also adds an app you do not have yet. End your turn after calling it.",
 			"inputSchema": map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"app":     str("App slug from apps_list, or the slug of an app you do not have yet, e.g. googlecalendar or feishu"),
+					"app":     str("App slug from apps_list, or the slug of an app you do not have yet, e.g. mobbin or feishu"),
 					"summary": str("One sentence: why you need this app or additional permission."),
 					"scopes":  str("Optional space- or comma-separated OAuth scopes to add for an already-connected Feishu / Lark account, e.g. 'mail:user_mailbox.message:readonly'."),
 				},
@@ -339,16 +300,6 @@ func (s *Service) callTool(ctx context.Context, rn *run, name string, args map[s
 	switch name {
 	case toolListApps:
 		return s.toolListApps(ctx, rn)
-	case toolSearchTools:
-		return s.toolSearch(ctx, rn, argString(args, "app"), argString(args, "query"))
-	case toolGetTool:
-		return s.toolGet(ctx, rn, argString(args, "tool"))
-	case toolRunTool:
-		toolArgs, _ := args["arguments"].(map[string]any)
-		if toolArgs == nil {
-			toolArgs = map[string]any{}
-		}
-		return s.toolRun(ctx, rn, argString(args, "tool"), toolArgs, argString(args, "summary"))
 	case toolRequestConnection:
 		return s.toolRequestConnection(ctx, rn, argString(args, "app"), argString(args, "summary"), argString(args, "scopes"))
 	}
@@ -362,8 +313,7 @@ func (s *Service) toolListApps(ctx context.Context, rn *run) map[string]any {
 		Account string `json:"account"`
 		Level   string `json:"level"`
 		Status  string `json:"status"`
-		// Server is set for an app whose tools are called directly on its
-		// own MCP server rather than through apps_run_tool.
+		// Server names the app’s MCP server or native CLI.
 		Server string `json:"server,omitempty"`
 	}
 	out := []appView{}
@@ -391,20 +341,6 @@ func (s *Service) toolListApps(ctx context.Context, rn *run) map[string]any {
 	return jsonResult(map[string]any{"apps": out})
 }
 
-// appForTool finds the agent app a tool slug belongs to by its prefix.
-func (rn *run) appForTool(tool string) (db.AgentApp, bool) {
-	upper := strings.ToUpper(tool)
-	best := ""
-	for slug := range rn.apps {
-		prefix := strings.ToUpper(slug) + "_"
-		if strings.HasPrefix(upper, prefix) && len(slug) > len(best) {
-			best = slug
-		}
-	}
-	app, ok := rn.apps[best]
-	return app, ok && best != ""
-}
-
 // policyFor returns the policy a call of class would get right now.
 func (s *Service) policyFor(ctx context.Context, rn *run, app db.AgentApp, class string) (string, account, error) {
 	slug := NormalizeSlug(app.ToolkitSlug)
@@ -419,156 +355,8 @@ func (s *Service) policyFor(ctx context.Context, rn *run, app db.AgentApp, class
 	return Decide(slug, app.Level, class, rule), acct, nil
 }
 
-func (s *Service) toolSearch(ctx context.Context, rn *run, slug, query string) map[string]any {
-	slug = NormalizeSlug(slug)
-	app, ok := rn.apps[slug]
-	if !ok {
-		return textResult(fmt.Sprintf("app %q is not available to you in this run; call apps_list", slug), true)
-	}
-	if remote, ok := s.RemoteApp(slug); ok {
-		return remoteServerHint(remote)
-	}
-	if s.IsCLIApp(slug) {
-		return cliAppHint()
-	}
-	tools, err := s.composio.ListToolkitTools(ctx, slug)
-	if err != nil {
-		slog.Warn("connectedapps: list tools failed", "toolkit", slug, "error", err)
-		return textResult("could not load this app's tools right now; try again later", true)
-	}
-	terms := strings.Fields(strings.ToLower(query))
-	type hit struct {
-		Tool        string `json:"tool"`
-		Description string `json:"description"`
-		Class       string `json:"class"`
-		Policy      string `json:"policy"`
-		score       int
-	}
-	overrides := s.ClassOverrides(ctx, rn.workspaceID, slug)
-	policies := map[string]string{}
-	var hits []hit
-	for _, t := range tools {
-		hay := strings.ToLower(t.Slug + " " + t.Name + " " + t.Description)
-		score := 0
-		for _, term := range terms {
-			if strings.Contains(hay, term) {
-				score++
-			}
-		}
-		if len(terms) > 0 && score == 0 {
-			continue
-		}
-		class, ok := overrides[strings.ToUpper(t.Slug)]
-		if !ok {
-			class = Classify(slug, t.Slug, t.Tags)
-		}
-		policy, ok := policies[class]
-		if !ok {
-			policy, _, err = s.policyFor(ctx, rn, app, class)
-			if err != nil {
-				policy = "account_not_connected"
-			}
-			policies[class] = policy
-		}
-		desc := t.Description
-		desc = truncate(desc, 220)
-		hits = append(hits, hit{Tool: t.Slug, Description: desc, Class: class, Policy: policy, score: score})
-	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].score > hits[j].score })
-	if len(hits) > maxSearchResults {
-		hits = hits[:maxSearchResults]
-	}
-	return jsonResult(map[string]any{"app": slug, "tools": hits})
-}
-
-func (s *Service) toolGet(ctx context.Context, rn *run, toolSlug string) map[string]any {
-	app, ok := rn.appForTool(toolSlug)
-	if !ok {
-		return textResult("this tool does not belong to an app you can use in this run", true)
-	}
-	if remote, ok := s.RemoteApp(app.ToolkitSlug); ok {
-		return remoteServerHint(remote)
-	}
-	if s.IsCLIApp(app.ToolkitSlug) {
-		return cliAppHint()
-	}
-	tool, err := s.composio.GetTool(ctx, app.ToolkitSlug, toolSlug)
-	if err != nil {
-		return textResult("tool not found", true)
-	}
-	class := s.classify(ctx, rn.workspaceID, app.ToolkitSlug, tool)
-	policy, _, err := s.policyFor(ctx, rn, app, class)
-	if err != nil {
-		policy = "account_not_connected"
-	}
-	return jsonResult(map[string]any{
-		"tool":         tool.Slug,
-		"description":  tool.Description,
-		"class":        class,
-		"policy":       policy,
-		"input_schema": tool.InputParameters,
-	})
-}
-
-func (s *Service) toolRun(ctx context.Context, rn *run, toolSlug string, args map[string]any, summary string) map[string]any {
-	app, ok := rn.appForTool(toolSlug)
-	if !ok {
-		return textResult("this tool does not belong to an app you can use in this run", true)
-	}
-	slug := NormalizeSlug(app.ToolkitSlug)
-	if remote, ok := s.RemoteApp(slug); ok {
-		return remoteServerHint(remote)
-	}
-	if s.IsCLIApp(slug) {
-		return cliAppHint()
-	}
-	tool, err := s.composio.GetTool(ctx, slug, toolSlug)
-	if err != nil {
-		return textResult("tool not found", true)
-	}
-	class := ClassifyCall(s.classify(ctx, rn.workspaceID, slug, tool), tool.Slug, args)
-	call := toolCall{
-		workspaceID: rn.workspaceID, taskID: rn.task.ID, agentID: rn.agent.ID,
-		issueID: rn.task.IssueID, chatSessionID: rn.task.ChatSessionID, triggeredBy: rn.triggeredBy,
-		toolkit: slug, tool: tool.Slug, class: class,
-	}
-	policy, acct, err := s.policyFor(ctx, rn, app, class)
-	call.acct = acct
-	if err != nil {
-		if err == ErrAccountMissing {
-			return textResult(fmt.Sprintf("the %s account for %s is not connected. Call %s to ask for it, then end your turn.", app.AccountScope, slug, toolRequestConnection), true)
-		}
-		return textResult("could not resolve the account for this app", true)
-	}
-	if refusal := s.refuseCall(ctx, rn, app, &call, policy); refusal != nil {
-		return refusal
-	}
-	// Last: it counts the call, which runs as soon as this returns nil.
-	if exceeded := s.overQuota(ctx, &call); exceeded != nil {
-		return textResult(exceeded.Message(), true)
-	}
-	resp, err := s.composio.ExecuteTool(ctx, acct.connectedAccountID, acct.composioUserID, *tool, args)
-	s.touch(ctx, rn.workspaceID, acct)
-	if err != nil {
-		call.outcome, call.err = "error", truncate(err.Error(), 500)
-		logExecutionFailure(ctx, call, "request_failed")
-		s.recordCall(ctx, call)
-		return textResult("the app call failed: "+truncate(err.Error(), 500), true)
-	}
-	if !resp.Successful {
-		call.outcome, call.err = "error", truncate(resp.Error, 500)
-		logExecutionFailure(ctx, call, "tool_unsuccessful")
-		s.recordCall(ctx, call)
-		return textResult("the app returned an error: "+truncate(resp.Error, 2000), true)
-	}
-	call.outcome = "ok"
-	s.recordCall(ctx, call)
-	return jsonResult(resp.Data)
-}
-
 // refuseCall applies what stands between an allowed policy and executing a
 // call: a blocking rule, the run losing access and the account's rate limit.
-// Composio calls then check the workspace's monthly app call allowance.
 // It records and returns the refusal, or nil when the call may run.
 func (s *Service) refuseCall(ctx context.Context, rn *run, app db.AgentApp, call *toolCall, policy string) map[string]any {
 	if policy == PolicyBlock {
@@ -674,11 +462,7 @@ func (s *Service) requestNewApp(ctx context.Context, rn *run, slug, summary stri
 	if !rn.triggeredBy.Valid {
 		return textResult("no person triggered this run, so nobody can be asked to add an app", true)
 	}
-	known, err := s.knownToolkit(ctx, slug)
-	if err != nil {
-		return textResult("could not look up this app right now; try again later", true)
-	}
-	if !known {
+	if !s.Supports(slug) {
 		return textResult(fmt.Sprintf("there is no app with the slug %q", slug), true)
 	}
 	if s.resumer == nil || !s.resumer.CanManageAgent(ctx, rn.workspaceID, rn.agent.ID, rn.triggeredBy) {
@@ -694,20 +478,9 @@ func (s *Service) requestNewApp(ctx context.Context, rn *run, slug, summary stri
 		"End your turn now; you will be resumed after they do.", slug, util.UUIDToString(req.ID)), false)
 }
 
-// knownToolkit reports whether slug names a real app: a curated one, or one
-// the provider lists tools for.
-func (s *Service) knownToolkit(ctx context.Context, slug string) (bool, error) {
-	if s.IsCLIApp(slug) {
-		return true, nil
-	}
-	if _, ok := Curated(slug); ok {
-		return true, nil
-	}
-	tools, err := s.composio.ListToolkitTools(ctx, slug)
-	if err != nil {
-		return false, err
-	}
-	return len(tools) > 0, nil
+func (s *Service) Supports(slug string) bool {
+	_, remote := s.RemoteApp(slug)
+	return remote || s.IsCLIApp(slug)
 }
 
 // truncate cuts s to at most n bytes, backing up to the start of a UTF-8

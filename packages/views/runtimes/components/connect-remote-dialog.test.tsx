@@ -117,13 +117,10 @@ async function refreshRuntimes(qc: QueryClient, payload: unknown) {
 function resetConfigStore() {
   configStore.setState({
     cdnDomain: "",
-    allowSignup: true,
-    googleClientId: "",
     daemonServerUrl: "",
     daemonAppUrl: "",
     daemonConfigStatus: "loading",
     daemonSetupTarget: "unknown",
-    workspaceCreationDisabled: false,
   });
 }
 

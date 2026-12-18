@@ -55,8 +55,8 @@ func TestArchiveRestoreAgent_ResponseFollowsReadRedaction(t *testing.T) {
 		if !resp.McpConfigRedacted {
 			t.Errorf("%s: mcp_config_redacted = false, want true", name)
 		}
-		if len(resp.ComposioToolkitAllowlist) != 0 {
-			t.Errorf("%s: composio_toolkit_allowlist = %v, want it hidden from a non-owner", name, resp.ComposioToolkitAllowlist)
+		if len(resp.AppToolkitAllowlist) != 0 {
+			t.Errorf("%s: composio_toolkit_allowlist = %v, want it hidden from a non-owner", name, resp.AppToolkitAllowlist)
 		}
 	}
 

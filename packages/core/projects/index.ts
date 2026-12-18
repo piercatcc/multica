@@ -7,14 +7,13 @@ export {
   useProjectsPagePrefsSync,
   type ProjectsPagePrefs,
 } from "./page-prefs";
-export { projectKeys, projectListOptions, projectDetailOptions, projectSubscriptionOptions } from "./queries";
+export { projectKeys, projectListOptions, projectDetailOptions } from "./queries";
 export {
   useCreateProject,
   useUpdateProject,
   useDeleteProject,
   useArchiveProject,
   useRestoreProject,
-  useSetProjectSubscription,
   ProjectDeletionOfflineError,
 } from "./mutations";
 export { isProjectArchived, selectableProjects } from "./archive";

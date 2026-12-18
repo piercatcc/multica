@@ -254,18 +254,6 @@ func TestPrivateProjectSubtreeRunsAreRedacted(t *testing.T) {
 
 func TestPrivateProjectCommentAndAttachmentByID(t *testing.T) {
 	f := newPrivateProjectFixture(t)
-	react := func(userID string) int {
-		req := withURLParam(asUser(newRequest(http.MethodPost, "/api/comments/"+f.secretComment+"/reactions", map[string]any{"emoji": "👍"}), userID), "commentId", f.secretComment)
-		rec := httptest.NewRecorder()
-		testHandler.AddReaction(rec, req)
-		return rec.Code
-	}
-	if got := react(f.outsider); got != http.StatusNotFound {
-		t.Errorf("outsider reaction on secret comment = %d, want 404", got)
-	}
-	if got := react(f.insider); got >= 400 {
-		t.Errorf("insider reaction on secret comment = %d, want success", got)
-	}
 	testPool.Exec(context.Background(), `DELETE FROM comment_reaction WHERE comment_id = $1`, f.secretComment)
 
 	attachmentID := dbfx.Insert(t, "attachment", testutil.Cols{
@@ -297,101 +285,6 @@ func TestPrivateProjectWritesNeedVisibility(t *testing.T) {
 	// Moving a public issue into the private project needs the same access.
 	move := withURLParam(asUser(newRequest(http.MethodPut, "/api/issues/"+f.publicIssue, map[string]any{"project_id": f.projectID}), f.outsider), "id", f.publicIssue)
 	testutil.Call(t, testHandler.UpdateIssue, move).Want(http.StatusBadRequest)
-}
-
-func TestPrivateProjectVisibilityAndMembersAPI(t *testing.T) {
-	f := newPrivateProjectFixture(t)
-	createPrivate := func() *testutil.Response {
-		return testutil.Call(t, testHandler.CreateProject, asUser(newRequest(http.MethodPost, "/api/projects", map[string]any{
-			"title":      f.marker + " new private",
-			"visibility": "private",
-			"member_ids": []string{f.insider},
-		}), f.insider))
-	}
-
-	var project ProjectResponse
-	createPrivate().Want(http.StatusCreated).JSON(&project)
-	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM project_member WHERE project_id = $1`, project.ID)
-		testPool.Exec(context.Background(), `DELETE FROM project WHERE id = $1`, project.ID)
-	})
-	if project.Visibility != projectaccess.VisibilityPrivate {
-		t.Fatalf("visibility = %q", project.Visibility)
-	}
-	// No lead was named and none is invented. The creator manages access to
-	// the project they made, which is what lets a regular member run one.
-	if project.LeadType != nil || project.LeadID != nil {
-		t.Fatalf("lead = %v %v, want none", project.LeadType, project.LeadID)
-	}
-
-	members := func(userID string) *testutil.Response {
-		req := withURLParam(asUser(newRequest(http.MethodGet, "/api/projects/"+project.ID+"/members", nil), userID), "id", project.ID)
-		return testutil.Call(t, testHandler.ListProjectMembers, req)
-	}
-	members(f.outsider).Want(http.StatusNotFound)
-	var list struct {
-		Members   []ProjectMemberResponse `json:"members"`
-		ManagerID *string                 `json:"manager_id"`
-	}
-	members(f.insider).Want(http.StatusOK).JSON(&list)
-	if len(list.Members) != 1 || list.Members[0].UserID != f.insider {
-		t.Fatalf("members = %+v, want only the creator", list.Members)
-	}
-	if list.ManagerID == nil || *list.ManagerID != f.insider {
-		t.Fatalf("manager_id = %v, want the creator", list.ManagerID)
-	}
-
-	add := func(userID string, ids ...string) *testutil.Response {
-		req := withURLParam(asUser(newRequest(http.MethodPost, "/api/projects/"+project.ID+"/members", map[string]any{"user_ids": ids}), userID), "id", project.ID)
-		return testutil.Call(t, testHandler.AddProjectMembers, req)
-	}
-	remove := func(actor, target string) *testutil.Response {
-		req := testutil.WithURLParams(asUser(newRequest(http.MethodDelete, "/api/projects/"+project.ID+"/members/"+target, nil), actor), "id", project.ID, "userId", target)
-		return testutil.Call(t, testHandler.RemoveProjectMember, req)
-	}
-	update := func(userID string, body map[string]any) *testutil.Response {
-		req := withURLParam(asUser(newRequest(http.MethodPut, "/api/projects/"+project.ID, body), userID), "id", project.ID)
-		return testutil.Call(t, testHandler.UpdateProject, req)
-	}
-
-	// A workspace role is not a way in: the owner and an admin outside the
-	// member list cannot read the project, let alone manage it.
-	for _, manager := range []string{testUserID, f.outsideAdmin} {
-		members(manager).Want(http.StatusNotFound)
-		add(manager, manager).Want(http.StatusNotFound)
-		remove(manager, f.insider).Want(http.StatusNotFound)
-		update(manager, map[string]any{"visibility": "workspace"}).Want(http.StatusNotFound)
-	}
-	members(f.insider).Want(http.StatusOK).JSON(&list)
-	if len(list.Members) != 1 || list.Members[0].UserID != f.insider {
-		t.Fatal("refused requests changed project membership")
-	}
-
-	// The creator adds; unknown workspace users are rejected.
-	add(f.insider, "00000000-0000-0000-0000-00000000beef").Want(http.StatusBadRequest)
-	add(f.insider, f.outsider, testUserID).Want(http.StatusOK)
-
-	// An ordinary project member manages nothing, self-removal included.
-	add(f.outsider, f.outsideAdmin).Want(http.StatusForbidden)
-	remove(f.outsider, f.insider).Want(http.StatusForbidden)
-	remove(f.outsider, f.outsider).Want(http.StatusForbidden)
-	update(f.outsider, map[string]any{"visibility": "workspace"}).Want(http.StatusForbidden)
-	members(f.outsider).Want(http.StatusOK)
-
-	// Once in the member list, a workspace owner manages access too.
-	remove(testUserID, f.outsider).Want(http.StatusNoContent)
-	members(f.outsider).Want(http.StatusNotFound)
-
-	// And a member can be removed whatever their workspace role.
-	remove(f.insider, testUserID).Want(http.StatusNoContent)
-	members(testUserID).Want(http.StatusNotFound)
-
-	var updated ProjectResponse
-	update(f.insider, map[string]any{"visibility": "workspace"}).Want(http.StatusOK).JSON(&updated)
-	if updated.Visibility != projectaccess.VisibilityWorkspace {
-		t.Fatalf("visibility after switch = %q", updated.Visibility)
-	}
-	members(f.outsider).Want(http.StatusOK)
 }
 
 func TestPrivateProjectTaskTranscriptAndRunHistory(t *testing.T) {
@@ -516,8 +409,8 @@ func TestPrivateProjectInboxSkipsOutsiders(t *testing.T) {
 
 func removeProjectMemberAsOwner(t *testing.T, f privateProjectFixture, userID string) {
 	t.Helper()
-	req := testutil.WithURLParams(newRequest(http.MethodDelete, "/api/projects/"+f.projectID+"/members/"+userID, nil), "id", f.projectID, "userId", userID)
-	testutil.Call(t, testHandler.RemoveProjectMember, req).Want(http.StatusNoContent)
+	dbfx.Exec(t, `DELETE FROM project_member WHERE workspace_id=$1 AND project_id=$2 AND user_id=$3`, testWorkspaceID, f.projectID, userID)
+	dbfx.Exec(t, `UPDATE project SET updated_at=now() WHERE id=$1`, f.projectID)
 }
 
 func TestPrivateProjectIssueUnreadRunReferencesAfterRevocation(t *testing.T) {
@@ -692,9 +585,7 @@ func TestWorkspaceProjectLeadStaysOpenButGrantsNoAccess(t *testing.T) {
 		return testutil.Call(t, testHandler.UpdateProject, req)
 	}
 	update(map[string]any{"lead_type": "member", "lead_id": f.outsider}).Want(http.StatusOK)
-	update(map[string]any{"visibility": "private"}).Want(http.StatusForbidden)
-	addReq := withURLParam(asUser(newRequest(http.MethodPost, "/api/projects/"+f.projectID+"/members", map[string]any{"user_ids": []string{f.outsider}}), f.outsider), "id", f.projectID)
-	testutil.Call(t, testHandler.AddProjectMembers, addReq).Want(http.StatusForbidden)
+	update(map[string]any{"visibility": "private"}).Want(http.StatusBadRequest)
 	var visibility string
 	if err := testPool.QueryRow(context.Background(), `SELECT visibility FROM project WHERE id = $1`, f.projectID).Scan(&visibility); err != nil {
 		t.Fatal(err)
@@ -706,52 +597,6 @@ func TestWorkspaceProjectLeadStaysOpenButGrantsNoAccess(t *testing.T) {
 
 // The owner and the admin here are project members; the role alone would not
 // let them reach the project.
-func TestPrivateProjectAccessManagersCanAddAndTransferLead(t *testing.T) {
-	for _, actor := range []string{"owner", "admin", "lead"} {
-		t.Run(actor, func(t *testing.T) {
-			f := newPrivateProjectFixture(t)
-			dbfx.Exec(t, `UPDATE project SET lead_type = 'member', lead_id = $1 WHERE id = $2`, f.insider, f.projectID)
-			userID := testUserID
-			if actor == "lead" {
-				userID = f.insider
-			} else if actor == "admin" {
-				userID = createWorkspaceAdmin(t, f.marker+"-inside-admin@multica.test")
-				addProjectMemberRow(t, f.projectID, userID)
-			}
-			added := createPlainMember(t, f.marker+"-added@multica.test")
-			req := withURLParam(asUser(newRequest(http.MethodPost, "/api/projects/"+f.projectID+"/members", map[string]any{"user_ids": []string{added}}), userID), "id", f.projectID)
-			testutil.Call(t, testHandler.AddProjectMembers, req).Want(http.StatusOK)
-			req = withURLParam(asUser(newRequest(http.MethodPut, "/api/projects/"+f.projectID, map[string]any{"lead_type": "member", "lead_id": f.outsider}), userID), "id", f.projectID)
-			testutil.Call(t, testHandler.UpdateProject, req).Want(http.StatusOK)
-			var newLeadIsMember, oldLeadIsMember bool
-			if err := testPool.QueryRow(context.Background(), `SELECT
-				EXISTS(SELECT 1 FROM project_member WHERE project_id = $1 AND user_id = $2),
-				EXISTS(SELECT 1 FROM project_member WHERE project_id = $1 AND user_id = $3)`, f.projectID, f.outsider, f.insider).Scan(&newLeadIsMember, &oldLeadIsMember); err != nil {
-				t.Fatal(err)
-			}
-			if !newLeadIsMember || !oldLeadIsMember {
-				t.Fatal("lead transfer must add the new lead and retain the old lead's membership")
-			}
-		})
-	}
-}
-
-func TestPrivateProjectCurrentLeadCannotBeRemoved(t *testing.T) {
-	f := newPrivateProjectFixture(t)
-	dbfx.Exec(t, `UPDATE project SET lead_type = 'member', lead_id = $1 WHERE id = $2`, f.insider, f.projectID)
-	for _, actor := range []string{testUserID, f.insider} {
-		req := testutil.WithURLParams(asUser(newRequest(http.MethodDelete, "/api/projects/"+f.projectID+"/members/"+f.insider, nil), actor), "id", f.projectID, "userId", f.insider)
-		testutil.Call(t, testHandler.RemoveProjectMember, req).Want(http.StatusConflict)
-	}
-	var exists bool
-	if err := testPool.QueryRow(context.Background(), `SELECT EXISTS(SELECT 1 FROM project_member WHERE project_id = $1 AND user_id = $2)`, f.projectID, f.insider).Scan(&exists); err != nil {
-		t.Fatal(err)
-	}
-	if !exists {
-		t.Fatal("current lead lost project membership")
-	}
-}
-
 func TestPrivateProjectRevocationDeletesProjectFromSearchIndex(t *testing.T) {
 	f := newPrivateProjectFixture(t)
 	cursor := searchIndexManifest(t, testWorkspaceID).Cursor

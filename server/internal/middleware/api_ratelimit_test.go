@@ -18,8 +18,6 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/multica-ai/multica/server/internal/auth"
-	"github.com/multica-ai/multica/server/internal/entitlement"
-	"github.com/multica-ai/multica/server/internal/entitlement/entitlementtest"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -81,9 +79,9 @@ func insertRateLimitWorkspace(t *testing.T, pool *pgxpool.Pool, members ...strin
 	return id
 }
 
-func (f *apiRateLimitFixture) limiter(t *testing.T, cfg APIRateLimitConfig, gates entitlement.Provider) *APIRateLimiter {
+func (f *apiRateLimitFixture) limiter(t *testing.T, cfg APIRateLimitConfig) *APIRateLimiter {
 	t.Helper()
-	l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Redis: f.rdb, Queries: f.queries, Gates: gates, Metrics: f.metrics})
+	l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Redis: f.rdb, Queries: f.queries, Metrics: f.metrics})
 	if l == nil {
 		t.Fatal("limiter is off")
 	}
@@ -150,14 +148,14 @@ func wantStatus(t *testing.T, rec *httptest.ResponseRecorder, want int, label st
 }
 
 func enforce(patPerHour int) APIRateLimitConfig {
-	return APIRateLimitConfig{Action: entitlement.ActionEnforce, PATPerHour: patPerHour}
+	return APIRateLimitConfig{Action: APIRateLimitEnforce, PATPerHour: patPerHour}
 }
 
 // Every PAT a person holds draws from one bucket per workspace; another
 // person, or the same person in another workspace, has a bucket of their own.
 func TestAPIRateLimitPATBucketsPerPersonAndWorkspace(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	l := f.limiter(t, enforce(3), nil)
+	l := f.limiter(t, enforce(3))
 
 	wantStatus(t, serveLimited(l, patRequest(f.alice, "token-1", "", f.ws1)), http.StatusOK, "alice token 1")
 	wantStatus(t, serveLimited(l, patRequest(f.alice, "token-1", "", f.ws1)), http.StatusOK, "alice token 1")
@@ -198,7 +196,7 @@ func TestAPIRateLimitBucketFollowsWorkspaceActedOn(t *testing.T) {
 
 	t.Run("a workspace_id query counts in its workspace", func(t *testing.T) {
 		f := newAPIRateLimitFixture(t)
-		l := f.limiter(t, enforce(2), nil)
+		l := f.limiter(t, enforce(2))
 		for i := 0; i < 2; i++ {
 			wantStatus(t, serveLimited(l, withQuery(patRequest(f.alice, "t", "", ""), "workspace_id="+f.ws1)), http.StatusOK, "query names ws1")
 		}
@@ -208,7 +206,7 @@ func TestAPIRateLimitBucketFollowsWorkspaceActedOn(t *testing.T) {
 
 	t.Run("two different IDs count in the person's bucket", func(t *testing.T) {
 		f := newAPIRateLimitFixture(t)
-		l := f.limiter(t, enforce(2), nil)
+		l := f.limiter(t, enforce(2))
 		wantStatus(t, serveLimited(l, withQuery(patRequest(f.alice, "t", "", f.ws2), "workspace_id="+f.ws1)), http.StatusOK, "header ws2, query ws1")
 		wantStatus(t, serveLimited(l, withQuery(patRequest(f.alice, "t", "", f.ws1), "workspace_id="+f.ws2)), http.StatusOK, "header ws1, query ws2")
 		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", "")), http.StatusTooManyRequests, "alice's own bucket")
@@ -218,7 +216,7 @@ func TestAPIRateLimitBucketFollowsWorkspaceActedOn(t *testing.T) {
 
 	t.Run("a PAT request naming a slug counts in the person's bucket", func(t *testing.T) {
 		f := newAPIRateLimitFixture(t)
-		l := f.limiter(t, enforce(2), nil)
+		l := f.limiter(t, enforce(2))
 		wantStatus(t, serveLimited(l, withSlug(patRequest(f.alice, "t", "", f.ws1))), http.StatusOK, "slug header and ws1")
 		wantStatus(t, serveLimited(l, withQuery(patRequest(f.alice, "t", "", f.ws1), "workspace_slug=acme")), http.StatusOK, "slug query and ws1")
 		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", "")), http.StatusTooManyRequests, "alice's own bucket")
@@ -227,7 +225,7 @@ func TestAPIRateLimitBucketFollowsWorkspaceActedOn(t *testing.T) {
 
 	t.Run("the app's sessions send a slug with its ID and keep the workspace bucket", func(t *testing.T) {
 		f := newAPIRateLimitFixture(t)
-		l := f.limiter(t, APIRateLimitConfig{Action: entitlement.ActionEnforce, SessionPerHour: 2}, nil)
+		l := f.limiter(t, APIRateLimitConfig{Action: APIRateLimitEnforce, SessionPerHour: 2})
 		for i := 0; i < 2; i++ {
 			wantStatus(t, serveLimited(l, withSlug(sessionRequest(f.alice, f.ws1))), http.StatusOK, "session in ws1")
 		}
@@ -245,7 +243,7 @@ func TestAPIRateLimitNeverCachesAGuest(t *testing.T) {
 		`INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'guest')`, guestOf, f.bob); err != nil {
 		t.Fatalf("insert guest: %v", err)
 	}
-	l := f.limiter(t, enforce(1), nil)
+	l := f.limiter(t, enforce(1))
 	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", guestOf)), http.StatusOK, "guest in its workspace")
 	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", guestOf)), http.StatusTooManyRequests, "the guest's workspace bucket")
 	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", "")), http.StatusOK, "the guest's own bucket")
@@ -264,7 +262,7 @@ func TestAPIRateLimitNeverCachesAGuest(t *testing.T) {
 // every counted response says so, and a refusal follows the 429 contract.
 func TestAPIRateLimitLeakyBucketHeadersAndRefusal(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	l := f.limiter(t, enforce(2), nil)
+	l := f.limiter(t, enforce(2))
 
 	before := time.Now()
 	first := serveLimited(l, patRequest(f.alice, "t", "", f.ws1))
@@ -300,7 +298,7 @@ func TestAPIRateLimitLeakyBucketHeadersAndRefusal(t *testing.T) {
 		t.Fatalf("body: %v", err)
 	}
 	if body.Code != APIRateLimitCode || !strings.Contains(body.Error, "personal access tokens") ||
-		!strings.Contains(body.Error, "2 requests per hour") || !strings.Contains(body.Error, APIRateLimitDocsURL) {
+		!strings.Contains(body.Error, "2 requests per hour") {
 		t.Fatalf("body = %+v", body)
 	}
 
@@ -312,66 +310,11 @@ func TestAPIRateLimitLeakyBucketHeadersAndRefusal(t *testing.T) {
 	}
 }
 
-// With Multica Cloud connected, each workspace's api_requests gate sets its
-// PAT limit and action, so the plan decides the limit. Outside a workspace the
-// deployment's own limit applies.
-func TestAPIRateLimitWorkspacePlanLimit(t *testing.T) {
-	f := newAPIRateLimitFixture(t)
-	gates := entitlementtest.New()
-	setGate := func(workspaceID string, action entitlement.Action, limit int) {
-		gates.Set(uuid.MustParse(workspaceID), entitlement.GateAPIRequests, entitlement.Decision{
-			Gate: entitlement.Gate{Action: action, Limit: &limit},
-		})
-	}
-	setGate(f.ws1, entitlement.ActionEnforce, 2)
-	setGate(f.ws2, entitlement.ActionEnforce, 4)
-	l := f.limiter(t, enforce(1), gates)
-
-	for i := 0; i < 2; i++ {
-		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "ws1")
-	}
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusTooManyRequests, "ws1 past its limit")
-	for i := 0; i < 4; i++ {
-		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws2)), http.StatusOK, "ws2")
-	}
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws2)), http.StatusTooManyRequests, "ws2 past its limit")
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", "")), http.StatusOK, "outside a workspace")
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", "")), http.StatusTooManyRequests, "outside a workspace, past the deployment limit")
-
-	// A higher limit from Cloud (an upgrade, or a raise for one workspace)
-	// applies to the same bucket at once: a bucket used up stays used up, and
-	// refills at the new rate.
-	if got := retryAfter(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1))); got < 1700 {
-		t.Fatalf("Retry-After at 2/hour = %d", got)
-	}
-	setGate(f.ws1, entitlement.ActionEnforce, 1000)
-	if got := retryAfter(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1))); got > 4 {
-		t.Fatalf("Retry-After at 1000/hour = %d, want the new refill interval", got)
-	}
-
-	// Off, or an observe rollout, never refuses.
-	setGate(f.ws2, entitlement.ActionObserve, 4)
-	rec := serveLimited(l, patRequest(f.alice, "t", "", f.ws2))
-	wantStatus(t, rec, http.StatusOK, "ws2 under observe")
-	if rec.Header().Get("X-RateLimit-Requests-Remaining") != "0" {
-		t.Fatalf("observe headers = %v", rec.Header())
-	}
-	if f.metrics.count(APIRateLimitPAT, APIRateLimitWouldReject) != 1 {
-		t.Fatalf("metrics = %+v, want one would_reject", f.metrics.calls)
-	}
-	setGate(f.ws2, entitlement.ActionOff, 4)
-	rec = serveLimited(l, patRequest(f.alice, "t", "", f.ws2))
-	wantStatus(t, rec, http.StatusOK, "ws2 off")
-	if rec.Header().Get("X-RateLimit-Requests-Limit") != "" {
-		t.Fatalf("off sent headers: %v", rec.Header())
-	}
-}
-
 // observe admits every request and reports the ones past the limit; off
 // skips the limiter entirely.
 func TestAPIRateLimitObserveAndOff(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	l := f.limiter(t, APIRateLimitConfig{Action: entitlement.ActionObserve, PATPerHour: 1}, nil)
+	l := f.limiter(t, APIRateLimitConfig{Action: APIRateLimitObserve, PATPerHour: 1})
 	for i := 0; i < 3; i++ {
 		rec := serveLimited(l, patRequest(f.alice, "t", "", f.ws1))
 		wantStatus(t, rec, http.StatusOK, "observe")
@@ -384,8 +327,8 @@ func TestAPIRateLimitObserveAndOff(t *testing.T) {
 	}
 
 	for _, cfg := range []APIRateLimitConfig{
-		{Action: entitlement.ActionOff, PATPerHour: 1},
-		{Action: entitlement.ActionEnforce},
+		{Action: APIRateLimitOff, PATPerHour: 1},
+		{Action: APIRateLimitEnforce},
 	} {
 		if l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Redis: f.rdb, Queries: f.queries}); l != nil {
 			t.Fatalf("config %+v built a limiter", cfg)
@@ -402,7 +345,7 @@ func TestAPIRateLimitObserveAndOff(t *testing.T) {
 // limited at all unless the deployment sets a limit for them.
 func TestAPIRateLimitSessionsAndRunsAreSeparate(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	patOnly := f.limiter(t, enforce(1), nil)
+	patOnly := f.limiter(t, enforce(1))
 	wantStatus(t, serveLimited(patOnly, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "pat")
 	wantStatus(t, serveLimited(patOnly, patRequest(f.alice, "t", "", f.ws1)), http.StatusTooManyRequests, "pat past its limit")
 	for i := 0; i < 5; i++ {
@@ -415,7 +358,7 @@ func TestAPIRateLimitSessionsAndRunsAreSeparate(t *testing.T) {
 		}
 	}
 
-	all := f.limiter(t, APIRateLimitConfig{Action: entitlement.ActionEnforce, PATPerHour: 1, SessionPerHour: 1, TaskPerHour: 1}, nil)
+	all := f.limiter(t, APIRateLimitConfig{Action: APIRateLimitEnforce, PATPerHour: 1, SessionPerHour: 1, TaskPerHour: 1})
 	wantStatus(t, serveLimited(all, sessionRequest(f.bob, f.ws1)), http.StatusOK, "session")
 	refused := serveLimited(all, sessionRequest(f.bob, f.ws1))
 	wantStatus(t, refused, http.StatusTooManyRequests, "session past its limit")
@@ -429,8 +372,6 @@ func TestAPIRateLimitSessionsAndRunsAreSeparate(t *testing.T) {
 	wantStatus(t, serveLimited(all, taskRequest(f.bob, f.ws1, "task-3")), http.StatusOK, "run 3")
 }
 
-// A Redis that is down, or a Cloud policy that does not arrive in time,
-// admits the request rather than failing or delaying it.
 func TestAPIRateLimitFailsOpen(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
 	down := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, ContextTimeoutEnabled: true})
@@ -461,26 +402,6 @@ func TestAPIRateLimitFailsOpen(t *testing.T) {
 		t.Fatalf("metrics = %+v, want three fail_open", metrics.calls)
 	}
 
-	slow := &slowGates{release: make(chan struct{})}
-	t.Cleanup(func() { close(slow.release) })
-	l = f.limiter(t, enforce(1), slow)
-	start := time.Now()
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "cloud slow")
-	if waited := time.Since(start); waited > 2*apiRateLimitGateWait {
-		t.Fatalf("request waited %s for Cloud", waited)
-	}
-	if f.metrics.count(APIRateLimitPAT, APIRateLimitFailOpen) != 1 {
-		t.Fatalf("metrics = %+v, want one fail_open", f.metrics.calls)
-	}
-
-	// Cloud failing fast is reported the same way as Cloud being slow.
-	l = f.limiter(t, enforce(1), downGates{})
-	for i := 0; i < 2; i++ {
-		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "cloud down")
-	}
-	if f.metrics.count(APIRateLimitPAT, APIRateLimitFailOpen) != 3 {
-		t.Fatalf("metrics = %+v, want three fail_open in all", f.metrics.calls)
-	}
 }
 
 type countingDBTX struct {
@@ -498,12 +419,6 @@ func (c *countingDBTX) QueryRow(ctx context.Context, sql string, args ...any) pg
 	return c.DBTX.QueryRow(ctx, sql, args...)
 }
 
-type downGates struct{}
-
-func (downGates) Gate(context.Context, uuid.UUID, entitlement.GateName) entitlement.Decision {
-	return entitlement.Decision{Gate: entitlement.Gate{Action: entitlement.ActionOff}, Reason: entitlement.ReasonUnavailable}
-}
-
 func retryAfter(t *testing.T, rec *httptest.ResponseRecorder) int {
 	t.Helper()
 	wantStatus(t, rec, http.StatusTooManyRequests, "refused")
@@ -514,18 +429,11 @@ func retryAfter(t *testing.T, rec *httptest.ResponseRecorder) int {
 	return secs
 }
 
-type slowGates struct{ release chan struct{} }
-
-func (s *slowGates) Gate(context.Context, uuid.UUID, entitlement.GateName) entitlement.Decision {
-	<-s.release
-	return entitlement.Decision{}
-}
-
 // Failed authentication is limited per client IP. Only Auth's own 401 is
 // counted, and a valid request from the same address is never refused.
 func TestAPIRateLimitAuthFailures(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	l := f.limiter(t, APIRateLimitConfig{Action: entitlement.ActionEnforce, UnauthenticatedPerHour: 2}, nil)
+	l := f.limiter(t, APIRateLimitConfig{Action: APIRateLimitEnforce, UnauthenticatedPerHour: 2})
 	fakeAuth := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer valid" {
@@ -583,7 +491,7 @@ func TestAPIRateLimitAuthFailures(t *testing.T) {
 // X-RateLimit-Endpoint-* headers.
 func TestAPIRateLimitEndpoint(t *testing.T) {
 	f := newAPIRateLimitFixture(t)
-	l := f.limiter(t, enforce(100), nil)
+	l := f.limiter(t, enforce(100))
 	handler := l.Middleware(l.Endpoint("create_comment", 1, time.Minute)(okHandler))
 	serve := func(r *http.Request) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()

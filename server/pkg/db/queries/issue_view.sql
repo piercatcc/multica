@@ -7,14 +7,12 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 RETURNING *;
 
 -- name: ListIssueViewsForUser :many
--- One surface's selector list: the caller's own views plus workspace-shared
--- ones, for a single (scope_type, scope_id) container. scope_id is NULL for
--- workspace and my scopes, so compare NULL-safely.
+-- Personal views in the selected scope. Workspace and my scopes have a NULL scope_id.
 SELECT * FROM issue_view
 WHERE workspace_id = $1
   AND scope_type = $2
   AND scope_id IS NOT DISTINCT FROM sqlc.narg('scope_id')::uuid
-  AND (owner_id = $3 OR visibility = 'workspace')
+  AND owner_id = $3
 ORDER BY created_at ASC
 -- Hard response cap: the bar/panel are not built for more than this, and
 -- every row carries full query/display JSON. The create quota keeps real
@@ -26,7 +24,7 @@ LIMIT 200;
 -- directory and the sidebar's starred list resolve against this.
 SELECT * FROM issue_view
 WHERE workspace_id = $1
-  AND (owner_id = $2 OR visibility = 'workspace')
+  AND owner_id = $2
 ORDER BY created_at ASC
 LIMIT 500;
 
@@ -35,8 +33,7 @@ SELECT COUNT(*) FROM issue_view
 WHERE workspace_id = $1 AND owner_id = $2;
 
 -- name: GetIssueView :one
--- Defense-in-depth: workspace_id is a SQL-layer tenant guard. Authorization
--- (owner vs shared) happens in the handler so unauthorized reads 404.
+-- The handler checks ownership before returning the row.
 SELECT * FROM issue_view
 WHERE id = $1 AND workspace_id = $2;
 

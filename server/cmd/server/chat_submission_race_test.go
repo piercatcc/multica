@@ -125,11 +125,14 @@ func TestChatSubmissionConcurrentParentDelete(t *testing.T) {
 			case <-time.After(10 * time.Second):
 				t.Fatal("send did not reach its pre-commit barrier")
 			}
-			deletePath := "/api/chat/sessions/" + sessionID
+			var deleted <-chan submissionHTTPResult
 			if parent == "workspace" {
-				deletePath = "/api/workspaces/" + workspace
+				result := make(chan submissionHTTPResult, 1)
+				go func() { result <- submissionHTTPResult{status: deleteWorkspaceFixture(workspace)} }()
+				deleted = result
+			} else {
+				deleted = submissionAsync(server.URL, workspace, "DELETE", "/api/chat/sessions/"+sessionID, nil)
 			}
-			deleted := submissionAsync(server.URL, workspace, "DELETE", deletePath, nil)
 			deadline := time.Now().Add(5 * time.Second)
 			blocked := false
 			for time.Now().Before(deadline) {
@@ -246,9 +249,9 @@ func TestChatSubmissionRecoversPostCommitNotificationFailure(t *testing.T) {
 	overlay := &submissionOverlay{}
 	wakeup := &submissionFailingWakeup{}
 	flags := featureflag.NewStaticProvider()
-	flags.Set(featureflags.ComposioMCPApps, featureflag.Rule{Default: true})
+	flags.Set(featureflags.ConnectedApps, featureflag.Rule{Default: true})
 	h.TaskService.FeatureFlags = featureflag.NewService(flags)
-	h.TaskService.Composio = overlay
+	h.TaskService.AppOverlay = overlay
 	h.TaskService.Wakeup = wakeup
 	body := map[string]any{"content": "committed before notification", "submission_id": uuid.NewString()}
 	path := "/api/chat/sessions/" + sessionID + "/messages"

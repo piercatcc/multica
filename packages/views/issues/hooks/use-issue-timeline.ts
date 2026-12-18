@@ -10,7 +10,6 @@ import type {
   Attachment,
   Comment,
   TimelineEntry,
-  Reaction,
 } from "@multica/core/types";
 import type {
   CommentCreatedPayload,
@@ -19,8 +18,6 @@ import type {
   CommentResolvedPayload,
   CommentUnresolvedPayload,
   ActivityCreatedPayload,
-  ReactionAddedPayload,
-  ReactionRemovedPayload,
 } from "@multica/core/types";
 import {
   issueTimelineOptions,
@@ -33,7 +30,6 @@ import {
   useDeleteComment,
   useResolveComment,
   usePinComment,
-  useToggleCommentReaction,
 } from "@multica/core/issues/mutations";
 import { commentToTimelineEntry, mergeCommentThread } from "@multica/core/issues/comment-thread";
 import { sortTimelineEntriesAsc } from "@multica/core/issues/timeline-sort";
@@ -170,7 +166,6 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
   const { mutateAsync: deleteCommentAsync } = useDeleteComment(issueId);
   const { mutateAsync: resolveCommentAsync } = useResolveComment(issueId);
   const { mutateAsync: pinCommentAsync } = usePinComment(issueId);
-  const { mutate: toggleCommentReaction } = useToggleCommentReaction(issueId);
 
   // Reconnect recovery: invalidate so the next render refetches the full
   // timeline. Cheaper than diffing across a possibly-long disconnect.
@@ -270,94 +265,9 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     ),
   );
 
-  useWSEvent(
-    "reaction:added",
-    useCallback(
-      (payload: unknown) => {
-        const { reaction, issue_id, comment_revision } = payload as ReactionAddedPayload;
-        if (issue_id !== issueId) return;
-        let missingRevision = false;
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
-          old?.map((e) => {
-            if (e.id !== reaction.comment_id) return e;
-            if (comment_revision === undefined && e.revision !== undefined) {
-              missingRevision = true;
-              return e;
-            }
-            if (
-              comment_revision !== undefined &&
-              e.revision !== undefined &&
-              comment_revision < e.revision
-            ) return e;
-            const existing = e.reactions ?? [];
-            if (existing.some((r) => r.id === reaction.id)) return e;
-            const sameActorIdx = existing.findIndex(
-              (r) =>
-                r.emoji === reaction.emoji &&
-                r.actor_type === reaction.actor_type &&
-                r.actor_id === reaction.actor_id,
-            );
-            const nextReactions =
-              sameActorIdx !== -1
-                ? existing.map((r, i) => (i === sameActorIdx ? reaction : r))
-                : [...existing, reaction];
-            return {
-              ...e,
-              revision: comment_revision ?? e.revision,
-              reactions: nextReactions,
-            };
-          }),
-        );
-        if (missingRevision) {
-          qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
-        }
-      },
-      [qc, issueId],
-    ),
-  );
-
-  useWSEvent(
-    "reaction:removed",
-    useCallback(
-      (payload: unknown) => {
-        const p = payload as ReactionRemovedPayload;
-        if (p.issue_id !== issueId) return;
-        let missingRevision = false;
-        qc.setQueryData<TLCache>(issueKeys.timeline(issueId), (old) =>
-          old?.map((e) => {
-            if (e.id !== p.comment_id) return e;
-            if (p.comment_revision === undefined && e.revision !== undefined) {
-              missingRevision = true;
-              return e;
-            }
-            if (
-              p.comment_revision !== undefined &&
-              e.revision !== undefined &&
-              p.comment_revision < e.revision
-            ) return e;
-            return {
-              ...e,
-              revision: p.comment_revision ?? e.revision,
-              reactions: (e.reactions ?? []).filter(
-                (r) =>
-                  !(
-                    r.emoji === p.emoji &&
-                    r.actor_type === p.actor_type &&
-                    r.actor_id === p.actor_id
-                  ),
-              ),
-            };
-          }),
-        );
-        if (missingRevision) {
-          qc.invalidateQueries({ queryKey: issueKeys.timeline(issueId) });
-        }
-      },
-      [qc, issueId],
-    ),
-  );
-
   // --- Mutation functions ---
+  const timelineRef = useRef(timeline);
+  useEffect(() => { timelineRef.current = timeline; }, [timeline]);
 
   // The comment saved, but a mention did not clearly trigger (blocked, or an
   // unknown/future status we must not assume succeeded). Warn instead of a
@@ -590,52 +500,6 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     [pinCommentAsync, t],
   );
 
-  // toggleReaction reads from refs/cache so its identity does not change with
-  // every WS event. Without this every memoized CommentCard down-tree would
-  // re-render on each timeline mutation, defeating the React.memo cost
-  // savings on long timelines (#1968). Optimistic toggles are written
-  // synchronously into the timeline cache by useToggleCommentReaction.
-  const timelineRef = useRef(timeline);
-  const qcRef = useRef(qc);
-  useEffect(() => {
-    timelineRef.current = timeline;
-  }, [timeline]);
-  useEffect(() => {
-    qcRef.current = qc;
-  }, [qc]);
-
-  const toggleReaction = useCallback(
-    async (commentId: string, emoji: string) => {
-      if (!userId) return;
-      const client = qcRef.current;
-      let entry: { reactions?: Reaction[] } | undefined = client
-        .getQueryData<TLCache>(issueKeys.timeline(issueId))
-        ?.find((e) => e.id === commentId);
-      if (!entry && typeof client.getQueriesData === "function") {
-        const threadCaches = client.getQueriesData<Comment[]>({
-          queryKey: [...issueKeys.timeline(issueId), "thread"],
-        });
-        for (const [, comments] of threadCaches) {
-          const match = comments?.find((c) => c.id === commentId);
-          if (match) {
-            entry = match;
-            break;
-          }
-        }
-      }
-      if (!entry) {
-        entry = timelineRef.current.find((e) => e.id === commentId);
-      }
-      const existing: Reaction | undefined = (entry?.reactions ?? []).find(
-        (r) =>
-          r.emoji === emoji &&
-          r.actor_type === "member" &&
-          r.actor_id === userId,
-      );
-      toggleCommentReaction({ commentId, emoji, existing, actorId: userId });
-    },
-    [userId, issueId, toggleCommentReaction],
-  );
 
   return {
     timeline,
@@ -658,6 +522,5 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
     deleteComment,
     toggleResolveComment,
     togglePinComment,
-    toggleReaction,
   };
 }

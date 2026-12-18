@@ -88,15 +88,7 @@ describe("bucketDiagnosticPath", () => {
   it("keeps pre-workspace routes intact", () => {
     expect(bucketDiagnosticPath("/login")).toBe("/login");
     expect(bucketDiagnosticPath("/workspaces/new")).toBe("/workspaces/new");
-    expect(bucketDiagnosticPath("/invitations")).toBe("/invitations");
     expect(bucketDiagnosticPath("/auth/callback")).toBe("/auth/callback");
-  });
-
-  it("templates the invitation id", () => {
-    expect(bucketDiagnosticPath("/invite/8db920bc-f982-4d38-95f3-56ec43cbefa8")).toBe(
-      "/invite/:id",
-    );
-    expect(bucketDiagnosticPath("/invite/plain-token")).toBe("/invite/:id");
   });
 
   it("drops query string and hash — they can carry resource ids", () => {
@@ -133,11 +125,6 @@ describe("route coverage stays in step with paths.ts", () => {
     const scoped = paths.workspace(SLUG) as unknown as Record<string, (...args: string[]) => string>;
     const global = {
       login: paths.login,
-      newWorkspace: paths.newWorkspace,
-      invite: paths.invite,
-      invitations: paths.invitations,
-      onboarding: paths.onboarding,
-      authCallback: paths.authCallback,
       root: paths.root,
     } as Record<string, (...args: string[]) => string>;
 

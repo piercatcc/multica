@@ -20,8 +20,8 @@ const userRef = vi.hoisted(() => ({
     name: "Alice",
     email: "alice@company.example",
     avatar_url: null,
-    onboarded_at: null,
-    onboarding_questionnaire: {},
+
+
     language: null,
     profile_description: "",
     timezone: null,
@@ -75,8 +75,8 @@ describe("GitIdentitySection", () => {
       name: "Alice",
       email: "alice@company.example",
       avatar_url: null,
-      onboarded_at: null,
-      onboarding_questionnaire: {},
+
+
       language: null,
       profile_description: "",
       timezone: null,

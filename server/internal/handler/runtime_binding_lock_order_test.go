@@ -20,7 +20,6 @@ func TestRuntimeBindingLocksWorkspaceBeforeRuntime(t *testing.T) {
 	}{
 		{entry: "user create", wantStatus: http.StatusCreated},
 		{entry: "user rebind", wantStatus: http.StatusOK},
-		{entry: "mika create", wantStatus: http.StatusCreated},
 		{entry: "builder create", wantStatus: http.StatusCreated},
 		{entry: "builder switch", wantStatus: http.StatusOK},
 	} {

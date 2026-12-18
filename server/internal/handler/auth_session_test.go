@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,7 +24,7 @@ func TestGetMeSessionFailures(t *testing.T) {
 		{"database unavailable", errors.New("connection refused"), http.StatusInternalServerError},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			h := newTestHandler(Config{})
+			h := &Handler{}
 			h.Queries = db.New(&mockDB{getUserErr: tt.err})
 			req := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 			req.Header.Set("X-User-ID", "00000000-0000-4000-8000-000000000001")
@@ -31,3 +32,14 @@ func TestGetMeSessionFailures(t *testing.T) {
 		})
 	}
 }
+
+type mockDB struct {
+	db.DBTX
+	getUserErr error
+}
+
+func (m *mockDB) QueryRow(context.Context, string, ...any) pgx.Row { return mockRow{err: m.getUserErr} }
+
+type mockRow struct{ err error }
+
+func (m mockRow) Scan(...any) error { return m.err }

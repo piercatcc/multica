@@ -40,11 +40,6 @@ import (
 )
 
 type TaskService struct {
-	// RecordMemberActivity enables the member_delegation_day ledger, which
-	// only feeds self-host telemetry. Off unless the server enables telemetry
-	// at startup, so DO_NOT_TRACK stops collection, not just delivery.
-	RecordMemberActivity bool
-
 	Queries   *db.Queries
 	TxStarter TxStarter
 	Hub       *realtime.Hub
@@ -80,14 +75,8 @@ type TaskService struct {
 	// stale dispatched task. It removes the unconditional reclaim UPDATE from
 	// idle claim polls while missing/error states preserve the DB fallback.
 	ReclaimCheck *ReclaimCheckCache
-	// Composio computes the per-task MCP overlay (Stage 3 of the Composio
-	// epic, MUL-3721) — the integration's "current user's connected apps
-	// → MCP session URL" hook called from each Enqueue* path. Optional: a
-	// nil ComposioOverlayBuilder turns the overlay step into a no-op so
-	// every Multica deployment that hasn't enabled Composio behaves
-	// exactly as before. Wired in router.go after composiointeg.NewService
-	// succeeds; the concrete type is *composio.Service.
-	Composio ComposioOverlayBuilder
+	// AppOverlay supplies per-task remote MCP and native app bindings.
+	AppOverlay AppOverlayBuilder
 	// QuickActions generates chat follow-up suggestions through the
 	// server-internal LLM layer. Optional: nil (or a disabled client) turns the
 	// whole feature off — no pending marker, no pills — which is the expected
@@ -112,24 +101,8 @@ type SourceContextObjectStore interface {
 	KeyFromURL(rawURL string) string
 }
 
-// ComposioOverlayBuilder is the seam TaskService uses to build the per-task
-// MCP overlay at enqueue time. Implemented by
-// internal/integrations/composio.Service.BuildTaskOverlay; tests provide an
-// inline fake so they don't have to spin a fake Composio SDK.
-//
-// Contract: a zero MCPOverlayResult means "no overlay for this run" — covers
-// all gates the implementation enforces (no owner / empty allowlist / empty
-// intersection with active connections / empty session URL). Any non-empty
-// MCPOverlay is the exact value to store in agent_task_queue.runtime_mcp_overlay;
-// ConnectedApps is non-secret metadata to store alongside it for daemon brief
-// injection. A non-nil error is surfaced to the caller but treated as
-// best-effort — failed overlay computation must not fail the enqueue.
-//
-// agent is passed by value so the builder can inspect OwnerID and
-// ComposioToolkitAllowlist without re-querying the DB; every enqueue path
-// already loaded the agent for runtime/archive checks, so passing it is
-// free and avoids a second GetAgent round-trip in the hot path.
-type ComposioOverlayBuilder interface {
+// AppOverlayBuilder resolves the requesting user’s available apps before enqueue.
+type AppOverlayBuilder interface {
 	BuildTaskOverlay(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) (runtimeapps.MCPOverlayResult, error)
 }
 
@@ -342,13 +315,13 @@ func (s *TaskService) BuildCommentTriggerSummary(ctx context.Context, workspaceI
 	return s.buildCommentTriggerSummary(ctx, workspaceID, commentID)
 }
 
-// BuildRuntimeMCPOverlayForMerge recomputes the Composio MCP overlay +
+// BuildRuntimeMCPOverlayForMerge recomputes the connected app MCP overlay +
 // connected-app metadata for (originatorUserID, agent), used when a merge
 // re-stamps a coalesced task's originator (MUL-4195 review must-fix #1). The
 // overlay is a pure function of (originator, agent); re-stamping it alongside
 // originator_user_id keeps the coalescing run's connected-app capabilities and
 // audit attribution consistent with the latest trigger comment's originator
-// instead of the task's original one. A Composio failure fails soft to empty
+// instead of the task's original one. A connected app failure fails soft to empty
 // (same as the enqueue path) so a transient hiccup never blocks the merge; an
 // overlay that cannot be sealed is returned as an error so the merge does not
 // replace the task's stored overlay with nothing.
@@ -397,26 +370,26 @@ type runtimeMCPOverlayData struct {
 	ConnectedApps json.RawMessage
 }
 
-// buildRuntimeMCPOverlay computes the optional per-task Composio MCP overlay.
+// buildRuntimeMCPOverlay computes the optional per-task connected app MCP overlay.
 // Enqueue paths call this BEFORE inserting the queued row so the daemon cannot
-// claim a task during the network round-trip to Composio and miss the overlay.
+// claim a task during the network round-trip to connected app and miss the overlay.
 //
-// A Composio failure is soft: the task runs without the overlay. An overlay
+// A connected app failure is soft: the task runs without the overlay. An overlay
 // that was built but cannot be sealed (the data key table holds keys, yet
 // none is loaded in this process) is returned as an error instead: storing
 // it in plaintext is not allowed, and dropping it would silently run the task
 // without the apps its originator connected. Callers fail the enqueue (the
 // error is retryable, see agentsecret.Retryable).
 func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUserID pgtype.UUID, agent db.Agent) (runtimeMCPOverlayData, error) {
-	if s == nil || s.Composio == nil {
+	if s == nil || s.AppOverlay == nil {
 		return runtimeMCPOverlayData{}, nil
 	}
-	if !featureflags.ComposioMCPAppsEnabled(ctx, s.FeatureFlags) {
+	if !featureflags.ConnectedAppsEnabled(ctx, s.FeatureFlags) {
 		return runtimeMCPOverlayData{}, nil
 	}
-	result, err := s.Composio.BuildTaskOverlay(ctx, originatorUserID, agent)
+	result, err := s.AppOverlay.BuildTaskOverlay(ctx, originatorUserID, agent)
 	if err != nil {
-		slog.Warn("runtime mcp overlay: BuildTaskOverlay failed; task will run without composio overlay",
+		slog.Warn("runtime mcp overlay: BuildTaskOverlay failed; task will run without app overlay",
 			"originator_user_id", util.UUIDToString(originatorUserID),
 			"agent_id", util.UUIDToString(agent.ID),
 			"error", err,
@@ -424,7 +397,7 @@ func (s *TaskService) buildRuntimeMCPOverlay(ctx context.Context, originatorUser
 		return runtimeMCPOverlayData{}, nil
 	}
 	if len(result.MCPOverlay) == 0 {
-		slog.Debug("runtime mcp overlay: no composio overlay for task",
+		slog.Debug("runtime mcp overlay: no app overlay for task",
 			"originator_user_id", util.UUIDToString(originatorUserID),
 			"agent_id", util.UUIDToString(agent.ID),
 		)
@@ -484,7 +457,7 @@ func (s *TaskService) resolveOriginatorFromTriggerComment(ctx context.Context, w
 // comment-triggered run. It performs the DB reads and hands the gathered facts
 // to the pure attribution.ClassifyComment rules so the classification stays
 // side-effect-free and unit-tested. The returned UserID is byte-identical to
-// the pre-MUL-4302 originator resolution, so authorization behavior (Composio
+// the pre-MUL-4302 originator resolution, so authorization behavior (connected app
 // overlay, canInvokeAgent A2A gate) is unchanged. workspaceID scopes the comment
 // lookup to the task's workspace (MUL-4252).
 //
@@ -941,26 +914,6 @@ func agentInSquad(ctx context.Context, q *db.Queries, squadID, agentID pgtype.UU
 	return err == nil && isMember
 }
 
-// RecordHumanDelegation notes that attr's member personally started an agent
-// run, for the self-host telemetry "delegating member" counts. Call it once the
-// run row (or the fold into a queued row) is committed, with the attribution
-// that row was written with. Runs that only inherit a human (retries, system
-// wakeups, delegation, autopilot) carry HumanAction=false and are skipped.
-//
-// Best-effort and outside any caller transaction: a failed write costs one
-// activity mark, never the run.
-func (s *TaskService) RecordHumanDelegation(ctx context.Context, attr attribution.Result) {
-	if s == nil || !s.RecordMemberActivity || s.Queries == nil || !attr.HumanAction || !attr.UserID.Valid {
-		return
-	}
-	if err := s.Queries.RecordMemberDelegationDay(ctx, db.RecordMemberDelegationDayParams{
-		UserID:  attr.UserID,
-		ActedAt: attr.HumanActedAt,
-	}); err != nil {
-		slog.Warn("record member delegation day failed", "error", err)
-	}
-}
-
 // OriginatorForIssueTask exposes resolveOriginatorForIssueTask to callers
 // outside the service package (the squad-leader access gate in the handler
 // layer) so the gate judges the top-of-chain human with the exact same
@@ -1299,7 +1252,7 @@ func (s *TaskService) EnqueueDeferredChannelIssueTask(ctx context.Context, issue
 
 // createDeferredChannelIssueTaskWithQueries inserts the inert media-gated task
 // through the caller's query handle. IssueService passes its transaction-bound
-// Queries so the issue and task become visible atomically. Composio is
+// Queries so the issue and task become visible atomically. connected app is
 // intentionally absent from the transaction-scoped service: the task cannot be
 // claimed while deferred, so the optional external overlay is hydrated after
 // commit without holding database locks across a network call.
@@ -1308,12 +1261,12 @@ func (s *TaskService) createDeferredChannelIssueTaskWithQueries(ctx context.Cont
 	return txService.enqueueIssueTask(ctx, issue, pgtype.UUID{}, false, "", pgtype.UUID{}, pgtype.UUID{}, pgtype.Timestamptz{Time: fireAt, Valid: true}, OriginDerived)
 }
 
-// hydrateDeferredChannelIssueTaskOverlay fills the optional Composio overlay
+// hydrateDeferredChannelIssueTaskOverlay fills the optional connected app overlay
 // after the issue+task transaction commits. The conditional update refuses to
 // overwrite a comment merge that won the post-commit race and already
 // re-attributed the task (with its own matching overlay).
 func (s *TaskService) hydrateDeferredChannelIssueTaskOverlay(ctx context.Context, task db.AgentTaskQueue) error {
-	if s == nil || s.Queries == nil || s.Composio == nil || !featureflags.ComposioMCPAppsEnabled(ctx, s.FeatureFlags) {
+	if s == nil || s.Queries == nil || s.AppOverlay == nil || !featureflags.ConnectedAppsEnabled(ctx, s.FeatureFlags) {
 		return nil
 	}
 	agent, err := s.Queries.GetAgent(ctx, task.AgentID)
@@ -1512,7 +1465,6 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 			"issue_id", util.UUIDToString(issue.ID),
 			"agent_id", util.UUIDToString(issue.AssigneeID),
 		)
-		s.RecordHumanDelegation(ctx, attr)
 		s.publishDeferredWorkflowHandoff(ctx, task)
 		return task, nil
 	}
@@ -1568,7 +1520,6 @@ func (s *TaskService) enqueueIssueTaskWithCommentPlan(ctx context.Context, issue
 		"agent_id", util.UUIDToString(issue.AssigneeID),
 		"force_fresh_session", forceFreshSession,
 	)
-	s.RecordHumanDelegation(ctx, attr)
 	if fireAt.Valid {
 		return task, nil
 	}
@@ -1722,7 +1673,6 @@ func (s *TaskService) enqueueMentionTaskWithCommentPlan(ctx context.Context, iss
 	}
 
 	slog.Info("mention task enqueued", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(issue.ID), "agent_id", util.UUIDToString(agentID), "is_leader_task", isLeader)
-	s.RecordHumanDelegation(ctx, attr)
 	if workflowHandoff {
 		s.publishDeferredWorkflowHandoff(ctx, task)
 		return task, nil
@@ -1959,7 +1909,6 @@ func (s *TaskService) enqueueQuickCreateTask(ctx context.Context, workspaceID, r
 	// cycle. Without this the user perceives "quick create never
 	// triggered" because the modal closes immediately and the task
 	// sits in 'queued' until the next sleepWithContextOrWakeup tick.
-	s.RecordHumanDelegation(ctx, attr)
 	s.NotifyTaskEnqueued(ctx, task)
 	return task, nil
 }
@@ -2405,12 +2354,6 @@ func (s *TaskService) enqueueChatTaskTx(
 
 // FinalizeChatTaskEnqueue performs only post-commit effects.
 func (s *TaskService) FinalizeChatTaskEnqueue(ctx context.Context, task db.AgentTaskQueue) {
-	// Every chat enqueue path stamps the message sender as a direct_human
-	// originator (DirectHumanRun); an unresolved sender is unattributed or
-	// owner_fallback and is skipped here.
-	if task.OriginatorSource.String == string(attribution.SourceDirectHuman) && !task.RetryOfTaskID.Valid {
-		s.RecordHumanDelegation(ctx, attribution.Result{UserID: task.OriginatorUserID, HumanAction: true})
-	}
 	if task.Status == "deferred" {
 		slog.Info("chat task deferred for channel media",
 			"task_id", util.UUIDToString(task.ID),
@@ -2605,7 +2548,7 @@ func (s *TaskService) sendDirectChatMessage(
 	submission *chatSubmission,
 	steer bool,
 ) (*DirectChatSendResult, error) {
-	// Build the per-task Composio overlay before the transaction — it can do
+	// Build the per-task connected app overlay before the transaction — it can do
 	// network I/O and must not run with a DB transaction open.
 	overlay, err := s.buildRuntimeMCPOverlay(ctx, initiatorUserID, agent)
 	if err != nil {
@@ -2853,7 +2796,6 @@ func (s *TaskService) sendDirectChatMessage(
 		"task_id", util.UUIDToString(out.Task.ID),
 		"chat_session_id", util.UUIDToString(session.ID),
 		"agent_id", util.UUIDToString(session.AgentID))
-	s.RecordHumanDelegation(ctx, attr)
 	// Notify only after commit. See EnqueueTaskForIssue for ordering rationale.
 	s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, out.Task)
 	s.NotifyTaskEnqueued(ctx, out.Task)
@@ -5025,27 +4967,21 @@ type TaskStartCapabilities struct {
 }
 
 // StartTask transitions a dispatched task to running.
-// Local agents manage issue status via the CLI; Qoder runs use guarded server transitions.
 func (s *TaskService) StartTask(ctx context.Context, taskID pgtype.UUID, capabilities ...TaskStartCapabilities) (*db.AgentTaskQueue, error) {
 	var offered TaskStartCapabilities
 	if len(capabilities) > 0 {
 		offered = capabilities[0]
 	}
 	var task db.AgentTaskQueue
-	var change *qoderIssueChange
+
 	err := s.runInTx(ctx, func(q *db.Queries) error {
 		var err error
 		task, err = q.StartAgentTaskWithSupplement(ctx, db.StartAgentTaskWithSupplementParams{TaskID: taskID, EnableTaskSupplement: offered.Supplement, EnableProcessCleanup: offered.ProcessCleanup})
-		if err != nil {
-			return err
-		}
-		change, err = syncQoderIssue(ctx, q, task, false)
 		return err
 	})
 	if err != nil {
 		return nil, fmt.Errorf("start task: %w", err)
 	}
-	s.publishQoderIssueChange(ctx, change)
 	s.taskStarted(ctx, task)
 	return &task, nil
 }
@@ -5067,7 +5003,7 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 	if err != nil {
 		return nil, fmt.Errorf("lock task start claim: %w", err)
 	}
-	var change *qoderIssueChange
+
 	replay := task.Status == "running"
 	if !replay {
 		var offered TaskStartCapabilities
@@ -5083,16 +5019,9 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 			return nil, fmt.Errorf("start claimed task: %w", err)
 		}
 	}
-	if !replay {
-		change, err = syncQoderIssue(ctx, qtx, task, false)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit task start: %w", err)
 	}
-	s.publishQoderIssueChange(ctx, change)
 	if !replay {
 		s.taskStarted(ctx, task)
 	}
@@ -5257,7 +5186,7 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 // terminal task is still an idempotent success but must not emit them again.
 func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgtype.UUID, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, bool, error) {
 	var task db.AgentTaskQueue
-	var change *qoderIssueChange
+
 	// chatAssistantMsg is the single assistant outcome row written for a chat
 	// task inside the completion transaction below. It is broadcast (chat:done)
 	// only after the transaction commits.
@@ -5281,10 +5210,6 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 			return err
 		}
 		task = t
-		change, err = syncQoderIssue(ctx, qtx, t, true)
-		if err != nil {
-			return err
-		}
 
 		// Atomic with the status flip: a crash between the two would leave a
 		// finished obligation looking pending forever.
@@ -5373,7 +5298,6 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 		return nil, false, fmt.Errorf("complete task: %w", err)
 	}
 
-	s.publishQoderIssueChange(ctx, change)
 	s.publishRequeuedChatTasks(ctx, queuedChat)
 	slog.Info("task completed", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskCompleted(ctx, task)
@@ -5755,7 +5679,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 	// SAME transaction as the fail (MUL-4351). Doing it atomically closes the
 	// window between the fail committing and the retry appearing during which a
 	// newer chat task could claim the now-idle session and jump ahead of the
-	// retry. The overlay build can do network I/O (Composio), so we resolve it
+	// retry. The overlay build can do network I/O (connected app), so we resolve it
 	// here — before the transaction — and only for retryable failures, so the
 	// common agent_error path skips this work entirely.
 	var (
@@ -5784,7 +5708,7 @@ func (s *TaskService) failTaskWithTransition(ctx context.Context, taskID pgtype.
 			}
 			if agent, aerr := s.Queries.GetAgent(ctx, parent.AgentID); aerr != nil {
 				// Best-effort: a missing overlay is not retry-fatal — the child
-				// simply runs without the Composio overlay.
+				// simply runs without the connected app overlay.
 				slog.Warn("fail task auto-retry: load agent for overlay failed",
 					"task_id", util.UUIDToString(taskID),
 					"agent_id", util.UUIDToString(parent.AgentID), "error", aerr)

@@ -65,19 +65,23 @@ func TestIssueViewChangedReachesOnlyMembersWhoCanSeeTheView(t *testing.T) {
 	}
 
 	private := create("private")
-	shared := create("workspace")
-	// Members who could see it must hear that it left.
-	update(shared, 1, map[string]any{"visibility": "private"})
-	update(shared, 2, map[string]any{"name": "Now mine"})
+	// A historical workspace view must never produce a workspace-wide event.
+	dbfx.Exec(t, "UPDATE issue_view SET visibility='workspace' WHERE id=$1", private.ID)
+	other := createSecondWorkspaceMember(t)
+	denied := httptest.NewRecorder()
+	req := newRequestAs(other, "PATCH", "/api/issue-views/"+private.ID, map[string]any{"expected_revision": 1, "name": "Not mine"})
+	h.UpdateIssueView(denied, withURLParam(req, "id", private.ID))
+	if denied.Code != http.StatusNotFound {
+		t.Fatalf("foreign update returned %d", denied.Code)
+	}
+	update(private, 1, map[string]any{"name": "Private update"})
 	remove(private)
 
 	want := []struct {
 		viewID, action, privateTo string
 	}{
 		{private.ID, "created", testUserID},
-		{shared.ID, "created", ""},
-		{shared.ID, "updated", ""},
-		{shared.ID, "updated", testUserID},
+		{private.ID, "updated", testUserID},
 		{private.ID, "deleted", testUserID},
 	}
 	if len(*got) != len(want) {

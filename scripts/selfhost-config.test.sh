@@ -40,7 +40,7 @@ tmp_env="$(mktemp)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -f "$tmp_env"; rm -rf "$tmp_dir"' EXIT
 sed 's/^FRONTEND_PORT=.*/FRONTEND_PORT=3100/' .env.example >"$tmp_env"
-printf '\nBACKEND_PORT=9100\nSMTP_FROM_EMAIL=multica@example.com\n' >>"$tmp_env"
+printf '\nBACKEND_PORT=9100\n' >>"$tmp_env"
 printf 'MULTICA_LLM_API_KEY=llm-key-from-env\nMULTICA_LLM_BASE_URL=http://gateway.example/v1\nMULTICA_LLM_DEFAULT_MODEL=model-from-env\nMULTICA_LLM_MAX_RETRIES=3\n' >>"$tmp_env"
 printf 'DATABASE_REPLICA_URL=postgres://reader:secret@replica.example.com:5432/multica?sslmode=require\nDATABASE_REPLICA_MAX_CONNS=12\nDATABASE_REPLICA_MIN_CONNS=1\nDATABASE_MAX_CONNS=50\n' >>"$tmp_env"
 
@@ -54,9 +54,7 @@ config="$(
 require_config "$config" 'published: "3100"'
 require_config "$config" 'published: "9100"'
 require_config "$config" 'FRONTEND_ORIGIN: http://localhost:3100'
-require_config "$config" 'GOOGLE_REDIRECT_URI: http://localhost:3100/auth/callback'
 require_config "$config" 'MULTICA_APP_URL: http://localhost:3100'
-require_config "$config" 'SMTP_FROM_EMAIL: multica@example.com'
 require_config "$config" 'MULTICA_DATABASE_STARTUP_TIMEOUT: 3m'
 require_config "$config" 'MULTICA_DATABASE_CONNECT_TIMEOUT: 5s'
 require_config "$config" 'MAINTENANCE_PORT: ""'
@@ -70,19 +68,10 @@ require_config "$config" 'DATABASE_REPLICA_URL: postgres://reader:secret@replica
 require_config "$config" 'DATABASE_REPLICA_MAX_CONNS: "12"'
 require_config "$config" 'DATABASE_REPLICA_MIN_CONNS: "1"'
 
-# Live doc co-editing is opt-in. Out of the box there is no collab service and
-# the backend has no collab URL, so docs save through the API instead of
-# waiting on a service that is not there. The two commented lines in
-# .env.example are the whole switch: the secret wires the backend, and the
-# profile starts the service.
-if grep -q '^  collab:' <<<"$config"; then
-  echo "The collab service must stay behind its profile by default"
+if grep -Eq '^  collab:|COLLAB_INTERNAL_URL' <<<"$config"; then
+  echo "The standalone API handles document saves."
   exit 1
 fi
-require_config "$config" 'COLLAB_INTERNAL_URL: ""'
-collab_env="$tmp_dir/.env.collab"
-sed 's/^# COLLAB_SECRET=$/COLLAB_SECRET=collab-secret-from-env/;s/^# COMPOSE_PROFILES=collab$/COMPOSE_PROFILES=collab/;s/^# FF_ISSUE_DESCRIPTION_LIVE=true$/FF_ISSUE_DESCRIPTION_LIVE=true/' \
-  "$tmp_env" >"$collab_env"
 # Feature flags reach the backend only when set: an empty FF_ value pins the
 # flag off (a kill switch then turns its feature off), so a flag
 # left unset must not appear in the container at all.
@@ -113,24 +102,6 @@ fi
 kill_switch_env="$tmp_dir/.env.kill-switch"
 sed 's/^# FF_LOCAL_SEARCH_INDEX=off$/FF_LOCAL_SEARCH_INDEX=off/' "$tmp_env" >"$kill_switch_env"
 require_env "$(backend_flags "$kill_switch_env")" 'FF_LOCAL_SEARCH_INDEX=off'
-collab_config="$(env -u COLLAB_SECRET -u COLLAB_INTERNAL_URL -u COMPOSE_PROFILES -u FF_ISSUE_DESCRIPTION_LIVE \
-  docker compose --env-file "$collab_env" -f docker-compose.selfhost.yml config --format json)"
-node -e '
-  const config = JSON.parse(process.argv[1]);
-  const backend = config.services.backend.environment;
-  const collab = config.services.collab;
-  if (!collab) throw new Error("COMPOSE_PROFILES=collab did not start the collab service");
-  const want = (label, actual, expected) => {
-    if (actual !== expected) throw new Error(`${label} = ${JSON.stringify(actual)}, want ${JSON.stringify(expected)}`);
-  };
-  want("backend COLLAB_INTERNAL_URL", backend.COLLAB_INTERNAL_URL, "http://collab:8095");
-  want("backend COLLAB_SECRET", backend.COLLAB_SECRET, "collab-secret-from-env");
-  want("collab COLLAB_SECRET", collab.environment.COLLAB_SECRET, "collab-secret-from-env");
-  want("collab MULTICA_API_URL", collab.environment.MULTICA_API_URL, "http://backend:8096");
-  want("collab image", collab.image, "ghcr.io/multica-ai/multica-collab:latest");
-  want("backend FF_ISSUE_DESCRIPTION_LIVE", backend.FF_ISSUE_DESCRIPTION_LIVE, "true");
-  if (collab.ports && collab.ports.length) throw new Error("collab must not publish a port; editors reach it through the backend");
-' "$collab_config"
 
 # The backend environment is an explicit allowlist, so a variable documented in
 # .env.example but missing here silently never reaches the container: the
@@ -150,14 +121,8 @@ require_config "$config" 'DATABASE_MIN_CONNS: ""'
 # into the backend environment is the whole change once that is settled.
 not_passed_to_backend="$(
   cat <<'EOF'
-ANALYTICS_DISABLED                   Cloud product analytics (PostHog); self-host ships no key and opts out of telemetry with DO_NOT_TRACK
-ANALYTICS_ENVIRONMENT                Cloud product analytics (PostHog)
-POSTHOG_API_KEY                      Cloud product analytics (PostHog)
-POSTHOG_HOST                         Cloud product analytics (PostHog)
-FF_BILLING_WORKSPACE_SUBSCRIPTIONS   needs multica-cloud billing, which self-host does not run
 CLOUDFRONT_PRIVATE_KEY_SECRET        Cloud reads the key from AWS Secrets Manager; it outranks CLOUDFRONT_PRIVATE_KEY and .env.example ships a default name, so passing it would break the key self-host does pass
 MULTICA_FEATURE_FLAGS_FILE           a path inside the container: set it in a compose override together with the mount; FF_ variables cover single flags
-MULTICA_APPS_SECRET_KEY              remote MCP apps run inside Connected Apps, which needs Composio; self-host does not configure Composio yet
 LOCAL_UPLOAD_DIR                     uploads must stay on the backend_uploads volume mounted at /app/data/uploads
 MULTICA_SERVER_URL                   the server only writes this name into agent setup commands; the daemon sets it
 MULTICA_WORKSPACE_ID                 the server only writes this name into agent setup commands; the daemon sets it
@@ -171,11 +136,7 @@ CHANNEL_WS_LEASE_TTL                 Redis channel lease timing; see CHANNEL_WS_
 INBOX_READ_CONCURRENCY               undecided: inbox read budget
 INBOX_READ_STATEMENT_TIMEOUT_MS      undecided: inbox read budget
 INBOX_READ_TIMEOUT_MS                undecided: inbox read budget
-RATE_LIMIT_AUTH                      undecided: auth rate limit
 RATE_LIMIT_AUTH_VERIFY               undecided: auth rate limit
-RATE_LIMIT_INVITATION_ACTOR_10M      undecided: invitation rate limit
-RATE_LIMIT_INVITATION_RECIPIENT_24H  undecided: invitation rate limit
-RATE_LIMIT_INVITATION_WORKSPACE_24H  undecided: invitation rate limit
 REALTIME_RELAY_MAINTENANCE_INTERVAL  undecided: realtime relay retention
 REALTIME_RELAY_REPLAY_GRACE          undecided: realtime relay retention
 REALTIME_RELAY_STREAM_MAXLEN         undecided: realtime relay retention
@@ -194,7 +155,7 @@ documented_vars="$tmp_dir/documented-vars"
 grep -oE '^(# )?[A-Z][A-Z0-9_]*=' .env.example | sed -E 's/^# //;s/=$//' | LC_ALL=C sort -u >"$documented_vars"
 server_literals="$tmp_dir/server-literals"
 grep -roE --include='*.go' --exclude='*_test.go' '"[A-Z][A-Z0-9_]*"' server |
-  grep -vE '^server/(cmd/multica|cmd/qoder-runtime|internal/daemon)/' |
+  grep -vE '^server/(cmd/multica|internal/daemon)/' |
   sed -E 's/^[^:]*:"//;s/"$//' | LC_ALL=C sort -u >"$server_literals"
 if ! grep -Fq 'EnvOverridePrefix = "FF_"' server/pkg/featureflag/config.go; then
   echo "server/pkg/featureflag no longer reads FF_ overrides by that prefix; this check"
@@ -206,7 +167,7 @@ server_read_vars="$tmp_dir/server-read-vars"
   LC_ALL=C comm -12 "$documented_vars" "$server_literals"
   grep '^FF_' "$documented_vars" || true
 } | LC_ALL=C sort -u >"$server_read_vars"
-for anchor in DATABASE_URL JWT_SECRET FF_ISSUE_DESCRIPTION_LIVE; do
+for anchor in DATABASE_URL JWT_SECRET FF_LOCAL_SEARCH_INDEX; do
   if ! grep -qx "$anchor" "$server_read_vars"; then
     echo "The server-read scan no longer finds $anchor; this check needs updating."
     exit 1
@@ -255,9 +216,7 @@ if [ -n "$stale" ]; then
 fi
 
 # Integration encryption keys are also checked from the server's side: each
-# secretbox.LoadKey() gates an integration that stays silently disabled when its
-# key is missing, and Telegram's key was once missing from .env.example as well
-# as from the compose file, which the check above cannot see.
+# secretbox.LoadKey() gates an integration that stays silently disabled when its key is missing.
 secret_keys="$(
   grep -rhoE --include='*.go' --exclude='*_test.go' 'secretbox\.LoadKey\("[A-Z0-9_]+"\)' server |
     sed -E 's/.*"([A-Z0-9_]+)".*/\1/' | sort -u
@@ -296,7 +255,6 @@ local_env="$(
       "FRONTEND_PORT=${FRONTEND_PORT}" \
       "FRONTEND_ORIGIN=${FRONTEND_ORIGIN}" \
       "MULTICA_APP_URL=${MULTICA_APP_URL}" \
-      "GOOGLE_REDIRECT_URI=${GOOGLE_REDIRECT_URI}" \
       "MULTICA_SERVER_URL=${MULTICA_SERVER_URL}" \
       "LOCAL_UPLOAD_BASE_URL=${LOCAL_UPLOAD_BASE_URL}" \
       "PLAYWRIGHT_BASE_URL=${PLAYWRIGHT_BASE_URL}"
@@ -307,7 +265,6 @@ require_env "$local_env" 'PORT=9100'
 require_env "$local_env" 'FRONTEND_PORT=3100'
 require_env "$local_env" 'FRONTEND_ORIGIN=http://localhost:3100'
 require_env "$local_env" 'MULTICA_APP_URL=http://localhost:3100'
-require_env "$local_env" 'GOOGLE_REDIRECT_URI=http://localhost:3100/auth/callback'
 require_env "$local_env" 'MULTICA_SERVER_URL=ws://localhost:9100/ws'
 require_env "$local_env" 'LOCAL_UPLOAD_BASE_URL=http://localhost:9100'
 require_env "$local_env" 'PLAYWRIGHT_BASE_URL=http://localhost:3100'
@@ -406,7 +363,7 @@ sub=""
 subidx=0
 for ((i = 0; i < ${#args[@]}; i++)); do
   case "${args[i]}" in
-  up | pull | port | version | logs | down | build)
+  up | pull | exec | port | version | logs | down | build)
     sub=${args[i]}
     subidx=$i
     break
@@ -426,12 +383,18 @@ process.stdin.on("data", (chunk) => (raw += chunk));
 process.stdin.on("end", () => {
   const config = JSON.parse(raw);
   for (const service of ["backend", "frontend"]) {
-    console.log(service + "=" + config.services[service].ports[0].published);
+    const app = config.services[service];
+    if (app.network_mode === "host" && app.ports?.length) process.exit(1);
+    console.log(service + "=" + (app.network_mode === "host" ? app.environment.PORT : app.ports[0].published));
   }
   console.log("postgres_password=" + config.services.postgres.environment.POSTGRES_PASSWORD);
   console.log("local_upload_base_url=" + (config.services.backend.environment.LOCAL_UPLOAD_BASE_URL ?? ""));
 });
 ' >>"$STUB_PUBLISHED_RECORD"
+  ;;
+exec)
+  service=${args[subidx + 2]}
+  grep "^${service}=" "$STUB_PUBLISHED_RECORD" | tail -n 1 | cut -d= -f2
   ;;
 port)
   service=${args[subidx + 1]}

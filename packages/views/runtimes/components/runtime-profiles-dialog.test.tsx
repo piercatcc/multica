@@ -336,12 +336,6 @@ describe("RuntimeProfilesDialog", () => {
       screen.getByRole("heading", { name: "New custom runtime" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Only Studio Mac will register this custom command.")).toBeInTheDocument();
-    expect(
-      screen.getByRole("link", { name: "View setup guide" }),
-    ).toHaveAttribute(
-      "href",
-      "https://multica.ai/docs/daemon-runtimes#custom-runtime-profiles",
-    );
     expect(screen.getByText("Step 1 of 2")).toBeInTheDocument();
     expect(
       screen.queryByText("Create your first custom runtime"),

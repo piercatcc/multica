@@ -74,7 +74,6 @@ function action(overrides: Partial<QuickAction> = {}): QuickAction {
     created_at: "",
     updated_at: "",
     target_name: "Lambda",
-    target_public: true,
     target_missing: false,
     ...overrides,
   };

@@ -9,7 +9,6 @@ import {
   FileQuestion,
   FileText,
   Folder,
-  Lock,
   Plus,
 } from "@multica/ui/icons";
 import { Button, buttonVariants } from "@multica/ui/components/ui/button";
@@ -42,19 +41,6 @@ export function DocsHomePage({
     tree.data?.docs.filter((d) => d.folderId === folderId) ?? [],
     "manual",
   );
-  const workspaceFolders = folderId
-    ? folders
-    : folders.filter((f) => f.visibility !== "private");
-  const workspaceDocs = folderId
-    ? docs
-    : docs.filter((d) => d.visibility !== "private");
-  const privateFolders = folderId
-    ? []
-    : folders.filter((f) => f.visibility === "private");
-  const privateDocs = folderId
-    ? []
-    : docs.filter((d) => d.visibility === "private");
-
   useWarmDocPage(docs[0]?.id ?? tree.data?.docs[0]?.id);
   const folder = folderId
     ? tree.data?.folders.find((f) => f.id === folderId)
@@ -158,7 +144,7 @@ export function DocsHomePage({
               type="button"
               size="sm"
               disabled={creatingDoc}
-              onClick={() => void newDoc(folder.id, folder.visibility)}
+              onClick={() => void newDoc(folder.id)}
             >
               <Plus aria-hidden="true" />
               {t(($) => $.actions.new_doc)}
@@ -171,7 +157,6 @@ export function DocsHomePage({
                 setForm({
                   kind: "folder",
                   parentId: folder.id,
-                  visibility: folder.visibility,
                 })
               }
             >
@@ -188,9 +173,6 @@ export function DocsHomePage({
     <div className="flex h-full min-h-0 flex-col">
       <PageHeader>
         <div className="flex min-w-0 items-center gap-2">
-          {folder?.visibility === "private" && (
-            <Lock className="size-3.5 shrink-0 text-faint-foreground" />
-          )}
           <TruncatedTooltip content={headerTitle} side="bottom" focusable>
             <h1 className="min-w-0 truncate text-body font-medium">
               {headerTitle}
@@ -205,30 +187,8 @@ export function DocsHomePage({
           <div className="mx-auto max-w-3xl space-y-6">
             {tree.isPending ? (
               t(($) => $.history.loading)
-            ) : folderId ? (
-              renderList(folders, docs)
             ) : (
-              <>
-                {(workspaceFolders.length > 0 || workspaceDocs.length > 0) && (
-                  <section>
-                    {privateFolders.length + privateDocs.length > 0 && (
-                      <h2 className="mb-1 px-3 text-caption font-medium text-muted-foreground">
-                        {t(($) => $.tree.section_workspace)}
-                      </h2>
-                    )}
-                    {renderList(workspaceFolders, workspaceDocs)}
-                  </section>
-                )}
-                {(privateFolders.length > 0 || privateDocs.length > 0) && (
-                  <section>
-                    <h2 className="mb-1 flex items-center gap-1.5 px-3 text-caption font-medium text-muted-foreground">
-                      <Lock className="size-3 text-faint-foreground" />
-                      <span>{t(($) => $.tree.section_private)}</span>
-                    </h2>
-                    {renderList(privateFolders, privateDocs)}
-                  </section>
-                )}
-              </>
+              renderList(folders, docs)
             )}
           </div>
         </div>

@@ -253,27 +253,6 @@
       "add_description": "Add description",
       "version": "Version",
       "no_versions": "No versions yet"
-    },
-    "access": {
-      "title": "Access",
-      "group_label": "Who can view this skill",
-      "choice": {
-        "workspace": "Everyone",
-        "members": "Specific members"
-      },
-      "label": {
-        "workspace": "Everyone in the workspace",
-        "members": "Specific members"
-      },
-      "picker_title": "Who can view",
-      "members_empty": "Only the creator and admins",
-      "members_count_one": "{{count}} member",
-      "members_count_other": "{{count}} members",
-      "edit": "Edit",
-      "members_note": "The creator and workspace admins can always view it. Agents keep using it.",
-      "toast_updated": "Access set to {{access}}",
-      "toast_failed": "Failed to update access",
-      "toast_disabled": "Limiting who can view a skill isn't available on this server."
     }
   },
   "create": {

@@ -189,8 +189,7 @@ type GetIssueViewParams struct {
 	WorkspaceID pgtype.UUID `json:"workspace_id"`
 }
 
-// Defense-in-depth: workspace_id is a SQL-layer tenant guard. Authorization
-// (owner vs shared) happens in the handler so unauthorized reads 404.
+// The handler checks ownership before returning the row.
 func (q *Queries) GetIssueView(ctx context.Context, arg GetIssueViewParams) (IssueView, error) {
 	row := q.db.QueryRow(ctx, getIssueView, arg.ID, arg.WorkspaceID)
 	var i IssueView
@@ -216,7 +215,7 @@ func (q *Queries) GetIssueView(ctx context.Context, arg GetIssueViewParams) (Iss
 const listAllIssueViewsForUser = `-- name: ListAllIssueViewsForUser :many
 SELECT id, workspace_id, owner_id, name, scope_type, scope_id, scope_variant, visibility, definition_version, query, display, revision, created_at, updated_at FROM issue_view
 WHERE workspace_id = $1
-  AND (owner_id = $2 OR visibility = 'workspace')
+  AND owner_id = $2
 ORDER BY created_at ASC
 LIMIT 500
 `
@@ -268,7 +267,7 @@ SELECT id, workspace_id, owner_id, name, scope_type, scope_id, scope_variant, vi
 WHERE workspace_id = $1
   AND scope_type = $2
   AND scope_id IS NOT DISTINCT FROM $4::uuid
-  AND (owner_id = $3 OR visibility = 'workspace')
+  AND owner_id = $3
 ORDER BY created_at ASC
 LIMIT 200
 `
@@ -280,9 +279,7 @@ type ListIssueViewsForUserParams struct {
 	ScopeID     pgtype.UUID `json:"scope_id"`
 }
 
-// One surface's selector list: the caller's own views plus workspace-shared
-// ones, for a single (scope_type, scope_id) container. scope_id is NULL for
-// workspace and my scopes, so compare NULL-safely.
+// Personal views in the selected scope. Workspace and my scopes have a NULL scope_id.
 // Hard response cap: the bar/panel are not built for more than this, and
 // every row carries full query/display JSON. The create quota keeps real
 // data far below it; the LIMIT is the abuse backstop.

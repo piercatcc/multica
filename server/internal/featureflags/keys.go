@@ -7,17 +7,11 @@ import (
 )
 
 const (
-	// BillingWorkspaceSubscriptions gates the workspace-scoped entitlement,
-	// Stripe Checkout, seat reconcile, and Billing Portal proxy surface. It is
-	// deliberately off by default so the main repository can ship before the
-	// managed cloud enables its matching billing.subscriptions capability.
+	// Preserve the existing deployment switch for subscription checks before
+	// workspace deletion, including deletion as part of account cleanup.
 	BillingWorkspaceSubscriptions = "billing_workspace_subscriptions"
-	// ComposioMCPApps gates the Composio app management UI and — together with
-	// the MUL-3963 permission_mode / invocation_targets access model it depends
-	// on — the aligned Private / Public-to picker in the agent create flow.
-	// The access model exists to gate Composio sharing, so the two ship on the
-	// same switch.
-	ComposioMCPApps = "composio_mcp_apps"
+	// ConnectedApps enables personal remote MCP and native app connections.
+	ConnectedApps = "connected_apps"
 	// PluginsV1 gates the user-facing Plugin catalog and lifecycle management
 	// APIs while the first product slice is dogfooded. It deliberately does not
 	// gate pinned Task/Run execution: disabling discovery and management must not
@@ -28,13 +22,6 @@ const (
 	// makes those endpoints answer 404, so clients stop syncing and search
 	// through the server again without a client release.
 	LocalSearchIndex = "local_search_index"
-	// IssueDescriptionLive lets people and agents edit an issue's description
-	// together in real time (MUL-9778), on the collaboration service Docs use.
-	// Off by default; FF_ISSUE_DESCRIPTION_LIVE=true turns it on where that
-	// service is configured. It is a GLOBAL switch. Turning it off sends
-	// editors back to saving through the API; sessions already open still
-	// save what was typed.
-	IssueDescriptionLive = "issue_description_live"
 	// DashboardHistory365d offers the 365-day range on the workspace dashboard
 	// (MUL-9490). On by default; FF_DASHBOARD_HISTORY_365D=off hides the range
 	// again if the year-long dashboard queries turn out too slow for a
@@ -75,8 +62,7 @@ const (
 )
 
 var frontendPublicFlags = []string{
-	BillingWorkspaceSubscriptions,
-	ComposioMCPApps,
+	ConnectedApps,
 	PluginsV1,
 }
 
@@ -84,8 +70,8 @@ func BillingWorkspaceSubscriptionsEnabled(ctx context.Context, flags *featurefla
 	return flags.IsEnabled(ctx, BillingWorkspaceSubscriptions, false)
 }
 
-func ComposioMCPAppsEnabled(ctx context.Context, flags *featureflag.Service) bool {
-	return flags.IsEnabled(ctx, ComposioMCPApps, false)
+func ConnectedAppsEnabled(ctx context.Context, flags *featureflag.Service) bool {
+	return flags.IsEnabled(ctx, ConnectedApps, false)
 }
 
 func PluginsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
@@ -94,10 +80,6 @@ func PluginsV1Enabled(ctx context.Context, flags *featureflag.Service) bool {
 
 func LocalSearchIndexEnabled(ctx context.Context, flags *featureflag.Service) bool {
 	return flags.IsEnabled(ctx, LocalSearchIndex, true)
-}
-
-func IssueDescriptionLiveEnabled(ctx context.Context, flags *featureflag.Service) bool {
-	return flags.IsEnabled(ctx, IssueDescriptionLive, false)
 }
 
 func DashboardHistory365dEnabled(ctx context.Context, flags *featureflag.Service) bool {

@@ -456,26 +456,19 @@ var issueCommentUnpinCmd = &cobra.Command{
 
 var issueSubscriberCmd = &cobra.Command{
 	Use:   "subscriber",
-	Short: "Work with issue subscribers",
-}
-
-var issueSubscriberListCmd = &cobra.Command{
-	Use:   "list <issue-id>",
-	Short: "List subscribers of an issue",
-	Args:  exactArgs(1),
-	RunE:  runIssueSubscriberList,
+	Short: "Manage your issue notifications",
 }
 
 var issueSubscriberAddCmd = &cobra.Command{
 	Use:   "add <issue-id>",
-	Short: "Subscribe a user or agent to an issue (defaults to the caller)",
+	Short: "Subscribe yourself to an issue",
 	Args:  exactArgs(1),
 	RunE:  runIssueSubscriberAdd,
 }
 
 var issueSubscriberRemoveCmd = &cobra.Command{
 	Use:   "remove <issue-id>",
-	Short: "Unsubscribe a user or agent from an issue (defaults to the caller)",
+	Short: "Unsubscribe yourself from an issue",
 	Args:  exactArgs(1),
 	RunE:  runIssueSubscriberRemove,
 }
@@ -696,7 +689,6 @@ func init() {
 	issueCommentCmd.AddCommand(issueCommentPinCmd)
 	issueCommentCmd.AddCommand(issueCommentUnpinCmd)
 
-	issueSubscriberCmd.AddCommand(issueSubscriberListCmd)
 	issueSubscriberCmd.AddCommand(issueSubscriberAddCmd)
 	issueSubscriberCmd.AddCommand(issueSubscriberRemoveCmd)
 
@@ -881,17 +873,10 @@ func init() {
 	issueSearchCmd.Flags().String("project", "", "Filter by project ID")
 	issueSearchCmd.Flags().String("output", "table", "Output format: table or json")
 
-	// issue subscriber list
-	issueSubscriberListCmd.Flags().String("output", "table", "Output format: table or json")
-
 	// issue subscriber add
-	issueSubscriberAddCmd.Flags().String("user", "", "Member or agent name to subscribe (fuzzy match; defaults to the caller)")
-	issueSubscriberAddCmd.Flags().String("user-id", "", "Member or agent UUID to subscribe (mutually exclusive with --user)")
 	issueSubscriberAddCmd.Flags().String("output", "json", "Output format: table or json")
 
 	// issue subscriber remove
-	issueSubscriberRemoveCmd.Flags().String("user", "", "Member or agent name to unsubscribe (fuzzy match; defaults to the caller)")
-	issueSubscriberRemoveCmd.Flags().String("user-id", "", "Member or agent UUID to unsubscribe (mutually exclusive with --user)")
 	issueSubscriberRemoveCmd.Flags().String("output", "json", "Output format: table or json")
 }
 
@@ -3888,48 +3873,6 @@ func runIssueSearch(cmd *cobra.Command, args []string) error {
 
 // Subscriber commands
 
-func runIssueSubscriberList(cmd *cobra.Command, args []string) error {
-	client, err := newAPIClient(cmd)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-
-	issueRef, err := resolveIssuePathRef(ctx, client, args[0])
-	if err != nil {
-		return fmt.Errorf("resolve issue: %w", err)
-	}
-
-	var subscribers []map[string]any
-	if err := client.GetJSON(ctx, "/api/issues/"+issueRef.ID+"/subscribers", &subscribers); err != nil {
-		return fmt.Errorf("list subscribers: %w", err)
-	}
-
-	output, _ := cmd.Flags().GetString("output")
-	if output == "json" {
-		return cli.PrintJSON(os.Stdout, subscribers)
-	}
-
-	actors := loadActorDisplayLookup(ctx, client)
-	headers := []string{"USER", "REASON", "CREATED"}
-	rows := make([][]string, 0, len(subscribers))
-	for _, s := range subscribers {
-		created := strVal(s, "created_at")
-		if len(created) >= 16 {
-			created = created[:16]
-		}
-		rows = append(rows, []string{
-			actors.actor(strVal(s, "user_type"), strVal(s, "user_id")),
-			strVal(s, "reason"),
-			created,
-		})
-	}
-	cli.PrintTable(os.Stdout, headers, rows)
-	return nil
-}
-
 func runIssueSubscriberAdd(cmd *cobra.Command, args []string) error {
 	return runIssueSubscriberMutation(cmd, args[0], "subscribe")
 }
@@ -3955,15 +3898,6 @@ func runIssueSubscriberMutation(cmd *cobra.Command, issueID, action string) erro
 	}
 
 	body := map[string]any{}
-	userName, _ := cmd.Flags().GetString("user")
-	uType, uID, hasUser, resolveErr := pickAssigneeFromFlags(ctx, client, cmd, "user", "user-id", memberOrAgentKinds)
-	if resolveErr != nil {
-		return fmt.Errorf("resolve user: %w", resolveErr)
-	}
-	if hasUser {
-		body["user_type"] = uType
-		body["user_id"] = uID
-	}
 
 	var result map[string]any
 	path := "/api/issues/" + issueRef.ID + "/" + action
@@ -3972,11 +3906,6 @@ func runIssueSubscriberMutation(cmd *cobra.Command, issueID, action string) erro
 	}
 
 	target := "caller"
-	if userName != "" {
-		target = userName
-	} else if hasUser {
-		target = loadActorDisplayLookup(ctx, client).actor(uType, uID)
-	}
 	if action == "subscribe" {
 		fmt.Fprintf(os.Stderr, "Subscribed %s to issue %s.\n", target, issueRef.Display)
 	} else {

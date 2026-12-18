@@ -280,12 +280,8 @@ func (r *RedisRelay) BroadcastToScope(scopeType, scopeID string, message []byte)
 func (r *RedisRelay) BroadcastToWorkspace(workspaceID string, message []byte) {
 	r.publish(ScopeWorkspace, workspaceID, "", message)
 }
-func (r *RedisRelay) SendToUser(userID string, message []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
-	r.publish(ScopeUser, userID, exclude, message)
+func (r *RedisRelay) SendToUser(userID string, message []byte) {
+	r.publish(ScopeUser, userID, "", message)
 }
 func (r *RedisRelay) Broadcast(message []byte) {
 	// Daemon broadcast — write to a special "global" stream so other nodes
@@ -685,15 +681,11 @@ func (d *DualWriteBroadcaster) BroadcastToWorkspace(workspaceID string, message 
 	d.BroadcastToScope(ScopeWorkspace, workspaceID, message)
 }
 
-func (d *DualWriteBroadcaster) SendToUser(userID string, message []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
+func (d *DualWriteBroadcaster) SendToUser(userID string, message []byte) {
 	id := ulid.Make().String()
 	frame := injectEventID(message, id)
-	d.local.fanoutUser(userID, frame, exclude, id)
-	_ = d.relay.PublishWithID(ScopeUser, userID, exclude, message, id)
+	d.local.fanoutUser(userID, frame, "", id)
+	_ = d.relay.PublishWithID(ScopeUser, userID, "", message, id)
 }
 
 func (d *DualWriteBroadcaster) Broadcast(message []byte) {

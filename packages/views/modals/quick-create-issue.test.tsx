@@ -12,18 +12,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 
 const mockQuickCreateIssue = vi.hoisted(() => vi.fn());
-type VoiceOptions = { insert: (text: string) => boolean; submit?: () => void };
-const voiceOptions = vi.hoisted(() => ({ last: null as VoiceOptions | null }));
-
-// Voice input has its own tests; here only its wiring to the editor matters.
-vi.mock("../voice", () => ({
-  useComposerVoice: (options: VoiceOptions) => {
-    voiceOptions.last = options;
-    return { rootRef: () => {}, onFocusCapture: () => {} };
-  },
-  VoiceDialogFooter: ({ children }: { children: ReactNode }) => children,
-  VoiceMicButton: () => null,
-}));
 const mockCreateCommentSubIssue = vi.hoisted(() => vi.fn());
 const mockSetLastActor = vi.hoisted(() => vi.fn());
 const mockCountActorCreate = vi.hoisted(() => vi.fn());
@@ -375,12 +363,6 @@ vi.mock("../editor", async () => {
       },
       uploadFile: runUpload,
       focus: vi.fn(),
-      insertText: (text: string) => {
-        valueRef.current += text;
-        setValue(valueRef.current);
-        onUpdate?.(valueRef.current);
-        return true;
-      },
       hasActiveUploads: () => inFlightRef.current > 0,
       // Placeholder rebuild contract: the real handle draws a card for an
       // upload the document is not showing and reports whether it landed.
@@ -538,34 +520,7 @@ describe("AgentCreatePanel", () => {
     expect(mockSetManual.mock.calls.some(([patch]) => "assigneeId" in patch)).toBe(false);
   });
 
-  it("selects Qoder agents without the daemon CLI version gate", () => {
-    mockRuntimesData.list = [{ id: "runtime-1", provider: "qoder_cloud", metadata: {} }];
-    mockQuickCreateStore.lastActorType = "agent";
-    mockQuickCreateStore.lastActorId = "agent-1";
-    mockSquadsData.list = [{ id: "squad-1", name: "Cloud Squad", leader_id: "agent-1", archived_at: null }];
-    renderPanel({ onClose: vi.fn(), isExpanded: false, setIsExpanded: vi.fn() });
-    expect(screen.getByRole("button", { name: /^Create$/i })).toBeEnabled();
-    expect(screen.queryByText(/daemon.*version/i)).not.toBeInTheDocument();
-    expect(screen.getAllByText("Bohan").length).toBeGreaterThan(0);
-    expect(pickerRow(/Cloud Squad/)).toBeInTheDocument();
-  });
 
-  it("blocks Qoder agents when the prompt references an attachment", () => {
-    mockRuntimesData.list = [{ id: "runtime-1", provider: "qoder_cloud", metadata: {} }];
-    mockQuickCreateStore.lastActorType = "agent";
-    mockQuickCreateStore.lastActorId = "agent-1";
-    const attachmentId = "019ec09d-6222-722b-bdfa-427b105d80be";
-    mockIssueDraftStore.draft.agent.prompt = `See ![shot](/api/attachments/${attachmentId}/download)`;
-    mockIssueDraftStore.draft.shared.attachments = [{
-      clientUploadId: attachmentId,
-      status: "uploaded",
-      filename: "shot.png",
-      attachment: { id: attachmentId, url: "https://cdn.example/shot.png", filename: "shot.png" },
-    } as never];
-    renderPanel({ onClose: vi.fn(), isExpanded: false, setIsExpanded: vi.fn() });
-    expect(screen.getByRole("button", { name: /^Create$/i })).toBeDisabled();
-    expect(screen.getByText(/can't read attachments/i)).toBeInTheDocument();
-  });
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -718,19 +673,6 @@ describe("AgentCreatePanel", () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("dictates into the prompt and lets voice send it to the agent", async () => {
-    renderPanel({ onClose: vi.fn(), isExpanded: false, setIsExpanded: vi.fn() });
-    act(() => {
-      expect(voiceOptions.last?.insert("fix the inbox")).toBe(true);
-    });
-    expect(mockSetAgent).toHaveBeenLastCalledWith({ prompt: expect.stringContaining("fix the inbox") });
-    act(() => voiceOptions.last?.submit?.());
-    await waitFor(() => {
-      expect(mockQuickCreateIssue).toHaveBeenCalledWith(
-        expect.objectContaining({ agent_id: "agent-1", prompt: expect.stringContaining("fix the inbox") }),
-      );
-    });
-  });
 
   it("reveals optional fields from the overflow and submits their values", async () => {
     const user = userEvent.setup();

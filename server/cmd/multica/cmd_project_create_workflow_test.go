@@ -6,6 +6,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 func TestProjectCreateWorkflowFlag(t *testing.T) {
@@ -70,7 +72,7 @@ func TestRunProjectCreateWorkflow(t *testing.T) {
 			t.Setenv("MULTICA_SERVER_URL", srv.URL)
 			t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
 			t.Setenv("MULTICA_TOKEN", "test-token")
-			cmd := newProjectCreateVisibilityTestCmd()
+			cmd := newProjectCreateWorkflowTestCmd()
 			cmd.Flags().String("workflow", "", "")
 			_ = cmd.Flags().Set("title", "Release")
 			if tt.set {
@@ -106,4 +108,14 @@ func TestRunProjectCreateWorkflow(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newProjectCreateWorkflowTestCmd() *cobra.Command {
+	cmd := &cobra.Command{Use: "create"}
+	for _, name := range []string{"title", "description", "status", "icon", "lead", "start-date", "due-date"} {
+		cmd.Flags().String(name, "", "")
+	}
+	cmd.Flags().StringArray("repo", nil, "")
+	cmd.Flags().String("output", "json", "")
+	return cmd
 }

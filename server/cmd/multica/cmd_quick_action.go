@@ -16,7 +16,6 @@ import (
 // multica quick-action {list|get|create|update|archive|restore|delete|run} —
 // workspace quick action presets ("who to call and what to say" on an issue).
 // See server/internal/handler/quick_action.go for the server contract:
-//   - public actions require workspace owner/admin and a publicly-invocable target;
 //   - private actions belong to their creator and may bind any target the creator can invoke;
 //   - targetless actions omit both assignee_type and assignee_id and post the prompt verbatim;
 //   - management writes (create/update/archive/restore/delete) require a human member.
@@ -37,7 +36,6 @@ type quickActionDTO struct {
 	CreatedAt     string  `json:"created_at"`
 	UpdatedAt     string  `json:"updated_at"`
 	TargetName    string  `json:"target_name,omitempty"`
-	TargetPublic  bool    `json:"target_public"`
 	TargetMissing bool    `json:"target_missing"`
 }
 
@@ -59,9 +57,7 @@ Actions can be addressed by full UUID, UUID prefix, or exact name
 (case-insensitive). Names prefer active actions when an archived action
 shares the same name.
 
-Creating, updating, archiving, restoring, and deleting quick actions require
-a human member (public actions require workspace owner/admin; private actions
-are personal to their creator).`,
+Only the creator can edit or delete their personal quick actions.`,
 }
 
 var quickActionListCmd = &cobra.Command{
@@ -86,11 +82,10 @@ var quickActionCreateCmd = &cobra.Command{
 
   multica quick-action create --name "Merge" --prompt "merge"
   multica quick-action create --name "Review" --agent Lambda --prompt-file ./review.md
-  multica quick-action create --name "Handoff" --squad JSquad --visibility private --prompt "Take over from here."
+  multica quick-action create --name "Handoff" --squad JSquad --prompt "Take over from here."
 
 Omit --agent and --squad to create a targetless action that posts the prompt
-without @mentioning anyone. Visibility defaults to private; pass --visibility public
-to share with the workspace (requires owner/admin and a publicly-invocable target).
+without @mentioning anyone. Actions are personal to their creator.
 
 ` + quickActionHumanOnlyNote,
 	Args: exactArgs(0),
@@ -175,7 +170,6 @@ func init() {
 	quickActionCreateCmd.Flags().Bool("allow-external-file", false, "Allow --prompt-file outside the current working directory")
 	quickActionCreateCmd.Flags().String("agent", "", "Target agent name or UUID (mutually exclusive with --squad)")
 	quickActionCreateCmd.Flags().String("squad", "", "Target squad name or UUID (mutually exclusive with --agent)")
-	quickActionCreateCmd.Flags().String("visibility", "private", "Visibility: private or public")
 
 	quickActionUpdateCmd.Flags().String("output", "table", "Output format: table or json")
 	quickActionUpdateCmd.Flags().String("name", "", "New name")
@@ -187,7 +181,6 @@ func init() {
 	quickActionUpdateCmd.Flags().String("agent", "", "Set target to an agent name or UUID")
 	quickActionUpdateCmd.Flags().String("squad", "", "Set target to a squad name or UUID")
 	quickActionUpdateCmd.Flags().Bool("clear-target", false, "Remove the configured target (make the action targetless)")
-	quickActionUpdateCmd.Flags().String("visibility", "", "New visibility: private or public")
 	quickActionUpdateCmd.Flags().String("status", "", "New status: active or archived")
 
 	quickActionArchiveCmd.Flags().String("output", "table", "Output format: table or json")
@@ -292,14 +285,13 @@ func formatQuickActionTarget(a quickActionDTO, fullID bool) string {
 }
 
 func printQuickActionTable(actions []quickActionDTO, fullID bool) {
-	headers := []string{"ID", "NAME", "TARGET", "VISIBILITY", "STATUS", "USES"}
+	headers := []string{"ID", "NAME", "TARGET", "STATUS", "USES"}
 	rows := make([][]string, 0, len(actions))
 	for _, a := range actions {
 		rows = append(rows, []string{
 			displayID(a.ID, fullID),
 			a.Name,
 			formatQuickActionTarget(a, fullID),
-			a.Visibility,
 			a.Status,
 			strconv.FormatInt(a.UseCount, 10),
 		})
@@ -314,21 +306,12 @@ func printQuickActionDetail(a quickActionDTO) {
 		fmt.Fprintf(os.Stdout, "Description: %s\n", a.Description)
 	}
 	fmt.Fprintf(os.Stdout, "Target:      %s\n", formatQuickActionTarget(a, true))
-	fmt.Fprintf(os.Stdout, "Visibility:  %s\n", a.Visibility)
 	fmt.Fprintf(os.Stdout, "Status:      %s\n", a.Status)
 	fmt.Fprintf(os.Stdout, "Uses:        %d\n", a.UseCount)
 	if a.LastUsedAt != nil && *a.LastUsedAt != "" {
 		fmt.Fprintf(os.Stdout, "Last Used:   %s\n", *a.LastUsedAt)
 	}
 	fmt.Fprintf(os.Stdout, "Prompt:\n%s\n", a.Prompt)
-}
-
-func validateQuickActionVisibilityFlag(v string) (string, error) {
-	normalized := strings.TrimSpace(v)
-	if normalized != "private" && normalized != "public" {
-		return "", fmt.Errorf("invalid --visibility %q; valid values: private, public", v)
-	}
-	return normalized, nil
 }
 
 func resolveQuickActionTargetFlags(
@@ -467,12 +450,6 @@ func runQuickActionCreate(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("--prompt, --prompt-file, or --prompt-stdin is required")
 	}
 
-	visibilityRaw, _ := cmd.Flags().GetString("visibility")
-	visibility, err := validateQuickActionVisibilityFlag(visibilityRaw)
-	if err != nil {
-		return err
-	}
-
 	client, err := newAPIClient(cmd)
 	if err != nil {
 		return err
@@ -486,9 +463,8 @@ func runQuickActionCreate(cmd *cobra.Command, _ []string) error {
 	}
 
 	body := map[string]any{
-		"name":       name,
-		"prompt":     prompt,
-		"visibility": visibility,
+		"name":   name,
+		"prompt": prompt,
 	}
 	if desc, _ := cmd.Flags().GetString("description"); desc != "" {
 		body["description"] = desc
@@ -537,14 +513,6 @@ func runQuickActionUpdate(cmd *cobra.Command, args []string) error {
 	if hasPrompt {
 		body["prompt"] = prompt
 	}
-	if cmd.Flags().Changed("visibility") {
-		v, _ := cmd.Flags().GetString("visibility")
-		normalized, err := validateQuickActionVisibilityFlag(v)
-		if err != nil {
-			return err
-		}
-		body["visibility"] = normalized
-	}
 	if cmd.Flags().Changed("status") {
 		v, _ := cmd.Flags().GetString("status")
 		v = strings.TrimSpace(v)
@@ -571,7 +539,7 @@ func runQuickActionUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	if len(body) == 0 {
-		return fmt.Errorf("no fields to update; use flags like --name, --description, --prompt, --agent, --squad, --clear-target, --visibility, or --status")
+		return fmt.Errorf("no fields to update; use flags like --name, --description, --prompt, --agent, --squad, --clear-target, or --status")
 	}
 
 	actions, err := fetchQuickActions(ctx, client, true)

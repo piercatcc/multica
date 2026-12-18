@@ -40,8 +40,6 @@ Run every command below in the **target backend container**. For example:
 ```bash
 # Compose; omit -T only when an interactive terminal is desired.
 docker compose -f docker-compose.selfhost.yml exec -T backend /app/maintenance status --job JOB_UUID
-# Kubernetes; select a backend pod from the intended release/namespace.
-kubectl exec -n NAMESPACE POD -c backend -- /app/maintenance status --job JOB_UUID
 ```
 
 Both forms inherit `MAINTENANCE_PORT` from the container. `--port 6061` can
@@ -49,7 +47,7 @@ explicitly select another configured loopback port. Use `create --help` or
 `run --help` to check that the deployed image includes the command. A successful
 `status` or `create` request confirms the listener is reachable; a connection
 error means configuration/listener startup must be checked before continuing.
-No public API token or kubectl port-forward is required. Container exec is a
+No public API token is required. Container exec is a
 privileged operational capability. Keep the attached exec session open until
 the command returns; this is not a background service.
 

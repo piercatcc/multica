@@ -1,6 +1,5 @@
 /**
- * Callout node schema and GFM Alert Markdown codec, without the React NodeView,
- * so the collaboration server can parse and serialize documents in Node.
+ * Callout node schema and GFM Alert Markdown codec, independent of the React NodeView.
  *
  * Canonical Markdown syntax (GitHub Flavored Alerts):
  *

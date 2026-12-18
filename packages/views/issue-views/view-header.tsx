@@ -90,7 +90,6 @@ import { DeleteViewDialog } from "./delete-view-dialog";
 import { BUILTIN_VIEW_ICON, useBuiltinViewLabel } from "./builtin-views";
 import { useIssueViewActions } from "./use-view-actions";
 import { ViewNameInput } from "./view-name-input";
-import { ViewVisibilityMenuItems } from "./view-visibility-menu-items";
 
 /** The page a header sits on; a saved view opened there replaces its title. */
 export type IssueViewHeaderBase =
@@ -417,7 +416,6 @@ export function IssueViewHeader({
                         <Link2 className="size-3.5" />
                         {t(($) => $.views.copy_link)}
                       </DropdownMenuItem>
-                      <ViewVisibilityMenuItems view={activeView} actions={actions} />
                     </DropdownMenuGroup>
                     <DropdownMenuSeparator />
                     <DropdownMenuGroup>
@@ -530,7 +528,6 @@ export function IssueViewHeader({
                 {activeView && canManage ? (
                   <SaveSplitButton
                     viewName={activeView.name}
-                    shared={activeView.visibility === "workspace"}
                     onSave={saveActive}
                     onSaveAsNew={saveAsNew}
                   />
@@ -742,12 +739,10 @@ function StarItem({ starred, onToggle }: { starred: boolean; onToggle: () => voi
 
 function SaveSplitButton({
   viewName,
-  shared,
   onSave,
   onSaveAsNew,
 }: {
   viewName: string;
-  shared: boolean;
   onSave: () => void;
   onSaveAsNew: () => void;
 }) {
@@ -774,7 +769,7 @@ function SaveSplitButton({
             <span className="flex flex-col gap-0.5">
               <span>{t(($) => $.views.save_to, { name: viewName })}</span>
               <span className={cn("text-caption text-muted-foreground")}>
-                {shared ? t(($) => $.views.save_to_hint_shared) : t(($) => $.views.save_to_hint_private)}
+                {t(($) => $.views.save_to_hint_private)}
               </span>
             </span>
           </DropdownMenuItem>

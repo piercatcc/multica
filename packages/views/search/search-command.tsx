@@ -4,7 +4,6 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { useQueryClient } from "@tanstack/react-query";
 import { motion } from "motion/react";
 import { useReducedMotion } from "@multica/core/appearance";
-import { useAuthStore } from "@multica/core/auth";
 import { ChevronRight, SearchIcon } from "@multica/ui/icons";
 import { UI_EASE_OUT } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
@@ -19,7 +18,6 @@ import { useWorkspaceId } from "@multica/core/hooks";
 import { prefetchIssuePage } from "@multica/core/issues/queries";
 import { useModalStore } from "@multica/core/modals";
 import { useIsGuest } from "@multica/core/permissions";
-import { useOptionalWS } from "@multica/core/realtime";
 import { createShortcutChord } from "@multica/core/shortcuts";
 import { useWorkspaceSlug } from "@multica/core/paths";
 import { isImeComposing } from "@multica/core/utils";
@@ -273,8 +271,6 @@ function PaletteFrame({
   const queryClient = useQueryClient();
   const wsId = useWorkspaceId();
   const guest = useIsGuest(wsId);
-  const ws = useOptionalWS();
-  const userId = useAuthStore((s) => s.user?.id ?? "");
   const entries = useCommandBarContextStore(selectCommandBarContexts);
   const contexts = useMemo(() => entries.map((entry) => entry.context), [entries]);
   const [rawQuery, setRawQuery] = useState("");
@@ -405,11 +401,11 @@ function PaletteFrame({
       if (issueId) {
         void prefetchIssuePage(queryClient, wsId, issueId, issueIdentifier, { runs: !guest });
       } else if (docId && !guest) {
-        prefetchDocData(queryClient, wsId, docId, { collabUrl: ws?.collabUrl, userId });
+        prefetchDocData(queryClient, wsId, docId);
       }
     }, PALETTE_PREFETCH_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [active, current, guest, queryClient, selected, userId, ws?.collabUrl, wsId]);
+  }, [active, current, guest, queryClient, selected, wsId]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     // cmdk's root handler intercepts Home/End for list navigation; stop

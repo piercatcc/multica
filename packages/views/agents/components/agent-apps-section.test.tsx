@@ -94,10 +94,8 @@ describe("AgentAppsSection", () => {
     expect(within(row("personal", "gmail")).queryByRole("button", { name: /Connect|Reconnect/ })).not.toBeInTheDocument();
     expect(row("personal", "googlecalendar")).toHaveTextContent("Not connected");
     expect(within(row("personal", "googlecalendar")).getByRole("button", { name: "Connect" })).toBeVisible();
-    expect(row("team", "sentry")).toHaveTextContent("Acts as the team account");
-    expect(within(row("team", "sentry")).queryByRole("button")).not.toBeInTheDocument();
-    expect(row("team", "posthog")).toHaveTextContent("Not connected");
-    expect(within(row("team", "posthog")).getByRole("button", { name: "Ask an admin" })).toBeVisible();
+    expect(row("team", "sentry")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask an admin" })).toBeNull();
   });
 
   it("opens the pre-connect notice for the viewer's own account", async () => {
@@ -108,29 +106,6 @@ describe("AgentAppsSection", () => {
     const dialog = await screen.findByRole("dialog", { name: "Connect Google Calendar" });
     expect(dialog).toHaveTextContent("Your own account");
     expect(api.requestTeamApp).not.toHaveBeenCalled();
-  });
-
-  it("asks an admin for a team account on behalf of this agent, then lets the asker withdraw", async () => {
-    vi.mocked(api.requestTeamApp).mockImplementation(async () => {
-      overview.team_requests = [{ toolkit_slug: "posthog", requested_by: ["me"], asked_by: ["me"], agent_ids: ["a1"], last_requested_at: "" }];
-    });
-    const user = userEvent.setup();
-    renderSection();
-    await screen.findByText("PostHog");
-    await user.click(within(row("team", "posthog")).getByRole("button", { name: "Ask an admin" }));
-    expect(api.requestTeamApp).toHaveBeenCalledWith("posthog", "a1");
-    await waitFor(() => expect(row("team", "posthog")).toHaveTextContent("Requested · admin notified"));
-    expect(within(row("team", "posthog")).getByRole("button", { name: "Withdraw" })).toBeVisible();
-    expect(toast.success).toHaveBeenCalled();
-  });
-
-  it("offers admins the team account instead of a request", async () => {
-    overview.can_manage = true;
-    const user = userEvent.setup();
-    renderSection();
-    await screen.findByText("PostHog");
-    await user.click(within(row("team", "posthog")).getByRole("button", { name: "Connect" }));
-    expect(await screen.findByRole("dialog", { name: "Connect PostHog" })).toHaveTextContent("A team account the whole workspace shares");
   });
 
   it("is read-only for someone who cannot edit the agent", async () => {
@@ -174,8 +149,6 @@ describe("AddAgentAppDialog", () => {
       apps: [
         { toolkit_slug: "gmail", account_scope: "personal", level: "write" },
         { toolkit_slug: "googlecalendar", account_scope: "personal", level: "write" },
-        { toolkit_slug: "sentry", account_scope: "team", level: "read" },
-        { toolkit_slug: "posthog", account_scope: "team", level: "write" },
         { toolkit_slug: "linear", account_scope: "personal", level: "write" },
       ],
     }));
@@ -183,17 +156,16 @@ describe("AddAgentAppDialog", () => {
     expect(toast.success).toHaveBeenCalledWith("Added Linear to Ops Assistant.");
   });
 
-  it("gives an admin's add the team account when the app is usually a team app", async () => {
+  it("uses a personal account even when the catalog recommends a team account", async () => {
     overview.can_manage = true;
     const user = userEvent.setup();
     renderSection();
     await screen.findByText("Gmail");
     await user.click(screen.getByRole("button", { name: "Add" }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText("Slack").closest("li")).toHaveTextContent("Usually a team account · Team account connected");
     await user.click(within(dialog).getByRole("button", { name: "Add Slack" }));
     await waitFor(() => expect(api.updateAgentApps).toHaveBeenCalledWith("a1", {
-      apps: expect.arrayContaining([{ toolkit_slug: "slack", account_scope: "team", level: "write" }]),
+      apps: expect.arrayContaining([{ toolkit_slug: "slack", account_scope: "personal", level: "write" }]),
     }));
   });
 

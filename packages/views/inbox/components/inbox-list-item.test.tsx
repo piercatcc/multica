@@ -74,7 +74,6 @@ vi.mock("./inbox-detail-label", () => ({
   InboxDetailLabel: () => null,
   useTypeLabels: () => ({
     autopilot_paused: "Autopilot paused",
-    autopilot_quota_exceeded: "Autopilot run limit reached",
   }),
 }));
 vi.mock("../../i18n", () => ({ useT: () => ({ t: () => "label" }) }));

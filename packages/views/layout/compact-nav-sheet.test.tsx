@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   setOpenMobile: vi.fn(),
 }));
 
+vi.mock("@multica/core/permissions", () => ({ useIsGuest: () => false }));
+vi.mock("@multica/core/paths", () => ({ useCurrentWorkspace: () => null }));
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ pathname: state.pathname }),
 }));

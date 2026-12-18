@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local development environments as named, listable, deletable objects.
 #
-#   make up                      # start this checkout's environment (api + collab + web)
+#   make up                      # start this checkout's environment (api + web)
 #   make up C=api,web,daemon     # pick the components
 #   make status                  # what is running, and is it mine
 #   make list                    # every environment on this machine
@@ -35,13 +35,12 @@ DEV_WORKSPACES_PARENT="${MULTICA_DEV_WORKSPACES_PARENT:-$HOME}"
 DEV_DESKTOP_APP_DATA="${MULTICA_DEV_DESKTOP_APP_DATA:-}"
 DEV_PROFILES_HOME="${MULTICA_DEV_PROFILES_HOME:-$HOME/.multica/profiles}"
 
-DEV_EMAIL="${MULTICA_DEV_EMAIL:-dev@localhost}"
-DEV_CODE_DEFAULT=888888
-WORKSPACE_NAME="${MULTICA_DEV_WORKSPACE_NAME:-Dev}"
-WORKSPACE_SLUG="${MULTICA_DEV_WORKSPACE_SLUG:-dev}"
+DEV_EMAIL=dev@localhost
+WORKSPACE_SLUG=dev
 
-ALL_COMPONENTS="api collab web daemon desktop"
-DEFAULT_COMPONENTS="api collab web"
+
+ALL_COMPONENTS="api web daemon desktop"
+DEFAULT_COMPONENTS="api web"
 
 # An agent runs with TMPDIR=/tmp/multica-task-<id>, deleted when the run ends.
 # Anything the Go toolchain builds there goes with it, so a binary started from
@@ -270,16 +269,6 @@ renderer_port_for_offset() {
   printf '%s' "$port"
 }
 
-collab_port_for_offset() {
-  printf '%s' $((14000 + $1))
-}
-
-# Where the api serves the collab service's callbacks (COLLAB_CALLBACK_ADDR):
-# a listener of its own, kept off the public port.
-collab_callback_port() {
-  printf '%s' $((${1:-$COLLAB_PORT} + 1000))
-}
-
 desktop_app_data_root() {
   if [ -n "$DEV_DESKTOP_APP_DATA" ]; then
     printf '%s' "$DEV_DESKTOP_APP_DATA"
@@ -399,20 +388,17 @@ EOF
 # are actually free — the registry alone cannot see a process started before
 # this tooling existed.
 allocate_offset() {
-  local dir=$1 self=${2:-} start i offset backend frontend renderer collab
+  local dir=$1 self=${2:-} start i offset backend frontend renderer
   start="$(path_offset "$dir")"
   for i in $(seq 0 999); do
     offset=$(((start + i) % 1000))
     backend=$((18080 + offset))
     frontend=$((13000 + offset))
     renderer="$(renderer_port_for_offset "$offset")"
-    collab="$(collab_port_for_offset "$offset")"
     offset_registered "$offset" "$self" && continue
     port_free "$backend" || continue
     port_free "$frontend" || continue
     port_free "$renderer" || continue
-    port_free "$collab" || continue
-    port_free "$(collab_callback_port "$collab")" || continue
     printf '%s' "$offset"
     return 0
   done
@@ -443,24 +429,6 @@ load_env_file() {
   . "$root/scripts/local-env.sh"
 }
 
-# The verification code has to be in the file BEFORE the backend starts: the
-# handler reads the variable at request time, but the process loads the file
-# once. Setting it here removes the start → edit → restart detour, and is what
-# makes `up` able to log itself in without a human reading a log for a code.
-ensure_dev_code() {
-  local file="$REPO_ROOT/$1" tmp
-  if grep -qE '^MULTICA_DEV_VERIFICATION_CODE=[0-9]{6}$' "$file"; then
-    return 0
-  fi
-  if grep -q '^MULTICA_DEV_VERIFICATION_CODE=' "$file"; then
-    tmp="$(mktemp)"
-    sed "s/^MULTICA_DEV_VERIFICATION_CODE=.*/MULTICA_DEV_VERIFICATION_CODE=$DEV_CODE_DEFAULT/" "$file" > "$tmp"
-    mv "$tmp" "$file"
-  else
-    printf '\nMULTICA_DEV_VERIFICATION_CODE=%s\n' "$DEV_CODE_DEFAULT" >> "$file"
-  fi
-  info "Set MULTICA_DEV_VERIFICATION_CODE=$DEV_CODE_DEFAULT in $1 (ignored when APP_ENV=production)."
-}
 
 set_env_value() {
   local file=$1 tmp
@@ -494,12 +462,11 @@ rewrite_env_ports() {
   set_env_value "$file" NEXT_PUBLIC_WS_URL "ws://localhost:${backend}/ws"
 }
 
-# `make` derives LOCAL_UPLOAD_BASE_URL and GOOGLE_REDIRECT_URI before the slot
+# `make` derives LOCAL_UPLOAD_BASE_URL before the slot
 # exists, so a first run inherits :8080 and :3000 whether the slot was
 # allocated or adopted from a generated .env.worktree.
 sync_slot_urls() {
   sync_local_url "$1" LOCAL_UPLOAD_BASE_URL "http://localhost:$2" '/?'
-  sync_local_url "$1" GOOGLE_REDIRECT_URI "http://localhost:$3/auth/callback" '/auth/callback'
 }
 
 # The key follows the slot only while it holds a bare localhost origin; an S3,
@@ -806,56 +773,12 @@ api_stale_reason() {
   return 0
 }
 
-# The API forwards editor WebSockets to collab and merges its own doc writes
-# through it, so it is pointed only at a collab this environment runs: one
-# that is down leaves every doc page waiting for a session before it gives up.
-# The API reads the setting once, at startup, so `start_api` records it in
-# api.collab and restarts an API launched with a different one.
-api_collab_file() { printf '%s/api.collab' "$STATE_DIR"; }
-
-api_collab_url() {
-  [ -n "${COLLAB_PORT:-}" ] || return 0
-  if component_selected collab || listener_belongs_to_component collab "$COLLAB_PORT"; then
-    printf 'http://localhost:%s' "$COLLAB_PORT"
-  fi
-  return 0
-}
-
-api_collab_reason() {
-  local recorded
-  recorded="$(cat "$(api_collab_file)" 2>/dev/null || true)"
-  [ "$recorded" != "$1" ] || return 0
-  if [ -n "$1" ]; then
-    printf 'is not connected to collab on :%s' "$COLLAB_PORT"
-  else
-    printf 'points at a collab service that is not running'
-  fi
-}
-
-# Signs editor tickets and authenticates the API and collab to each other.
-# Generated once per environment and kept with its state rather than in the env
-# file, where a self-hosted stack reading the same file would take it as the
-# switch that turns live editing on. A value set in the env file wins.
-collab_secret() {
-  local file="$STATE_DIR/collab.secret"
-  if [ -n "${COLLAB_SECRET:-}" ]; then
-    printf '%s' "$COLLAB_SECRET"
-    return 0
-  fi
-  if [ ! -s "$file" ]; then
-    (umask 077; node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("hex"))' > "$file")
-  fi
-  cat "$file"
-}
-
 start_api() {
-  local launched_at health waited=0 expected_commit fingerprint reason collab_url
+  local launched_at health waited=0 expected_commit fingerprint reason
   expected_commit="$(checkout_commit)"
-  collab_url="$(api_collab_url)"
   if health="$(health_json)" && [ -n "$health" ] && component_pid api >/dev/null; then
     if api_identity_matches "$health" "$expected_commit"; then
       reason="$(api_stale_reason)"
-      [ -n "$reason" ] || reason="$(api_collab_reason "$collab_url")"
       if [ -z "$reason" ]; then
         record_component_listener api "$BACKEND_PORT" >/dev/null \
           || die "The API listener changed while its identity was being verified. Refusing to reuse it."
@@ -883,17 +806,8 @@ Run 'make down' here first — a leftover instance answers /health with 200 and 
   # On Linux a non-dumpable process's /proc/<pid>/fd is root-only, so neither
   # lsof nor ss can name the api as the :$BACKEND_PORT listener, and the
   # ownership check below would stop every api it launches.
-  if [ -n "$collab_url" ]; then
-    launch_detached api env MULTICA_ALLOW_PROCESS_DUMP=1 \
-      COLLAB_INTERNAL_URL="$collab_url" COLLAB_SECRET="$(collab_secret)" \
-      COLLAB_CALLBACK_ADDR="127.0.0.1:$(collab_callback_port)" \
-      make -C "$REPO_ROOT" -s api-dev ENV_FILE="$ENV_FILE"
-  else
-    launch_detached api env MULTICA_ALLOW_PROCESS_DUMP=1 COLLAB_INTERNAL_URL= \
-      make -C "$REPO_ROOT" -s api-dev ENV_FILE="$ENV_FILE"
-  fi
+  launch_detached api env MULTICA_ALLOW_PROCESS_DUMP=1 make -C "$REPO_ROOT" -s api-dev ENV_FILE="$ENV_FILE"
   printf '%s %s\n' "$(cat "$(pid_file api)")" "$fingerprint" > "$(api_build_file)"
-  printf '%s\n' "$collab_url" > "$(api_collab_file)"
   info "api launching (pid $(cat "$(pid_file api)")), log: $(log_file api)"
 
   while [ "$waited" -lt 300 ]; do
@@ -973,62 +887,6 @@ start_web() {
   die "web never came up. Log: $(log_file web)"
 }
 
-collab_healthy() {
-  curl -sf --max-time 3 "http://localhost:${COLLAB_PORT}/health" >/dev/null 2>&1
-}
-
-# The CDN domain the API reports (Storage.CdnDomain): CLOUDFRONT_DOMAIN with
-# S3, otherwise the host of LOCAL_UPLOAD_BASE_URL. Collab needs the same value
-# to turn links to uploaded files into the same nodes the editor makes.
-collab_cdn_domain() {
-  if [ -n "${S3_BUCKET:-}" ]; then
-    printf '%s' "${CLOUDFRONT_DOMAIN:-}"
-    return 0
-  fi
-  node -e 'try { process.stdout.write(new URL(process.argv[1]).hostname); } catch {}' \
-    "${LOCAL_UPLOAD_BASE_URL:-http://localhost:${BACKEND_PORT}}"
-}
-
-# `tsx watch` restarts the service on every source change, so a running collab
-# of this environment is always current and is reused as it is.
-start_collab() {
-  local waited=0 listener
-  if listener_belongs_to_component collab "$COLLAB_PORT"; then
-    if collab_healthy && listener="$(record_component_listener collab "$COLLAB_PORT")"; then
-      ok "collab already running on :$COLLAB_PORT (pid $listener)"
-      return 0
-    fi
-    warn "collab on :$COLLAB_PORT is ours but not answering /health; restarting it."
-    stop_component collab
-  fi
-  if ! port_free "$COLLAB_PORT"; then
-    die "Port $COLLAB_PORT is busy: $(describe_port_owner "$COLLAB_PORT"). Run 'make down' here first."
-  fi
-
-  launch_detached collab env COLLAB_PORT="$COLLAB_PORT" COLLAB_SECRET="$(collab_secret)" \
-    MULTICA_API_URL="http://127.0.0.1:$(collab_callback_port)" MULTICA_CDN_DOMAIN="$(collab_cdn_domain)" \
-    make -C "$REPO_ROOT" -s collab-dev ENV_FILE="$ENV_FILE"
-  info "collab launching (pid $(cat "$(pid_file collab)")), log: $(log_file collab)"
-
-  while [ "$waited" -lt 120 ]; do
-    if collab_healthy; then
-      listener="$(record_component_listener collab "$COLLAB_PORT" || true)"
-      if [ -z "$listener" ]; then
-        stop_component collab
-        die "Collab on :$COLLAB_PORT is not descended from the process this environment launched."
-      fi
-      ok "collab serving ws://localhost:$COLLAB_PORT (pid $listener)"
-      return 0
-    fi
-    component_pid collab >/dev/null || { tail -20 "$(log_file collab)" | sed 's/^/    /' >&2; die "collab exited during startup. Log: $(log_file collab)"; }
-    sleep 2
-    waited=$((waited + 2))
-  done
-  die "collab never became healthy. Log: $(log_file collab)"
-}
-
-# send-code once, verify-code once. Repeated verify attempts lock the code out
-# and start returning 400 even when it is correct, so retrying is self-defeating.
 write_profile_config() {
   local config=$1 pat=$2 ws=$3
   mkdir -p "$PROFILE_DIR"
@@ -1044,105 +902,36 @@ EOF
   chmod 600 "$config"
 }
 
-ensure_credentials() {
+# Reuse a valid CLI credential, but always take the current workspace from
+# the server. A previous profile may point to another workspace.
+seed_dev_workspace() {
   local server="http://localhost:${BACKEND_PORT}" config="$PROFILE_DIR/config.json"
-  local code="${MULTICA_DEV_VERIFICATION_CODE:-$DEV_CODE_DEFAULT}"
-  local verify jwt pat ws
-
+  local pat="" session jwt pat_response list workspace
   if [ -f "$config" ]; then
     pat="$(json_field "$(cat "$config")" token || true)"
-    ws="$(json_field "$(cat "$config")" workspace_id || true)"
-    if [ -n "$pat" ] && curl -sf --max-time 5 "$server/api/me" -H "Authorization: Bearer $pat" >/dev/null 2>&1; then
-      WORKSPACE_ID="$ws"
-      DEV_TOKEN="$pat"
-      write_profile_config "$config" "$pat" "$ws"
-      ensure_onboarded
-      ok "CLI profile $PROFILE already authenticated"
-      return 0
-    fi
   fi
-
-  curl -sf -X POST "$server/auth/send-code" -H 'Content-Type: application/json' \
-    -d "{\"email\":\"${DEV_EMAIL}\"}" >/dev/null \
-    || die "send-code failed. Is MULTICA_DEV_VERIFICATION_CODE set and APP_ENV non-production?"
-
-  verify="$(curl -sS -X POST "$server/auth/verify-code" -H 'Content-Type: application/json' \
-    -d "{\"email\":\"${DEV_EMAIL}\",\"code\":\"${code}\"}")"
-  jwt="$(json_field "$verify" token || true)"
-  [ -n "$jwt" ] || die "verify-code failed: $verify
-Do not retry immediately — repeated attempts lock the code. Wait ~40s and re-run."
-
-  local pat_response
-  pat_response="$(curl -sS -X POST "$server/api/tokens" -H "Authorization: Bearer $jwt" \
-    -H 'Content-Type: application/json' -d '{"name":"dev-env","expires_in_days":365}')"
-  pat="$(json_field "$pat_response" token || true)"
-  [ -n "$pat" ] || die "Personal access token creation failed: $pat_response"
-
-  local ws_response
-  ws_response="$(curl -sS -X POST "$server/api/workspaces" -H "Authorization: Bearer $pat" \
-    -H 'Content-Type: application/json' \
-    -d "{\"name\":\"${WORKSPACE_NAME}\",\"slug\":\"${WORKSPACE_SLUG}\"}")"
-  ws="$(json_field "$ws_response" id || true)"
-  if [ -z "$ws" ]; then
-    ws="$(node -e '
-      let list;
-      try { list = JSON.parse(process.argv[1]); } catch { process.exit(1); }
-      const match = (Array.isArray(list) ? list : []).find(w => w.slug === process.argv[2]);
-      if (!match) process.exit(1);
-      process.stdout.write(match.id);
-    ' "$(curl -sS "$server/api/workspaces" -H "Authorization: Bearer $pat")" "$WORKSPACE_SLUG" 2>/dev/null || true)"
+  if [ -z "$pat" ] || ! curl --noproxy '*' -sf --max-time 5 "$server/api/me" -H "Authorization: Bearer $pat" >/dev/null; then
+    session="$(curl --noproxy '*' -fsS -X POST "$server/auth/local" -H 'X-Multica-Local: 1')" \
+      || die "Could not open the local account."
+    jwt="$(json_field "$session" token)"
+    [ -n "$jwt" ] || die "Missing local session."
+    pat_response="$(curl --noproxy '*' -fsS -X POST "$server/api/tokens" -H "Authorization: Bearer $jwt" \
+      -H 'Content-Type: application/json' -d '{"name":"dev-env","expires_in_days":365}')" \
+      || die "Could not create a local CLI token."
+    pat="$(json_field "$pat_response" token)"
+    [ -n "$pat" ] || die "Missing local CLI token."
   fi
-  [ -n "$ws" ] || die "Workspace creation failed: $ws_response"
-
-  write_profile_config "$config" "$pat" "$ws"
-  WORKSPACE_ID="$ws"
-  DEV_TOKEN="$pat"
-  ensure_onboarded
-  ok "Logged in as $DEV_EMAIL and wrote profile $PROFILE"
-}
-
-# A fresh user has onboarded_at = NULL and a browser login is bounced to
-# /onboarding, so the URL this script prints would not land in the app. The
-# server keeps the first completion time, so repeating this is harmless.
-ensure_onboarded() {
-  curl -sf --max-time 5 -X POST "http://localhost:${BACKEND_PORT}/api/me/onboarding/complete" \
-    -H "Authorization: Bearer $DEV_TOKEN" -H "X-Workspace-ID: $WORKSPACE_ID" \
-    -H 'Content-Type: application/json' \
-    -d "{\"completion_path\":\"skip_existing\",\"workspace_id\":\"$(json_escape "$WORKSPACE_ID")\"}" \
-    >/dev/null || warn "could not mark $DEV_EMAIL onboarded; the browser may open /onboarding"
-}
-
-# Every component set gets the same signed-in, onboarded workspace with issues
-# in it: Web, Playwright and scripts/dev-fixtures.mjs all start from the profile
-# token, and Desktop and the daemon sign in with it.
-seed_dev_workspace() {
-  ensure_credentials
-  ensure_fixture_issues
-}
-
-# A fresh workspace has no issues, so neither an issue page nor the dedicated
-# issue window has anything to open. Two are created once; a workspace that
-# already holds any issue is left as it is.
-ensure_fixture_issues() {
-  local server="http://localhost:${BACKEND_PORT}" list total entry status title
-  list="$(curl -sf --max-time 5 "$server/api/issues?limit=1" \
-    -H "Authorization: Bearer $DEV_TOKEN" -H "X-Workspace-ID: $WORKSPACE_ID" || true)"
-  total="$(json_field "$list" total || true)"
-  if [ -z "$total" ]; then
-    warn "could not list issues in workspace $WORKSPACE_SLUG; skipped the issue fixture"
-    return 0
-  fi
-  [ "$total" = 0 ] || return 0
-  for entry in "todo|Fixture: issue list and board" "in_progress|Fixture: dedicated issue window"; do
-    status="${entry%%|*}"
-    title="${entry#*|}"
-    curl -sf --max-time 5 -X POST "$server/api/issues" \
-      -H "Authorization: Bearer $DEV_TOKEN" -H "X-Workspace-ID: $WORKSPACE_ID" \
-      -H 'Content-Type: application/json' \
-      -d "{\"title\":\"$title\",\"status\":\"$status\",\"priority\":\"medium\",\"description\":\"Seeded by scripts/dev-env.sh so issue views have content.\"}" \
-      >/dev/null || { warn "failed to create fixture issue '$title'"; return 0; }
-  done
-  ok "seeded 2 issues in workspace $WORKSPACE_SLUG"
+  list="$(curl --noproxy '*' -fsS "$server/api/workspaces" -H "Authorization: Bearer $pat")" \
+    || die "Could not open the personal workspace."
+  workspace="$(node -e '
+    const rows = JSON.parse(process.argv[1]);
+    if (rows.length !== 1 || !rows[0].id || !rows[0].slug) process.exit(1);
+    process.stdout.write(JSON.stringify(rows[0]));
+  ' "$list")" || die "Expected exactly one personal workspace."
+  WORKSPACE_ID="$(json_field "$workspace" id)"
+  WORKSPACE_SLUG="$(json_field "$workspace" slug)"
+  write_profile_config "$config" "$pat" "$WORKSPACE_ID"
+  ok "Local profile $PROFILE ready"
 }
 
 daemon_status_json() {
@@ -1272,13 +1061,9 @@ start_desktop() {
   fi
 
   write_desktop_env_file
-  # Desktop's main process delivers MULTICA_DEV_AUTH_TOKEN to the renderer the
-  # way a browser login's deep link does, so the session is stored exactly as
-  # it is for a human. electron-vite turns REMOTE_DEBUGGING_PORT into
-  # --remote-debugging-port; turbo.json passes both through to the dev task.
+  # Desktop starts its own session through the main process.
   local launch_env=(env
-    DESKTOP_RENDERER_PORT="$DESKTOP_RENDERER_PORT" DESKTOP_APP_SUFFIX="$DESKTOP_APP_SUFFIX"
-    MULTICA_DEV_AUTH_TOKEN="$DEV_TOKEN")
+    DESKTOP_RENDERER_PORT="$DESKTOP_RENDERER_PORT" DESKTOP_APP_SUFFIX="$DESKTOP_APP_SUFFIX")
   [ -z "$DESKTOP_CDP_PORT" ] || launch_env+=(REMOTE_DEBUGGING_PORT="$DESKTOP_CDP_PORT")
   launch_detached desktop "${launch_env[@]}" \
     make -C "$REPO_ROOT" -s desktop-dev ENV_FILE="$ENV_FILE"
@@ -1428,7 +1213,6 @@ stop_component() {
 
   case "$name" in
     api) port="$BACKEND_PORT" ;;
-    collab) port="$COLLAB_PORT" ;;
     web) port="$FRONTEND_PORT" ;;
     desktop) port="$DESKTOP_RENDERER_PORT" ;;
   esac
@@ -1546,20 +1330,6 @@ component_state() {
         printf 'stopped|http://localhost:%s|' "$BACKEND_PORT"
       fi
       ;;
-    collab)
-      local listener
-      listener="$(port_listener_pid "$COLLAB_PORT")"
-      if [ -z "$listener" ]; then
-        printf 'stopped|ws://localhost:%s|' "$COLLAB_PORT"
-      elif ! listener_pid_belongs_to_component collab "$listener"; then
-        printf 'mismatch|ws://localhost:%s|listener pid %s is not owned by this environment' \
-          "$COLLAB_PORT" "$listener"
-      elif collab_healthy; then
-        printf 'running|ws://localhost:%s|pid %s' "$COLLAB_PORT" "$listener"
-      else
-        printf 'busy|ws://localhost:%s|pid %s is ours but not answering /health' "$COLLAB_PORT" "$listener"
-      fi
-      ;;
     web)
       local listener
       listener="$(port_listener_pid "$FRONTEND_PORT")"
@@ -1657,8 +1427,8 @@ print_status_json() {
   printf '{"name":"%s","dir":"%s","owner":"%s","created_at":"%s","ttl_hours":%s,"expires_at":"%s",' \
     "$(json_escape "$NAME")" "$(json_escape "$DIR")" "$(json_escape "$OWNER")" \
     "$(json_escape "$CREATED_AT")" "${TTL_HOURS:-0}" "$(json_escape "$EXPIRES_AT")"
-  printf '"backend_port":%s,"frontend_port":%s,"collab_port":%s,"desktop_renderer_port":%s,"desktop_cdp_port":%s,"workspace_slug":"%s","database":"%s","profile":"%s","env_file":"%s","logs":"%s","components":{' \
-    "$BACKEND_PORT" "$FRONTEND_PORT" "$COLLAB_PORT" "$DESKTOP_RENDERER_PORT" "${DESKTOP_CDP_PORT:-null}" \
+  printf '"backend_port":%s,"frontend_port":%s,"desktop_renderer_port":%s,"desktop_cdp_port":%s,"workspace_slug":"%s","database":"%s","profile":"%s","env_file":"%s","logs":"%s","components":{' \
+    "$BACKEND_PORT" "$FRONTEND_PORT" "$DESKTOP_RENDERER_PORT" "${DESKTOP_CDP_PORT:-null}" \
     "$(json_escape "$WORKSPACE_SLUG")" "$(json_escape "$DB_NAME")" "$(json_escape "$PROFILE")" \
     "$(json_escape "$ENV_FILE")" "$(json_escape "$LOG_DIR")"
   for comp in $ALL_COMPONENTS; do
@@ -1674,12 +1444,7 @@ print_status_json() {
 }
 
 print_handoff() {
-  local entrypoint live_docs
-  if [ -n "$(api_collab_url)" ]; then
-    live_docs="collab on :${COLLAB_PORT}, reached through the backend's /collab"
-  else
-    live_docs="off (collab is not running); docs save through the API"
-  fi
+  local entrypoint
   if component_selected web; then
     entrypoint="Open        http://localhost:${FRONTEND_PORT}/${WORKSPACE_SLUG}/issues"
   elif component_selected desktop; then
@@ -1698,11 +1463,10 @@ print_handoff() {
 ${C_GREEN}✓ Environment ready.${C_OFF}
 
   ${entrypoint}
-  Sign in     ${DEV_EMAIL}  ·  code ${MULTICA_DEV_VERIFICATION_CODE:-$DEV_CODE_DEFAULT}
-  Token       profile ${PROFILE} (onboarded, workspace /${WORKSPACE_SLUG})
+  Account     ${DEV_EMAIL} (automatic local sign-in)
+  Token       profile ${PROFILE} (workspace /${WORKSPACE_SLUG})
   Fixtures    make env-exec ARGS="-- node scripts/dev-fixtures.mjs all"
   Backend     http://localhost:${BACKEND_PORT}   (GET /health reports pid + commit + started_at)
-  Live docs   ${live_docs}
   Commit      $(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)
   Environment ${NAME}$( [ "${TTL_HOURS:-0}" != 0 ] && printf ' (expires %s)' "$EXPIRES_AT" )
 
@@ -1731,7 +1495,6 @@ bind_paths() {
   PROFILE_DIR="$DEV_PROFILES_HOME/$PROFILE"
   WORKSPACES_ROOT="${WORKSPACES_ROOT:-$DEV_WORKSPACES_PARENT/multica_workspaces_$PROFILE}"
   DESKTOP_RENDERER_PORT="${DESKTOP_RENDERER_PORT:-$(renderer_port_for_offset "$OFFSET")}"
-  COLLAB_PORT="${COLLAB_PORT:-$(collab_port_for_offset "$OFFSET")}"
   DESKTOP_APP_SUFFIX="${DESKTOP_APP_SUFFIX:-$NAME}"
   DESKTOP_USER_DATA_DIR="${DESKTOP_USER_DATA_DIR:-$(desktop_user_data_dir "$DESKTOP_APP_SUFFIX")}"
   DESKTOP_ENV_FILE="${DESKTOP_ENV_FILE:-$DIR/apps/desktop/.env.development.local}"
@@ -1756,7 +1519,6 @@ save_manifest() {
     write_manifest_value OFFSET "$OFFSET"
     write_manifest_value BACKEND_PORT "$BACKEND_PORT"
     write_manifest_value FRONTEND_PORT "$FRONTEND_PORT"
-    write_manifest_value COLLAB_PORT "$COLLAB_PORT"
     write_manifest_value DB_NAME "$DB_NAME"
     write_manifest_value DATABASE_URL "$DATABASE_URL"
     write_manifest_value PROFILE "$PROFILE"
@@ -1805,7 +1567,7 @@ cmd_up() {
     *) [ -z "$cdp_request" ] \
          || die "--cdp, --remote-debugging-port and --no-cdp need the desktop component (C=desktop)." ;;
   esac
-  # collab, web, daemon and desktop are all clients of the backend; selecting one
+  # web, daemon and desktop are all clients of the backend; selecting one
   # without api would produce an environment that cannot serve a single request.
   case " $requested " in *" api "*) ;; *) requested="api $requested" ;; esac
   COMPONENTS="$requested"
@@ -1824,7 +1586,7 @@ cmd_up() {
   local missing=() tool needed="node go curl"
   # pnpm is only required by the components that actually build JavaScript, so
   # `up C=api` works on a checkout that has never run an install.
-  if component_selected web || component_selected desktop || component_selected collab; then needed="$needed pnpm"; fi
+  if component_selected web || component_selected desktop; then needed="$needed pnpm"; fi
   for tool in $needed; do
     command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
   done
@@ -1846,7 +1608,6 @@ cmd_up() {
     fi
     info "Created $ENV_FILE"
   fi
-  ensure_dev_code "$ENV_FILE"
   load_env_file "$ENV_FILE"
 
   acquire_lock
@@ -1873,14 +1634,12 @@ cmd_up() {
     # A slot is adopted only when the registry does not hold it and both ports
     # are genuinely free; otherwise a fresh one is allocated and the env file is
     # rewritten, which is the whole point of allocating instead of computing.
-    local candidate_renderer candidate_collab
+    local candidate_renderer
     candidate_renderer="$(renderer_port_for_offset "$offset")"
-    candidate_collab="$(collab_port_for_offset "$offset")"
     if [ "$PORT" -lt 18080 ] || [ "$FRONTEND_PORT" -ne $((13000 + offset)) ] \
       || [ -n "$(slot_identity_problem "$offset" "$PORT" "$POSTGRES_DB" "${DATABASE_URL:-}")" ] \
       || offset_registered "$offset" || ! port_free "$PORT" \
-      || ! port_free "$FRONTEND_PORT" || ! port_free "$candidate_renderer" \
-      || ! port_free "$candidate_collab"; then
+      || ! port_free "$FRONTEND_PORT" || ! port_free "$candidate_renderer"; then
       if [ "$PORT" -ge 18080 ] && { offset_registered "$offset" || ! port_free "$PORT"; }; then
         warn "Slot $offset (port $PORT) is taken: $(describe_port_owner "$PORT"). Allocating another."
       fi
@@ -1902,7 +1661,6 @@ cmd_up() {
     PROFILE="dev-$(slugify "$(basename "$REPO_ROOT")")-${offset}"
     WORKSPACES_ROOT="$DEV_WORKSPACES_PARENT/multica_workspaces_$PROFILE"
     DESKTOP_RENDERER_PORT="$(renderer_port_for_offset "$offset")"
-    COLLAB_PORT="$(collab_port_for_offset "$offset")"
     DESKTOP_APP_SUFFIX="$NAME"
     DESKTOP_USER_DATA_DIR="$(desktop_user_data_dir "$DESKTOP_APP_SUFFIX")"
     DESKTOP_ENV_FILE="$REPO_ROOT/apps/desktop/.env.development.local"
@@ -1955,7 +1713,7 @@ cmd_up() {
   # sees the same values the registry recorded.
   export PORT="$BACKEND_PORT" FRONTEND_PORT DATABASE_URL POSTGRES_DB="$DB_NAME"
 
-  if [ ! -d "$REPO_ROOT/node_modules" ] && { component_selected web || component_selected desktop || component_selected collab; }; then
+  if [ ! -d "$REPO_ROOT/node_modules" ] && { component_selected web || component_selected desktop; }; then
     step "Dependencies"
     (cd "$REPO_ROOT" && pnpm install) || die "pnpm install failed."
   fi
@@ -1969,20 +1727,12 @@ cmd_up() {
 
   step "Components: $COMPONENTS"
   component_selected api && start_api
-  component_selected collab && start_collab
   seed_dev_workspace
   component_selected web && start_web
   component_selected daemon && start_daemon
   component_selected desktop && start_desktop
 
   print_handoff
-}
-
-# collab saves open docs through the API on its way out, so it stops first.
-stop_order() {
-  local comp
-  for comp in "$@"; do [ "$comp" != collab ] || printf 'collab '; done
-  for comp in "$@"; do [ "$comp" = collab ] || printf '%s ' "$comp"; done
 }
 
 cmd_down() {
@@ -2002,7 +1752,7 @@ cmd_down() {
   for comp in $requested; do
     case " $ALL_COMPONENTS " in *" $comp "*) ;; *) die "Unknown component '$comp'. Valid: $ALL_COMPONENTS" ;; esac
   done
-  for comp in $(stop_order $requested); do
+  for comp in $requested; do
     stop_component "$comp"
   done
   if [ "$requested" = "$ALL_COMPONENTS" ]; then
@@ -2033,7 +1783,7 @@ cmd_destroy() {
   export PORT="$BACKEND_PORT" FRONTEND_PORT DATABASE_URL POSTGRES_DB="$DB_NAME"
   step "Destroying $NAME"
   local comp desktop_stopped=1
-  for comp in $(stop_order $ALL_COMPONENTS); do
+  for comp in $ALL_COMPONENTS; do
     if ! stop_component "$comp"; then
       failures=$((failures + 1))
       [ "$comp" != desktop ] || desktop_stopped=0
@@ -2269,7 +2019,7 @@ usage() {
   cat <<'EOF'
 Local development environments: named, listable, deletable.
 
-  dev-env.sh up      [--components api,collab,web,daemon,desktop] [--all]
+  dev-env.sh up      [--components api,web,daemon,desktop] [--all]
                      [--name N] [--ephemeral] [--ttl HOURS]
                      [--cdp | --remote-debugging-port N | --no-cdp]
   dev-env.sh status  [name] [--json]
@@ -2279,12 +2029,11 @@ Local development environments: named, listable, deletable.
   dev-env.sh gc      [--dry-run]
   dev-env.sh exec    [name] -- <command> [args...]
 
-Components: api (Go backend), collab (live doc co-editing), web (Next.js),
+Components: api (Go backend), web (Next.js),
 daemon (agent daemon), desktop (Electron). Anything selected implies api.
-The default is api,collab,web. Without a running collab, docs save through
-the API instead of being edited live.
+The default is api,web. Docs save through the API.
 
-Every environment has an onboarded workspace with two issues, signed in
+Every environment opens the local account and personal workspace
 through its CLI profile; scripts/dev-fixtures.mjs adds chat, Agent Builder,
 wide-markdown issue content, a running agent task and a Work panel with
 notifications, pins and projects. desktop starts signed in. --cdp exposes a

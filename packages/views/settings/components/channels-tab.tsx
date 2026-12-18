@@ -11,7 +11,7 @@ import { useT } from "../../i18n";
 import { ChannelConnectDialog } from "./channel-connect-dialog";
 import { ChannelDisconnectDialog } from "./channel-disconnect-dialog";
 import { IntegrationChannelIcon } from "./integration-channel-icon";
-import { SettingsCard, SettingsSection, SettingsTab } from "./settings-layout";
+import { SettingsCard, SettingsTab } from "./settings-layout";
 import {
   CHANNEL_INTEGRATIONS,
   type ChannelIntegration,
@@ -166,30 +166,6 @@ export function ChannelsTab() {
           );
         })}
       </SettingsCard>
-      <SettingsSection title={t(($) => $.channels.permissions_title)}>
-        <SettingsCard>
-          <div className="flex flex-wrap justify-between gap-2 px-4 py-3 text-caption">
-            <span>
-              {t(($) => $.lark.section_title)},{" "}
-              {t(($) => $.slack.section_title)},{" "}
-              {t(($) => $.dingtalk.section_title)}
-            </span>
-            <span className="text-muted-foreground">
-              {t(($) => $.channels.owner_or_admin)}
-            </span>
-          </div>
-          <div className="flex flex-wrap justify-between gap-2 px-4 py-3 text-caption">
-            <span>
-              {t(($) => $.wecom.section_title)},{" "}
-              {t(($) => $.telegram.section_title)},{" "}
-              {t(($) => $.weixin.section_title)}
-            </span>
-            <span className="text-muted-foreground">
-              {t(($) => $.channels.admin_only)}
-            </span>
-          </div>
-        </SettingsCard>
-      </SettingsSection>
       <ChannelConnectDialog
         key={connecting ?? "closed"}
         agents={agents}

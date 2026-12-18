@@ -150,27 +150,6 @@ func TestRedisWebhookIPRateLimiter_HasSeparateBudgetFromTokenLimiter(t *testing.
 	}
 }
 
-func TestRedisSlidingWindowRateLimiter_SeparatesInvitationNamespaces(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	limits := InvitationRateLimits{
-		Actor:     SlidingWindowRateLimit{Limit: 1, Window: time.Minute},
-		Workspace: SlidingWindowRateLimit{Limit: 1, Window: time.Minute},
-		Recipient: SlidingWindowRateLimit{Limit: 1, Window: time.Minute},
-	}
-	limiters := NewRedisInvitationRateLimiters(rdb, limits)
-	ctx := context.Background()
-
-	if !limiters.Actor.Allow(ctx, "same-key") || limiters.Actor.Allow(ctx, "same-key") {
-		t.Fatal("actor limiter did not enforce its independent one-request budget")
-	}
-	if !limiters.Workspace.Allow(ctx, "same-key") {
-		t.Fatal("workspace limiter shared the actor Redis namespace")
-	}
-	if !limiters.Recipient.Allow(ctx, "same-key") {
-		t.Fatal("recipient limiter shared another invitation Redis namespace")
-	}
-}
-
 func TestRedisSlidingWindowRateLimiter_PreservesWebhookFailOpenAndExposesErrors(t *testing.T) {
 	rdb := newRedisTestClient(t)
 	limiter := NewRedisWebhookRateLimiter(rdb, WebhookRateLimit{Limit: 1, Window: time.Minute})

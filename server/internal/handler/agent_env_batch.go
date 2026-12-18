@@ -367,8 +367,7 @@ func (h *Handler) batchUpdateOneAgentEnv(r *http.Request, wsUUID pgtype.UUID, me
 }
 
 // finishBatchEnvPlan copies the plan into the result and decides the status.
-// A Qoder agent takes its credentials from the Qoder Agent and refuses custom
-// env at run time, so a change that would leave it with any is skipped.
+// Historical cloud agents cannot accept new environment secrets.
 func (h *Handler) finishBatchEnvPlan(r *http.Request, agent db.Agent, plan batchEnvPlan, result BatchAgentEnvResult) BatchAgentEnvResult {
 	result.Added = plan.added
 	result.Overwritten = plan.overwritten

@@ -38,14 +38,12 @@ test("app rail shows every space label whole, selected or not, in every language
   // An account of its own, so no stored language overrides the locale cookie.
   const api = new TestApiClient();
   const run = `${Date.now()}-${process.pid}`;
-  await api.login(`rail-labels-${run}@localhost`, "Rail labels test");
-  const workspace = await api.ensureWorkspace("Rail labels", `rail-labels-${run}`);
-  await api.markUserOnboarded();
+  await api.login();
+  const workspace = await api.ensureWorkspace();
   try {
     // loginAsDefault waits for the English "New Issue" label, which never
     // appears once the language changes.
     await page.addInitScript((token) => {
-      localStorage.setItem("multica_token", token);
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken()!);
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -89,6 +87,5 @@ test("app rail shows every space label whole, selected or not, in every language
 
     expect(problems).toEqual([]);
   } finally {
-    await api.deleteWorkspace();
   }
 });

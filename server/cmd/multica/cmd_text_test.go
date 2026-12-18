@@ -67,16 +67,6 @@ func TestTextFlagRequests(t *testing.T) {
 			stdin: true, file: true,
 		},
 		{
-			name: "workspace create description", args: []string{"workspace", "create", "--name", "text fixture", "--slug", "text-fixture"},
-			method: "POST", path: "/api/workspaces", flag: "description", field: "description",
-			stdin: true,
-		},
-		{
-			name: "workspace create context", args: []string{"workspace", "create", "--name", "text fixture", "--slug", "text-fixture"},
-			method: "POST", path: "/api/workspaces", flag: "context", field: "context",
-			stdin: true,
-		},
-		{
 			name: "workspace update description", args: []string{"workspace", "update", issueID, "--name", "text fixture"},
 			method: "PATCH", path: "/api/workspaces/" + issueID, flag: "description", field: "description",
 			stdin: true,
@@ -163,12 +153,6 @@ func TestTextFlagRequests(t *testing.T) {
 				cases = append(cases, textCase{
 					name: "external file allowed", flags: []string{"--" + command.flag + "-file", "../outside.txt", "--allow-external-file"},
 					want: strings.TrimSuffix(mixed, "\n"),
-				})
-			}
-			if strings.HasPrefix(command.name, "workspace create") {
-				cases = append(cases, textCase{
-					name: "dual stdin", flags: []string{"--description-stdin", "--context-stdin"},
-					stdin: mixed, wantError: "cannot be combined",
 				})
 			}
 			for _, tc := range cases {

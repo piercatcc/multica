@@ -5,12 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
-
-	"github.com/multica-ai/multica/server/internal/middleware"
-	"github.com/multica-ai/multica/server/internal/util"
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 const leakedMcpConfig = `{"mcpServers":{"x":{"env":{"API_KEY":"sk-secret"}}}}`
@@ -53,54 +48,25 @@ func TestDeleteAgentRuntime_ConflictRedactsOtherMembersAgents(t *testing.T) {
 	}
 }
 
-// Mika is one agent per workspace, owned by whoever provisioned it. Another
-// member getting the existing Mika back must not see the owner's MCP config,
-// the same as GET /api/agents/{id}.
-func TestCreateMikaAgent_ExistingAgentRedactsOwnerSecretsForOtherMembers(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	cleanupMika(t)
+func addSecondWorkspaceMember(t *testing.T, email string) string {
+	t.Helper()
+	ctx := context.Background()
 
-	owner := createMika(t, map[string]any{"runtime_id": handlerTestRuntimeID(t), "language": "en"})
-	if owner.Code != http.StatusCreated {
-		t.Fatalf("provision mika: expected 201, got %d: %s", owner.Code, owner.Body.String())
+	var userID string
+	if err := testPool.QueryRow(ctx, `
+		INSERT INTO "user" (name, email) VALUES ('Second Member', $1) RETURNING id
+	`, email).Scan(&userID); err != nil {
+		t.Fatalf("create second member: %v", err)
 	}
-	mika := decodeMika(t, owner)
 	t.Cleanup(func() {
-		testPool.Exec(context.Background(), `DELETE FROM chat_session WHERE creator_id = $1`, testUserID)
+		testPool.Exec(context.Background(), `DELETE FROM chat_session WHERE creator_id = $1`, userID)
+		testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, userID)
 	})
-	if _, err := testPool.Exec(context.Background(), `UPDATE agent SET mcp_config = $2 WHERE id = $1`, mika.ID, leakedMcpConfig); err != nil {
-		t.Fatalf("set mcp_config: %v", err)
-	}
 
-	memberID := addSecondWorkspaceMember(t, "mika-redact-member@multica.test")
-	// createMikaAs stamps the workspace owner's member row; use the caller's own.
-	memberRow, err := testHandler.Queries.GetMemberByUserAndWorkspace(context.Background(), db.GetMemberByUserAndWorkspaceParams{
-		UserID:      util.MustParseUUID(memberID),
-		WorkspaceID: util.MustParseUUID(testWorkspaceID),
-	})
-	if err != nil {
-		t.Fatalf("load member row: %v", err)
+	if _, err := testPool.Exec(ctx, `
+		INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')
+	`, testWorkspaceID, userID); err != nil {
+		t.Fatalf("add second member: %v", err)
 	}
-	req := newRequestAs(memberID, "POST", "/api/agents/mika", map[string]any{"runtime_id": handlerTestRuntimeID(t), "language": "en"})
-	req = req.WithContext(middleware.SetMemberContext(req.Context(), testWorkspaceID, memberRow))
-	joined := httptest.NewRecorder()
-	testHandler.CreateMikaAgent(joined, req)
-	if joined.Code != http.StatusOK {
-		t.Fatalf("second member: expected 200, got %d: %s", joined.Code, joined.Body.String())
-	}
-	got := decodeMika(t, joined)
-	if len(got.McpConfig) != 0 && string(got.McpConfig) != "null" {
-		t.Fatalf("mika mcp_config for another member = %s, want it redacted", got.McpConfig)
-	}
-	if !got.McpConfigRedacted {
-		t.Fatal("mika response for another member must flag mcp_config as redacted")
-	}
-
-	// The owner still gets their own config back.
-	again := decodeMika(t, createMika(t, map[string]any{"runtime_id": handlerTestRuntimeID(t), "language": "en"}))
-	if !strings.Contains(string(again.McpConfig), "sk-secret") {
-		t.Fatalf("owner mcp_config = %s, want their own config", again.McpConfig)
-	}
+	return userID
 }

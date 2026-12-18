@@ -21,7 +21,6 @@ import { TruncatedTooltip } from "@multica/ui/components/common/truncated-toolti
 import { AppLink } from "../../navigation";
 import { HealthIcon } from "../../runtimes/components/shared";
 import { availabilityConfig } from "../presence";
-import { VisibilityBadge } from "./visibility-badge";
 import { useT } from "../../i18n";
 
 interface AgentProfileCardProps {
@@ -91,7 +90,6 @@ export function AgentProfileCard({ agentId }: AgentProfileCardProps) {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <p className="truncate text-body font-semibold">{agent.name}</p>
-            {!isArchived && <VisibilityBadge value={agent.visibility} compact />}
             {isArchived && (
               <span className="rounded-md bg-muted px-1.5 py-0.5 text-micro font-medium text-muted-foreground">
                 {t(($) => $.row.archived)}

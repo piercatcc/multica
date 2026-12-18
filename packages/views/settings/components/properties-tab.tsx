@@ -146,7 +146,7 @@ export function PropertiesTab() {
       title={t(($) => $.properties.title)}
       scope="workspace"
     >
-      {currentMember && !canManage ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+      {currentMember && !canManage ? <SettingsReadOnlyNotice /> : null}
       <div className="space-y-5">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="relative w-full sm:max-w-sm">

@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
-	"github.com/multica-ai/multica/server/internal/integrations/slack"
 	"github.com/multica-ai/multica/server/internal/util"
 )
 
@@ -114,11 +113,11 @@ func taskActorReq(target, taskID string) *http.Request {
 	return req
 }
 
-func withSlackHistory(t *testing.T, r ChatChannelHistoryReader) {
+func withChannelHistory(t *testing.T, r ChatChannelHistoryReader) {
 	t.Helper()
-	orig := testHandler.SlackHistory
-	testHandler.SlackHistory = r
-	t.Cleanup(func() { testHandler.SlackHistory = orig })
+	orig := testHandler.ChannelHistory
+	testHandler.ChannelHistory = r
+	t.Cleanup(func() { testHandler.ChannelHistory = orig })
 }
 
 func TestGetChatChannelHistory_Success(t *testing.T) {
@@ -134,7 +133,7 @@ func TestGetChatChannelHistory_Success(t *testing.T) {
 		},
 		NextCursor: "100",
 	}}
-	withSlackHistory(t, fake)
+	withChannelHistory(t, fake)
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatChannelHistory(w, taskActorReq("/api/chat/history?limit=10", taskID))
@@ -163,7 +162,7 @@ func TestGetChatThread_CurrentThread(t *testing.T) {
 	}
 	taskID := newChatHistoryTask(t, true)
 	fake := &fakeChatHistoryReader{page: channel.HistoryPage{ChannelType: "slack", ThreadID: "50.0", Messages: []channel.HistoryMessage{{ID: "50.0", TS: "50.0", Text: "root"}}}}
-	withSlackHistory(t, fake)
+	withChannelHistory(t, fake)
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatThread(w, taskActorReq("/api/chat/thread", taskID))
@@ -185,7 +184,7 @@ func TestGetChatThread_ByID(t *testing.T) {
 	}
 	taskID := newChatHistoryTask(t, true)
 	fake := &fakeChatHistoryReader{page: channel.HistoryPage{ChannelType: "slack", ThreadID: "70.0"}}
-	withSlackHistory(t, fake)
+	withChannelHistory(t, fake)
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatThread(w, taskActorReq("/api/chat/thread?id=70.0", taskID))
@@ -207,7 +206,7 @@ func TestGetChatHistory_NoSlackBindingFallsBackToTranscript(t *testing.T) {
 		t.Skip("requires test database")
 	}
 	taskID := newChatHistoryTask(t, true)
-	withSlackHistory(t, &fakeChatHistoryReader{err: slack.ErrNoSlackSession})
+	withChannelHistory(t, &fakeChatHistoryReader{err: errNoChannelSession})
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatChannelHistory(w, taskActorReq("/api/chat/history", taskID))
@@ -234,7 +233,7 @@ func TestGetChatHistory_NoSlackBindingReadsStoredTranscript(t *testing.T) {
 	agentID := createHandlerTestAgent(t, "ChatHistoryTranscriptAgent", []byte("[]"))
 	sessionID := createHandlerTestChatSession(t, agentID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, &fakeChatHistoryReader{err: slack.ErrNoSlackSession})
+	withChannelHistory(t, &fakeChatHistoryReader{err: errNoChannelSession})
 
 	base := time.Date(2026, 8, 10, 1, 0, 0, 0, time.UTC)
 	insertChatVisibilityMessage(t, sessionID, "first user turn", "message", true, base)
@@ -274,7 +273,7 @@ func TestGetChatHistory_NoSlackBindingReadsStoredTranscript(t *testing.T) {
 }
 
 // TestGetChatHistory_NilReaderServesTranscript: a deployment with no Slack
-// integration has SlackHistory == nil, but a web chat / Feishu / WeCom /
+// integration has ChannelHistory == nil, but a web chat / Feishu / WeCom /
 // DingTalk session's history still lives in chat_message — so the transcript is
 // served instead of a "no channel integration" note. A fresh session has no
 // messages, so the fallback returns an empty page with no note.
@@ -283,7 +282,7 @@ func TestGetChatHistory_NilReaderServesTranscript(t *testing.T) {
 		t.Skip("requires test database")
 	}
 	taskID := newChatHistoryTask(t, true)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatChannelHistory(w, taskActorReq("/api/chat/history", taskID))
@@ -299,7 +298,7 @@ func TestGetChatHistory_NilReaderServesTranscript(t *testing.T) {
 }
 
 // TestGetChatHistory_NilReaderServesStoredTranscript is the regression for the
-// no-Slack deployment: SlackHistory == nil AND the session has stored rows. The
+// no-Slack deployment: ChannelHistory == nil AND the session has stored rows. The
 // transcript must still be served — a no-Slack self-host is exactly the target
 // of the transcript read-back feature, and must not dead-end on a
 // "no channel integration" note.
@@ -310,7 +309,7 @@ func TestGetChatHistory_NilReaderServesStoredTranscript(t *testing.T) {
 	agentID := createHandlerTestAgent(t, "ChatHistoryNilReaderAgent", []byte("[]"))
 	sessionID := createHandlerTestChatSession(t, agentID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 
 	base := time.Date(2026, 8, 11, 1, 0, 0, 0, time.UTC)
 	insertChatVisibilityMessage(t, sessionID, "nil reader still reads me", "message", true, base)
@@ -346,7 +345,7 @@ func TestGetChatHistory_TranscriptNamesItsChannel(t *testing.T) {
 	agentID := createHandlerTestAgent(t, "ChatHistoryChannelTypeAgent", []byte("[]"))
 	sessionID := createHandlerTestChatSession(t, agentID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 
 	var instID string
 	if err := testPool.QueryRow(ctx, `
@@ -405,7 +404,7 @@ func TestGetChatHistory_WebOnlyTranscriptHasNoChannelType(t *testing.T) {
 	agentID := createHandlerTestAgent(t, "ChatHistoryWebOnlyTypeAgent", []byte("[]"))
 	sessionID := createHandlerTestChatSession(t, agentID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 	insertChatVisibilityMessage(t, sessionID, "a web turn", "message", true, time.Date(2026, 8, 12, 1, 0, 0, 0, time.UTC))
 
 	w := httptest.NewRecorder()
@@ -430,7 +429,7 @@ func TestGetChatHistory_ChannelTaskCannotReadEarlierContextGeneration(t *testing
 	sessionID := createHandlerTestChatSession(t, agentID)
 	legacyTaskID := newChatHistoryTaskForSession(t, sessionID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 
 	var installationID string
 	if err := testPool.QueryRow(ctx, `
@@ -523,7 +522,7 @@ func TestGetChatHistory_TranscriptPagesWithoutDuplicatesOrGaps(t *testing.T) {
 	agentID := createHandlerTestAgent(t, "ChatHistoryPagingAgent", []byte("[]"))
 	sessionID := createHandlerTestChatSession(t, agentID)
 	taskID := newChatHistoryTaskForSession(t, sessionID)
-	withSlackHistory(t, nil)
+	withChannelHistory(t, nil)
 
 	base := time.Date(2026, 8, 11, 2, 0, 0, 0, time.UTC)
 	const total = 7
@@ -602,7 +601,7 @@ func TestGetChatHistory_RejectsForgedTaskID(t *testing.T) {
 	}
 	taskID := newChatHistoryTask(t, true)
 	fake := &fakeChatHistoryReader{page: channel.HistoryPage{ChannelType: "slack"}}
-	withSlackHistory(t, fake)
+	withChannelHistory(t, fake)
 
 	req := newRequest("GET", "/api/chat/history", nil)
 	req.Header.Set("X-Task-ID", taskID) // forged: no X-Actor-Source=task_token
@@ -636,7 +635,7 @@ func TestGetChatHistory_NonChatTask(t *testing.T) {
 		t.Skip("requires test database")
 	}
 	taskID := newChatHistoryTask(t, false) // task with no chat_session_id
-	withSlackHistory(t, &fakeChatHistoryReader{})
+	withChannelHistory(t, &fakeChatHistoryReader{})
 
 	w := httptest.NewRecorder()
 	testHandler.GetChatChannelHistory(w, taskActorReq("/api/chat/history", taskID))

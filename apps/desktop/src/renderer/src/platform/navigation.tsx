@@ -4,20 +4,13 @@ import {
   type LinkClickIntent,
   type NavigationAdapter,
 } from "@multica/views/navigation";
-import { useAuthStore } from "@multica/core/auth";
-import { workspaceSlugForPath, paths } from "@multica/core/paths";
+import { workspaceSlugForPath } from "@multica/core/paths";
 import {
   useTabStore,
   getActiveTab,
   splitTabUrl,
   useActiveTabUrl,
 } from "@/stores/tab-store";
-import { useWindowOverlayStore } from "@/stores/window-overlay-store";
-import {
-  handOffToWorkspaceWindow,
-  openWorkspaceInNewWindow,
-  otherWindowWorkspaces,
-} from "./workspace-windows";
 import { parseIssueWindowPath } from "../../../shared/issue-window";
 
 function requireRuntimeAppUrl(scope: string): string {
@@ -30,73 +23,9 @@ function requireRuntimeAppUrl(scope: string): string {
   return runtimeConfig.config.appUrl;
 }
 
-/**
- * Intercept navigation to "transition" paths — pre-workspace flows that on
- * desktop are rendered as a window-level overlay instead of a tab route.
- * Returns `true` if the navigation was handled (caller should NOT proceed).
- *
- * MUL-4741 note: the old adapter also parked the tab's router at "/" when
- * opening these overlays. Under the session architecture the Coordinator
- * parks the single router automatically whenever `activeWorkspaceSlug` goes
- * null (the zero-workspace flows), and an overlay opened over a still-valid
- * workspace simply covers the mounted tab — no navigation happens at all.
- */
-function tryRouteToOverlay(path: string): boolean {
-  const overlay = useWindowOverlayStore.getState();
-  if (path === "/workspaces/new") {
-    overlay.open({ type: "new-workspace" });
-    return true;
-  }
-  if (path === "/onboarding") {
-    overlay.open({ type: "onboarding" });
-    return true;
-  }
-  if (path === "/invitations") {
-    overlay.open({ type: "invitations" });
-    return true;
-  }
-  if (path.startsWith("/invite/") && !workspaceSlugForPath(path)) {
-    let id = "";
-    try {
-      id = decodeURIComponent(path.slice("/invite/".length));
-    } catch {
-      return true;
-    }
-    if (id) {
-      overlay.open({ type: "invitations", invitationId: id });
-      return true;
-    }
-  }
-  // Any other navigation cancels a live overlay.
-  if (overlay.overlay) overlay.close();
-  return false;
-}
-
-/**
- * Intercept pushes that change workspace. Returns `true` if the navigation
- * was delegated to the tab store (caller should NOT proceed).
- *
- * This is the entry point that makes shared code platform-agnostic:
- * sidebar dropdown, cmd+k "switch workspace", post-delete redirects,
- * invite-accept flow — they all call `useNavigation().push(path)` with a
- * full workspace URL, and on desktop we translate "target slug differs
- * from active" into "switch the tab-group that's visible in the TabBar".
- *
- * The target's bare Issues root (what the workspace switchers send, and where
- * web lands) resumes the workspace's last active tab instead, or Issues if it
- * has none. Any deeper path opens exactly that path. When another window
- * already shows the target workspace, that window takes the navigation.
- */
-function tryRouteToOtherWorkspace(path: string): boolean {
-  const targetSlug = workspaceSlugForPath(path);
-  if (!targetSlug) return false;
-  const { activeWorkspaceSlug, switchWorkspace } = useTabStore.getState();
-  if (targetSlug === activeWorkspaceSlug) return false;
-  const resume = path === paths.workspace(targetSlug).issues();
-  const openPath = resume ? undefined : path;
-  if (handOffToWorkspaceWindow(targetSlug, openPath)) return true;
-  switchWorkspace(targetSlug, openPath);
-  return true;
+function outsideWorkspace(path: string): boolean {
+  const slug = workspaceSlugForPath(path);
+  return !slug || slug !== useTabStore.getState().activeWorkspaceSlug;
 }
 
 /**
@@ -106,10 +35,7 @@ function tryRouteToOtherWorkspace(path: string): boolean {
  * every other internal link — and modifier clicks open a background or
  * foreground tab.
  *
- * A content link can also address another workspace — a pasted app URL, an
- * agent quoting a cross-workspace issue — and opening that inside the active
- * workspace's tab group would mount it under the wrong group, so the slug
- * check routes it through switchWorkspace exactly like an adapter push does.
+ * Ignore links outside the current workspace.
  */
 export function routeContentLinkPath(
   path: string,
@@ -117,10 +43,7 @@ export function routeContentLinkPath(
 ): void {
   const store = useTabStore.getState();
   const slug = workspaceSlugForPath(path);
-  if (slug && slug !== store.activeWorkspaceSlug) {
-    if (!handOffToWorkspaceWindow(slug, path)) store.switchWorkspace(slug, path);
-    return;
-  }
+  if (!slug || slug !== store.activeWorkspaceSlug) return;
   if (disposition === "push") {
     const active = getActiveTab(store);
     if (active && active.url === path) return;
@@ -141,12 +64,8 @@ export function routeIssueDeepLinkPath(path: string): void {
   const store = useTabStore.getState();
   const slug = workspaceSlugForPath(path);
   if (!slug) return;
-  if (slug !== store.activeWorkspaceSlug) {
-    if (handOffToWorkspaceWindow(slug, path, { navigate: true })) return;
-    store.switchWorkspace(slug, path);
-  } else {
-    store.openTab(path, "", { activate: true });
-  }
+  if (slug !== store.activeWorkspaceSlug) return;
+  store.openTab(path, "", { activate: true });
   // Ordinary opens restore a reused tab's view. A deep link must also apply
   // this address after deduplication, through the session's history flow.
   useTabStore.getState().navigateActiveSession(path);
@@ -180,7 +99,7 @@ function tryRouteToPinnedNewTab(path: string): boolean {
 
 /**
  * Navigation provider for the whole desktop shell — sidebar, search dialog,
- * modals, WindowOverlay contents, AND the page tree inside the single
+ * modals and the page tree inside the single
  * RouterProvider (there is no per-tab provider anymore; the active session's
  * URL is the location for everyone).
  *
@@ -209,21 +128,15 @@ export function DesktopNavigationProvider({
   const adapter: NavigationAdapter = useMemo(
     () => ({
       push: (path: string) => {
-        if (path === "/login") {
-          useAuthStore.getState().logout();
-          return;
-        }
-        if (tryRouteToOverlay(path)) return;
         const store = useTabStore.getState();
         const active = getActiveTab(store);
         if (active && active.url === path) return;
-        if (tryRouteToOtherWorkspace(path)) return;
+        if (outsideWorkspace(path)) return;
         if (tryRouteToPinnedNewTab(path)) return;
         store.navigateActiveSession(path);
       },
       replace: (path: string) => {
-        if (tryRouteToOverlay(path)) return;
-        if (tryRouteToOtherWorkspace(path)) return;
+        if (outsideWorkspace(path)) return;
         useTabStore.getState().navigateActiveSession(path, { replace: true });
       },
       back: () => {
@@ -249,32 +162,14 @@ export function DesktopNavigationProvider({
         title?: string,
         opts?: { activate?: boolean },
       ) => {
-        // Cross-workspace "open in new tab" switches workspace and opens
-        // the path there (focus follows the user), REGARDLESS of
-        // `opts.activate`. This is a deliberate product exception to the
-        // background-tab contract (decided with MUL-5860): a background tab
-        // added to a non-visible workspace's group would give the user zero
-        // feedback — "nothing happened" is worse than losing the background
-        // semantics for the rare cross-workspace link. Same-workspace
-        // defaults to background tab (browser cmd+click semantics); callers
-        // that represent an explicit "Open in new tab" CTA pass
-        // `activate: true` to bring the new tab to the foreground.
-        const slug = workspaceSlugForPath(path);
+        if (outsideWorkspace(path)) return;
         const store = useTabStore.getState();
-        if (slug && slug !== store.activeWorkspaceSlug) {
-          if (!handOffToWorkspaceWindow(slug, path)) {
-            store.switchWorkspace(slug, path);
-          }
-          return;
-        }
         store.openTab(path, title ?? "", { activate: opts?.activate });
       },
-      openWorkspaceInNewWindow,
       openIssueInNewWindow: (path: string, title: string) => {
         if (!parseIssueWindowPath(path)) return;
         void window.desktopAPI.openIssueWindow({ path, title });
       },
-      workspacesInOtherWindows: () => [...otherWindowWorkspaces()],
       getShareableUrl: (path: string) => `${appUrl}${path}`,
     }),
     [appUrl, location],

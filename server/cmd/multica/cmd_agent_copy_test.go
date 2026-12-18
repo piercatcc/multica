@@ -137,12 +137,8 @@ func TestAgentCopySameRuntimeCopiesPortableFields(t *testing.T) {
 	if gotBody["service_tier"] != "priority" {
 		t.Errorf("service_tier = %v", gotBody["service_tier"])
 	}
-	// Invocation permission is copied verbatim.
-	if gotBody["permission_mode"] != "public_to" {
-		t.Errorf("permission_mode = %v", gotBody["permission_mode"])
-	}
-	if !reflect.DeepEqual(gotBody["invocation_targets"], []any{map[string]any{"target_type": "workspace"}}) {
-		t.Errorf("invocation_targets = %v", gotBody["invocation_targets"])
+	if _, ok := gotBody["permission_mode"]; ok || gotBody["invocation_targets"] != nil {
+		t.Fatal("a copy must not inherit sharing settings")
 	}
 	// Skills bind in the same create request.
 	if !reflect.DeepEqual(gotBody["skill_ids"], []any{"skill-1", "skill-2"}) {
@@ -309,32 +305,6 @@ func TestAgentCopyNoSkillsOmitsSkillIDs(t *testing.T) {
 	}
 }
 
-// A permission override flag fully defines the copy's permission and must not
-// mix with the source's copied permission_mode / allow-list.
-func TestAgentCopyPermissionOverrideReplacesSource(t *testing.T) {
-	var gotBody map[string]any
-	srv := copyMockServer(t, fullSourceAgent(), &gotBody)
-	defer srv.Close()
-	setCopyTestEnv(t, srv.URL)
-
-	cmd := newAgentCopyTestCmd()
-	_ = cmd.Flags().Set("permission-mode", "private")
-
-	if err := runAgentCopy(cmd, []string{"agent-src"}); err != nil {
-		t.Fatalf("runAgentCopy: %v", err)
-	}
-	if gotBody["permission_mode"] != "private" {
-		t.Errorf("permission_mode = %v, want private", gotBody["permission_mode"])
-	}
-	// applyAgentPermissionFlags emits an explicit empty allow-list; the source's
-	// workspace target must be gone.
-	if got, ok := gotBody["invocation_targets"].([]any); !ok || len(got) != 0 {
-		t.Errorf("invocation_targets = %v, want empty list", gotBody["invocation_targets"])
-	}
-}
-
-// custom_env is never read from the source, but an explicit --custom-env sets a
-// fresh map on the copy.
 func TestAgentCopyAcceptsExplicitCustomEnv(t *testing.T) {
 	var gotBody map[string]any
 	srv := copyMockServer(t, fullSourceAgent(), &gotBody)

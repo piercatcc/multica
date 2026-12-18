@@ -20,9 +20,6 @@ const TEST_RESOURCES = { en: { common: enCommon, agents: enAgents } };
 vi.mock("./agent-detail-inspector", () => ({
   AgentDetailInspector: () => <div>general-form</div>,
 }));
-vi.mock("./agent-access-settings", () => ({
-  AgentAccessSettings: () => <div>agent-access-settings</div>,
-}));
 vi.mock("./tabs/skills-tab", () => ({
   SkillsTab: () => <div>skills-tab</div>,
 }));
@@ -41,9 +38,6 @@ vi.mock("./tabs/mcp-config-tab", () => ({
 vi.mock("./tabs/agent-mcp-tab", () => ({
   AgentMcpTab: () => <div>agent-mcp-tab</div>,
 }));
-vi.mock("./tabs/qoder-agent-tab", () => ({
-  QoderAgentTab: () => <div>qoder-agent-tab</div>,
-}));
 vi.mock("./tabs/runtime-config-tab", () => ({
   RuntimeConfigTab: () => <div>runtime-config-tab</div>,
 }));
@@ -54,12 +48,6 @@ vi.mock("./tabs/runtime-config-tab", () => ({
 const larkListingRef = vi.hoisted(() => ({
   current: { installations: [] as unknown[], configured: false },
 }));
-const slackListingRef = vi.hoisted(() => ({
-  current: { installations: [] as unknown[], configured: false },
-}));
-const telegramListingRef = vi.hoisted(() => ({
-  current: { installations: [] as unknown[], configured: false },
-}));
 vi.mock("@multica/core/hooks", () => ({
   useWorkspaceId: () => "ws-1",
 }));
@@ -67,18 +55,6 @@ vi.mock("@multica/core/lark", () => ({
   larkInstallationsOptions: () => ({
     queryKey: ["lark", "installations"],
     queryFn: () => Promise.resolve(larkListingRef.current),
-  }),
-}));
-vi.mock("@multica/core/slack", () => ({
-  slackInstallationsOptions: () => ({
-    queryKey: ["slack", "installations"],
-    queryFn: () => Promise.resolve(slackListingRef.current),
-  }),
-}));
-vi.mock("@multica/core/telegram", () => ({
-  telegramInstallationsOptions: () => ({
-    queryKey: ["telegram", "installations"],
-    queryFn: () => Promise.resolve(telegramListingRef.current),
   }),
 }));
 
@@ -179,8 +155,6 @@ const sectionNames = () =>
 
 beforeEach(() => {
   larkListingRef.current = { installations: [], configured: false };
-  slackListingRef.current = { installations: [], configured: false };
-  telegramListingRef.current = { installations: [], configured: false };
 });
 
 describe("AgentAdvancedSettings MCP section visibility", () => {
@@ -217,10 +191,6 @@ describe("AgentAdvancedSettings MCP section visibility", () => {
 describe("AgentAdvancedSettings Integrations section visibility", () => {
   it.each([
     ["Lark", larkListingRef],
-    // Regression: the gate must consider Slack too, not just Lark — a
-    // Slack-only deployment was hiding the section (and its bind entry).
-    ["Slack", slackListingRef],
-    ["Telegram", telegramListingRef],
   ])("keeps channels out of settings when %s is configured", async (_name, ref) => {
     ref.current = { installations: [], configured: true };
     renderDialog([makeRuntime("claude")]);
@@ -269,7 +239,6 @@ describe("AgentAdvancedSettings section lists", () => {
     renderDialog([makeRuntime("claude")]);
     expect(sectionNames()).toEqual([
       "General",
-      "Access",
       "Environment",
       "Custom Args",
       "Skills",
@@ -282,23 +251,7 @@ describe("AgentAdvancedSettings section lists", () => {
     expect(screen.getByRole("tab", { name: "Routing" })).toBeInTheDocument();
   });
 
-  it("drops what the Qoder bridge rejects and names the Qoder Cloud Agents section", () => {
-    renderDialog([makeRuntime("qoder_cloud")]);
-    expect(sectionNames()).toEqual(["General", "Access", "Qoder Cloud Agents"]);
-  });
 
-  it("keeps channel management out of Qoder advanced settings", async () => {
-    larkListingRef.current = { installations: [], configured: true };
-    renderDialog([makeRuntime("qoder_cloud")]);
-    expect(
-      screen.queryByRole("tab", { name: /^Integrations$/i }),
-    ).not.toBeInTheDocument();
-    expect(sectionNames()).toEqual([
-      "General",
-      "Access",
-      "Qoder Cloud Agents",
-    ]);
-  });
 
   it("renders nothing while closed", () => {
     renderDialog([makeRuntime("claude")], { section: null });

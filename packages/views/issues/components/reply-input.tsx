@@ -3,9 +3,8 @@
 import { composeAnnotatedReply, EMPTY_REPLY_ANNOTATIONS, hasReplyIntent } from "@multica/core/drafts/reply-annotation";
 import { annotationsWithPending, type AnnotationComposerSlot } from "./annotation-composer";
 import { ReplyAnnotations } from "./reply-annotations";
-import { useCallback, useRef, useState, useEffect, useImperativeHandle, useMemo, type Ref } from "react";
+import { useRef, useState, useEffect, useImperativeHandle, useMemo, type Ref } from "react";
 import { toast } from "sonner";
-import { StorageLimitNotice } from "../../billing/storage-limit-notice";
 import { ContentEditor, type ContentEditorRef, useFileDropZone, FileDropOverlay, useLazyEditor, useUploadGate, useComposerSubmit } from "../../editor";
 import { SubmitButton } from "@multica/ui/components/common/submit-button";
 import { Button } from "@multica/ui/components/ui/button";
@@ -20,19 +19,12 @@ import { registerReplyComposerFocus } from "./composer-focus";
 import { cn } from "@multica/ui/lib/utils";
 import type { AvatarSize } from "@multica/ui/lib/avatar-size";
 import { useT } from "../../i18n";
-import {
-  useComposerVoice,
-  VoiceErrorRow,
-  VoiceHud,
-  VoiceSetupDialog,
-} from "../../voice";
 import { CommentTriggerChips } from "./comment-trigger-chips";
 import {
   ComposerIdleTools,
   ComposerToolbar,
   ComposerTools,
   QUIET_SEND_CLASS,
-  useComposerExpanded,
   useComposerFocus,
 } from "./composer-frame";
 import { commentTriggerPreviewSignature, useCommentTriggerPreview } from "../hooks/use-comment-trigger-preview";
@@ -138,7 +130,7 @@ function ReplyInput({
   // back to session-local state inside the hook.
   // `gate` widens the editor gate with coordinator-owned placeholders — see
   // CommentInput.
-  const { uploads, attachments: pendingAttachments, handleUpload, removeUpload, gate, storageRefusal, dismissStorageRefusal } =
+  const { uploads, attachments: pendingAttachments, handleUpload, removeUpload, gate } =
     useCommentUploads(draftKey, { issueId }, uploadGate, editorRef);
   const { recipients, routing, setAction, reset: resetRecipients } = useRecipientActions({
     issueId,
@@ -321,24 +313,9 @@ function ReplyInput({
   });
 
   const avatarSize: AvatarSize = size === "sm" ? "sm" : "md";
-  const voice = useComposerVoice({
-    insert: (text) => editorRef.current?.insertText(text) ?? false,
-    // A send that would restart a run stays an explicit click — see CommentInput.
-    submit: routing.restartTaskIds.length === 0 ? () => void submit() : undefined,
-    activate: () => lazy.activate(),
-    scope: `${issueId}:${parentId}`,
-  });
   const { focused, focusProps } = useComposerFocus();
   // One line at rest, like the comment box — see CommentInput.
-  const expanded = useComposerExpanded(
-    focused || !isEmpty || annotations.length > 0 || showsTriggerChips || voice.showStrip || submitting || gate.uploading,
-    voice,
-  );
-  const voiceRootRef = voice.rootRef;
-  const bindComposer = useCallback((element: HTMLDivElement | null) => {
-    composerRef.current = element;
-    voiceRootRef(element);
-  }, [voiceRootRef]);
+  const expanded = focused || !isEmpty || annotations.length > 0 || showsTriggerChips || submitting || gate.uploading;
 
   return (<>
     {annotationComposer?.render({
@@ -357,9 +334,8 @@ function ReplyInput({
       <div
         {...dropZoneProps}
         {...focusProps}
-        ref={bindComposer}
+        ref={composerRef}
         className="relative flex min-w-0 flex-1 flex-col"
-        onFocusCapture={voice.onFocusCapture}
       >
         {draftKey && annotations.length > 0 && <>
           {targetMissing && <p role="alert" className="mb-2 text-caption text-destructive">{t(($) => $.reply.annotations.target_deleted)}</p>}
@@ -423,17 +399,10 @@ function ReplyInput({
             <p className="text-muted-foreground">{placeholderText}</p>
           </div>
         )}
-        {!expanded && <ComposerIdleTools className="-my-1" voice={voice} onAttach={(file) => lazy.uploadOrQueue([file])} />}
+        {!expanded && <ComposerIdleTools className="-my-1" onAttach={(file) => lazy.uploadOrQueue([file])} />}
         </div>
-        <VoiceHud voice={voice} />
-        <VoiceSetupDialog voice={voice} />
-        <VoiceErrorRow voice={voice} className="mt-1" />
-        {storageRefusal && (
-          <StorageLimitNotice refusal={storageRefusal} onDismiss={dismissStorageRefusal} className="mt-1" />
-        )}
         {expanded && <ComposerToolbar
           className="mt-1 animate-in fade-in slide-in-from-top-1 duration-150"
-          voice={voice}
           hasRecipients={showsTriggerChips}
           recipients={<CommentTriggerChips
             recipients={recipients}
@@ -442,7 +411,7 @@ function ReplyInput({
             draftContent={composedContent}
             onActionChange={setAction}
           />}
-          tools={<ComposerTools voice={voice} onAttach={(file) => lazy.uploadOrQueue([file])} />}
+          tools={<ComposerTools onAttach={(file) => lazy.uploadOrQueue([file])} />}
           send={routing.restartTaskIds.length > 0 ? (
             <Button
               size="sm"

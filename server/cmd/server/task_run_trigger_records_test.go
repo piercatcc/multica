@@ -83,7 +83,6 @@ func TestTaskRunKeepsItsTriggersOwnRecords(t *testing.T) {
 		{http.MethodPut, "/api/issue-view-preferences", map[string]any{"scope_type": "workspace", "prefs": map[string]any{}}, http.StatusOK},
 		{http.MethodGet, "/api/notification-preferences", nil, http.StatusOK},
 		{http.MethodPost, "/api/chat/pinned-agents", map[string]any{"agent_id": f.agentB}, http.StatusOK},
-		{http.MethodPost, "/api/me/whats-new/seen", map[string]any{"version": "1.0.0"}, http.StatusOK},
 	} {
 		f.want(t, "member's own run: "+route.method+" "+route.path,
 			f.call(t, ownAgent, route.method, route.path, route.body), route.status)
@@ -103,7 +102,7 @@ func TestTaskRunKeepsItsTriggersOwnRecords(t *testing.T) {
 	f.want(t, "member's own run on the owner's runtime renaming its runtime owner",
 		f.call(t, ownAgent, http.MethodPatch, "/api/me", map[string]any{"name": "Hijacked"}), http.StatusForbidden)
 	f.want(t, "member's own run on the owner's runtime creating a workspace",
-		f.call(t, ownAgent, http.MethodPost, "/api/workspaces/", map[string]any{"name": "Hijacked", "slug": "hijacked-" + uuid.NewString()}), http.StatusForbidden)
+		f.call(t, ownAgent, http.MethodPost, "/api/workspaces/", map[string]any{"name": "Hijacked", "slug": "hijacked-" + uuid.NewString()}), http.StatusMethodNotAllowed)
 }
 
 // Agents, skills, squads and workflows decide where and what runs execute. The
@@ -182,8 +181,8 @@ func TestTaskRunRecordedForItsTriggerKeepsTheRoleCap(t *testing.T) {
 		})
 	}
 	f.want(t, "admin's own run on a member's runtime deleting the owner's shared view",
-		f.call(t, onMemberRuntime, http.MethodDelete, "/api/issue-views/"+sharedView(), nil), http.StatusForbidden)
-	// Control: on the owner's runtime the same kind of run keeps the admin role.
+		f.call(t, onMemberRuntime, http.MethodDelete, "/api/issue-views/"+sharedView(), nil), http.StatusNotFound)
+	// The runtime owner does not confer access to their saved views.
 	f.want(t, "admin's own run on the owner's runtime deleting the owner's shared view",
-		f.call(t, onOwnerRuntime, http.MethodDelete, "/api/issue-views/"+sharedView(), nil), http.StatusNoContent)
+		f.call(t, onOwnerRuntime, http.MethodDelete, "/api/issue-views/"+sharedView(), nil), http.StatusNotFound)
 }

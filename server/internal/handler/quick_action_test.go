@@ -71,17 +71,15 @@ func TestValidateQuickActionPromptLimits(t *testing.T) {
 	}
 }
 
-// TestNormalizeQuickActionVisibility locks the two-value intent field. An
-// empty value defaults to public (the common case); anything outside the pair
-// is rejected rather than silently stored.
+// Reject requests to publish a quick action.
 func TestNormalizeQuickActionVisibility(t *testing.T) {
 	for _, tc := range []struct {
 		in      string
 		want    string
 		wantErr bool
 	}{
-		{"", "public", false},
-		{"public", "public", false},
+		{"", "private", false},
+		{"public", "", true},
 		{"private", "private", false},
 		{"workspace", "", true},
 		{"owner_only", "", true},
@@ -197,7 +195,7 @@ func TestQuickActionWithoutAgentPostsPromptWithoutMentions(t *testing.T) {
 	const prompt = "Please check the latest changes when you pick this up."
 	var action QuickActionResponse
 	testutil.Call(t, testHandler.CreateQuickAction, newRequest(http.MethodPost, "/api/quick-actions", map[string]any{
-		"name": "Check changes", "prompt": prompt, "visibility": "public",
+		"name": "Check changes", "prompt": prompt,
 	})).Want(http.StatusCreated).JSON(&action)
 	dbfx.Cleanup(t, `DELETE FROM quick_action WHERE id = $1`, action.ID)
 

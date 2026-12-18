@@ -3,12 +3,10 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"strings"
 
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -39,7 +37,7 @@ var internalOnlyPayloadKeys = map[string][]string{
 	// The live-session keys feed activity folding and mention dedup.
 	// prev_duplicate_of_identifier names a deleted original for the activity
 	// log, which can no longer look it up or tell who could see it.
-	protocol.EventIssueUpdated: {"prev_description", "prev_title", "description_live_editors", "description_seen_mentions", "prev_duplicate_of_identifier", "prev_project_id", "prev_stage", "blockers_added", "blockers_removed"},
+	protocol.EventIssueUpdated: {"prev_description", "prev_title", "prev_duplicate_of_identifier", "prev_project_id", "prev_stage", "blockers_added", "blockers_removed"},
 	// task:failed error text is consumed synchronously by channel outbounds.
 	// It may contain provider/runtime detail that belongs in the originating
 	// chat transcript, not in the workspace-wide realtime fanout.
@@ -126,8 +124,6 @@ func registerListeners(bus *events.Bus, b realtime.Broadcaster, audience ...priv
 		protocol.EventInboxBatchArchived: true,
 		protocol.EventInboxSnoozed:       true,
 		protocol.EventInboxUnsnoozed:     true,
-		protocol.EventInvitationCreated:  true,
-		protocol.EventInvitationRevoked:  true,
 		protocol.EventIssueUnreadChanged: true,
 		protocol.EventAccountDeleted:     true,
 	}
@@ -204,101 +200,6 @@ func registerListeners(bus *events.Bus, b realtime.Broadcaster, audience ...priv
 			sendToRecipient(b, e, recipientID)
 		})
 	}
-
-	// invitation:created — send to the invitee so they see the invitation in real time.
-	bus.Subscribe(protocol.EventInvitationCreated, func(e events.Event) {
-		payload, ok := e.Payload.(map[string]any)
-		if !ok {
-			return
-		}
-		inv, ok := payload["invitation"].(handler.InvitationResponse)
-		if !ok {
-			// Fallback for map encoding.
-			if invMap, ok := payload["invitation"].(map[string]any); ok {
-				if uid, _ := invMap["invitee_user_id"].(*string); uid != nil && *uid != "" {
-					data, err := json.Marshal(map[string]any{"type": e.Type, "payload": projectOutbound(e.Type, e.Payload), "actor_id": e.ActorID, "actor_type": e.ActorType})
-					if err != nil {
-						return
-					}
-					realtime.M.RecordEvent(e.Type)
-					b.SendToUser(*uid, data)
-				}
-			}
-			return
-		}
-		if inv.InviteeUserID != nil && *inv.InviteeUserID != "" {
-			data, err := json.Marshal(map[string]any{"type": e.Type, "payload": projectOutbound(e.Type, e.Payload), "actor_id": e.ActorID, "actor_type": e.ActorType})
-			if err != nil {
-				return
-			}
-			realtime.M.RecordEvent(e.Type)
-			b.SendToUser(*inv.InviteeUserID, data)
-		}
-	})
-
-	// invitation:revoked — send to the invitee so their pending list updates.
-	bus.Subscribe(protocol.EventInvitationRevoked, func(e events.Event) {
-		payload, ok := e.Payload.(map[string]any)
-		if !ok {
-			return
-		}
-		uid, _ := payload["invitee_user_id"].(*string)
-		if uid != nil && *uid != "" {
-			sendToRecipient(b, e, *uid)
-		}
-	})
-
-	// invitation:accepted / invitation:declined — also send to the invitee so
-	// their pending list updates. The actor is the invitee on every producer
-	// path, but they are usually NOT in the workspace room yet: a client binds
-	// its socket to the workspace it currently has open, so a user concluding
-	// an invitation with no workspace open (or a different one open) never
-	// receives the broadcast below and their stale pending row survives until
-	// restart (#8432). Pass excludeWorkspace so clients already in the room
-	// (reached via BroadcastToWorkspace in SubscribeAll) don't get it twice.
-	// invitation:revoked keeps its invitee_user_id routing above: its actor is
-	// the revoking admin, not the affected invitee.
-	for _, eventType := range []string{protocol.EventInvitationAccepted, protocol.EventInvitationDeclined} {
-		bus.Subscribe(eventType, func(e events.Event) {
-			if e.ActorID == "" {
-				return
-			}
-			data, err := json.Marshal(map[string]any{"type": e.Type, "payload": projectOutbound(e.Type, e.Payload), "actor_id": e.ActorID, "actor_type": e.ActorType})
-			if err != nil {
-				return
-			}
-			realtime.M.RecordEvent(e.Type)
-			b.SendToUser(e.ActorID, data, e.WorkspaceID)
-		})
-	}
-
-	// member:added — also send to the invited user so they discover the new workspace.
-	// Pass excludeWorkspace so clients already in the target room (reached via
-	// BroadcastToWorkspace in SubscribeAll) don't receive the event twice.
-	bus.Subscribe(protocol.EventMemberAdded, func(e events.Event) {
-		payload, ok := e.Payload.(map[string]any)
-		if !ok {
-			return
-		}
-		var userID string
-		switch m := payload["member"].(type) {
-		case handler.MemberWithUserResponse:
-			userID = m.UserID
-		case map[string]any:
-			userID, _ = m["user_id"].(string)
-		default:
-			slog.Warn("member:added: unexpected member payload type", "type", fmt.Sprintf("%T", payload["member"]))
-		}
-		if userID == "" {
-			return
-		}
-		data, err := json.Marshal(map[string]any{"type": e.Type, "payload": projectOutbound(e.Type, e.Payload), "actor_id": e.ActorID, "actor_type": e.ActorType})
-		if err != nil {
-			return
-		}
-		realtime.M.RecordEvent(e.Type)
-		b.SendToUser(userID, data, e.WorkspaceID)
-	})
 
 	// SubscribeAll handles workspace-broadcast for non-personal events.
 	bus.SubscribeAll(func(e events.Event) {

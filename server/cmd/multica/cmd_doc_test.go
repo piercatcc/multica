@@ -747,7 +747,7 @@ func commentIDs(comments []map[string]any) []string {
 	return ids
 }
 
-func TestDocScopeAndVisibilityFlags(t *testing.T) {
+func TestDocScopeAndDefaultCreation(t *testing.T) {
 	const docID = "11111111-2222-3333-4444-555555555555"
 	const folderID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 	var gotMethod, gotPath string
@@ -804,44 +804,40 @@ func TestDocScopeAndVisibilityFlags(t *testing.T) {
 		t.Fatalf("doc search sent %s?%s, out=%q", gotPath, gotQuery.Encode(), out)
 	}
 
-	// doc create --visibility private
+	// doc create
 	setDocFlag(t, docCreateCmd, "title", "My Scratchpad")
-	setDocFlag(t, docCreateCmd, "visibility", "private")
 	setDocFlag(t, docCreateCmd, "output", "json")
 	if _, err := captureStdout(t, func() error { return runDocCreate(docCreateCmd, nil) }); err != nil {
-		t.Fatalf("doc create --visibility private: %v", err)
+		t.Fatalf("doc create: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/docs" || gotBody["visibility"] != "private" {
+	if gotMethod != http.MethodPost || gotPath != "/api/docs" || gotBody["visibility"] != nil {
 		t.Fatalf("doc create sent %s %s %v", gotMethod, gotPath, gotBody)
 	}
 
-	// doc move --folder root --visibility workspace
+	// doc move --folder root
 	setDocFlag(t, docMoveCmd, "folder", "root")
-	setDocFlag(t, docMoveCmd, "visibility", "workspace")
 	if _, err := captureStdout(t, func() error { return runDocMove(docMoveCmd, []string{docID}) }); err != nil {
-		t.Fatalf("doc move --visibility workspace: %v", err)
+		t.Fatalf("doc move: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/docs/"+docID+"/move" || gotBody["visibility"] != "workspace" {
+	if gotMethod != http.MethodPost || gotPath != "/api/docs/"+docID+"/move" || gotBody["visibility"] != nil {
 		t.Fatalf("doc move sent %s %s %v", gotMethod, gotPath, gotBody)
 	}
 
-	// doc folder create --visibility private
+	// doc folder create
 	setDocFlag(t, docFolderCreateCmd, "title", "Personal")
-	setDocFlag(t, docFolderCreateCmd, "visibility", "private")
 	if _, err := captureStdout(t, func() error { return runDocFolderCreate(docFolderCreateCmd, nil) }); err != nil {
-		t.Fatalf("doc folder create --visibility private: %v", err)
+		t.Fatalf("doc folder create: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/doc-folders" || gotBody["visibility"] != "private" {
+	if gotMethod != http.MethodPost || gotPath != "/api/doc-folders" || gotBody["visibility"] != nil {
 		t.Fatalf("doc folder create sent %s %s %v", gotMethod, gotPath, gotBody)
 	}
 
-	// doc folder move --parent root --visibility workspace
+	// doc folder move --parent root
 	setDocFlag(t, docFolderMoveCmd, "parent", "root")
-	setDocFlag(t, docFolderMoveCmd, "visibility", "workspace")
 	if _, err := captureStdout(t, func() error { return runDocFolderMove(docFolderMoveCmd, []string{folderID}) }); err != nil {
-		t.Fatalf("doc folder move --visibility workspace: %v", err)
+		t.Fatalf("doc folder move: %v", err)
 	}
-	if gotMethod != http.MethodPost || gotPath != "/api/doc-folders/"+folderID+"/move" || gotBody["visibility"] != "workspace" {
+	if gotMethod != http.MethodPost || gotPath != "/api/doc-folders/"+folderID+"/move" || gotBody["visibility"] != nil {
 		t.Fatalf("doc folder move sent %s %s %v", gotMethod, gotPath, gotBody)
 	}
 }

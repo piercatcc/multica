@@ -1,9 +1,8 @@
 import { useT } from "@multica/views/i18n";
 import { SettingsPage } from "@multica/views/settings";
-import { Download, HardDrive, Server } from "@multica/ui/icons";
+import { HardDrive, Server } from "@multica/ui/icons";
 import { DaemonSettingsTab } from "../components/daemon-settings-tab";
 import { StorageSettingsTab } from "../components/storage-settings-tab";
-import { UpdatesSettingsTab } from "../components/updates-settings-tab";
 
 /**
  * Wraps `SettingsPage` so the desktop-only extra tabs can pull their labels
@@ -27,12 +26,6 @@ export function DesktopSettingsRoute() {
           label: t(($) => $.desktop.storage.title),
           icon: HardDrive,
           content: <StorageSettingsTab />,
-        },
-        {
-          value: "updates",
-          label: t(($) => $.desktop.tabs.updates),
-          icon: Download,
-          content: <UpdatesSettingsTab />,
         },
       ]}
     />

@@ -181,7 +181,7 @@ export function CodeTab() {
 
   return (
     <SettingsTab title={t(($) => $.page.tabs.code)} scope="workspace">
-      {member && !isManager ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+      {member && !isManager ? <SettingsReadOnlyNotice /> : null}
 
       <SettingsSection title={t(($) => $.code.hosting_title)} anchor="code-hosting">
         <SettingsCard>

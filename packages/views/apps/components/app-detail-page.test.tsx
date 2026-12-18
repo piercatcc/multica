@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
@@ -33,7 +33,7 @@ vi.mock("@multica/core/auth", () => {
   const state = { user: { id: "me" } };
   return { useAuthStore: (selector: (s: typeof state) => unknown) => selector(state) };
 });
-vi.mock("../../common/use-composio-available", () => ({ useComposioAvailable: () => true }));
+vi.mock("../../common/use-connected-apps-available", () => ({ useConnectedAppsAvailable: () => true }));
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => null }));
 
 let overview: AppsOverview;
@@ -199,13 +199,6 @@ describe("AppDetailPage", () => {
     }));
   });
 
-  it("keeps members off team-account agents and agents they can't edit", async () => {
-    renderPage();
-    await waitFor(() => expect(agentSwitch("Mine")).not.toHaveAttribute("aria-disabled", "true"));
-    expect(agentSwitch("Shared")).toHaveAttribute("aria-disabled", "true");
-    expect(agentSwitch("Other")).toHaveAttribute("aria-disabled", "true");
-  });
-
   it("lets an admin change any agent", async () => {
     viewer.role = "admin";
     overview.can_manage = true;
@@ -229,27 +222,10 @@ describe("AppDetailPage", () => {
     expect(rows).toEqual(["Search", "Create page"]);
   });
 
-  it("offers a member to ask for a team account the workspace lacks", async () => {
-    overview.team = [];
-    vi.mocked(api.requestTeamApp).mockResolvedValue(undefined as never);
-    const user = userEvent.setup();
+  it("has no shared account controls", async () => {
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "Ask an admin" }));
-    await waitFor(() => expect(api.requestTeamApp).toHaveBeenCalledWith("notion", undefined));
-  });
-
-  it("shows admins who asked for the team account and lets them decline it", async () => {
-    overview = {
-      ...overview, can_manage: true, team: [],
-      team_requests: [{ toolkit_slug: "notion", requested_by: ["u2", "u3"], agent_ids: [], last_requested_at: "" }],
-    };
-    vi.mocked(api.dismissTeamAppRequests).mockResolvedValue(undefined as never);
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findAllByText("Requested · Name u2, Name u3");
-    const team = document.querySelector('[data-account-row="team:notion"]') as HTMLElement;
-    expect(within(team).getByRole("button", { name: "Connect" })).toBeInTheDocument();
-    await user.click(within(team).getByRole("button", { name: "Decline" }));
-    await waitFor(() => expect(api.dismissTeamAppRequests).toHaveBeenCalledWith("notion"));
+    await screen.findAllByText("Notion");
+    expect(screen.queryByRole("button", { name: "Ask an admin" })).toBeNull();
+    expect(document.querySelector('[data-account-row="team:notion"]')).toBeNull();
   });
 });

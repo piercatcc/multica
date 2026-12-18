@@ -10,7 +10,6 @@ const mockUpdateWorkspace = vi.hoisted(() => vi.fn());
 const mockInvalidateQueries = vi.hoisted(() => vi.fn());
 const mockToastSuccess = vi.hoisted(() => vi.fn());
 const mockToastError = vi.hoisted(() => vi.fn());
-const mockDeleteWorkspace = vi.hoisted(() => vi.fn());
 const workspaceRef = vi.hoisted(() => ({
   current: {
     id: "workspace-1",
@@ -39,17 +38,10 @@ vi.mock("@tanstack/react-query", () => ({
 
 vi.mock("@multica/core/paths", () => ({
   useCurrentWorkspace: () => workspaceRef.current,
-  useHasOnboarded: () => true,
-  resolvePostAuthDestination: () => "/",
-}));
-
-vi.mock("@multica/core/platform", () => ({
-  setCurrentWorkspace: vi.fn(),
 }));
 
 vi.mock("@multica/core/workspace/queries", () => ({
   memberListOptions: () => ({ queryKey: ["members"], queryFn: vi.fn() }),
-  workspaceListOptions: () => ({ queryKey: ["workspaces"], queryFn: vi.fn() }),
   workspaceKeys: { list: () => ["workspaces"] },
 }));
 
@@ -57,17 +49,11 @@ vi.mock("@multica/core/issues/queries", () => ({
   issueKeys: { all: (workspaceId: string) => ["issues", workspaceId] },
 }));
 
-vi.mock("@multica/core/workspace/mutations", () => ({
-  useLeaveWorkspace: () => ({ mutateAsync: vi.fn() }),
-  useDeleteWorkspace: () => ({ mutateAsync: mockDeleteWorkspace }),
-}));
-
 vi.mock("@multica/core/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@multica/core/api")>();
   return {
     ApiError: actual.ApiError,
     errorCode: actual.errorCode,
-    WORKSPACE_SUBSCRIPTION_ACTIVE_CODE: actual.WORKSPACE_SUBSCRIPTION_ACTIVE_CODE,
     api: {
       updateWorkspace: mockUpdateWorkspace,
       getBaseUrl: () => "http://127.0.0.1:8080",
@@ -84,26 +70,10 @@ vi.mock("@multica/core/auth", () => {
   return { useAuthStore };
 });
 
-vi.mock("../../navigation", () => ({
-  useNavigation: () => ({ push: vi.fn() }),
-}));
-
-vi.mock("../../billing/storage-limit-notice", () => ({ useStorageLimitToast: () => () => false }));
-
-vi.mock("./delete-workspace-dialog", () => ({
-  DeleteWorkspaceDialog: ({ open, onConfirm }: { open: boolean; onConfirm: () => void }) =>
-    open ? <button onClick={onConfirm}>Confirm delete</button> : null,
-}));
-
-vi.mock("./private-projects-section", () => ({
-  PrivateProjectsSection: () => <div data-testid="private-projects" />,
-}));
-
 vi.mock("sonner", () => ({
   toast: { success: mockToastSuccess, error: mockToastError },
 }));
 
-import { ApiError } from "@multica/core/api";
 import { WorkspaceTab } from "./workspace-tab";
 
 const TEST_RESOURCES = {
@@ -154,6 +124,7 @@ describe("WorkspaceTab — automatic updates", () => {
     render(<WorkspaceTab />, { wrapper: I18nWrapper });
 
     expect(screen.getByText("TES")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Delete workspace" })).toBeNull();
     expect(screen.getByText("test-workspace")).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^Save$/ })).toBeNull();
@@ -285,20 +256,6 @@ describe("WorkspaceTab — automatic updates", () => {
     expect(within(dialog).getByRole("button", { name: /^Change to/ })).toBeDisabled();
   });
 
-  it.each([
-    ["owner", true],
-    ["admin", false],
-    ["member", false],
-  ] as const)("shows the private projects overview to a workspace %s: %s", (role, shown) => {
-    membersRef.current = [
-      { user_id: "user-1", role, name: "Ada" },
-      { user_id: "user-2", role: "owner", name: "Grace" },
-    ];
-    render(<WorkspaceTab />, { wrapper: I18nWrapper });
-
-    expect(screen.queryByTestId("private-projects") !== null).toBe(shown);
-  });
-
   it("shows regular members the values read-only, with who to ask", () => {
     membersRef.current = [
       { user_id: "user-1", role: "member" },
@@ -306,48 +263,8 @@ describe("WorkspaceTab — automatic updates", () => {
     ];
     render(<WorkspaceTab />, { wrapper: I18nWrapper });
 
-    expect(screen.getByRole("note")).toHaveTextContent("Ask Grace Hopper");
     expect(screen.queryByDisplayValue("Test Workspace")).toBeNull();
     expect(screen.getByText("Test Workspace")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change prefix..." })).toBeNull();
-  });
-});
-
-describe("WorkspaceTab — deleting the workspace", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    membersRef.current = [{ user_id: "user-1", role: "owner", name: "Ada" }];
-  });
-
-  async function confirmDelete() {
-    const user = userEvent.setup();
-    render(<WorkspaceTab />, { wrapper: I18nWrapper });
-    await user.click(screen.getByRole("button", { name: enSettings.workspace.delete_button }));
-    await user.click(screen.getByRole("button", { name: "Confirm delete" }));
-  }
-
-  it("tells the owner to cancel the subscription when the server refuses for it", async () => {
-    mockDeleteWorkspace.mockRejectedValue(
-      new ApiError("cancel this workspace's subscription before deleting the workspace", 409, "Conflict", {
-        error: "cancel this workspace's subscription before deleting the workspace",
-        code: "workspace_subscription_active",
-      }),
-    );
-    await confirmDelete();
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(enSettings.workspace.toast_delete_subscription_active),
-    );
-  });
-
-  it("shows the server's message for other failures", async () => {
-    mockDeleteWorkspace.mockRejectedValue(
-      new ApiError("workspace deletion is temporarily blocked by another operation, please try again", 503, "Service Unavailable"),
-    );
-    await confirmDelete();
-    await waitFor(() =>
-      expect(mockToastError).toHaveBeenCalledWith(
-        "workspace deletion is temporarily blocked by another operation, please try again",
-      ),
-    );
   });
 });

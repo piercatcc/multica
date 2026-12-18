@@ -14,7 +14,6 @@ import { AppLink } from "../../navigation";
 import { OBJECT_PAGE_BODY, ObjectPage } from "../../layout/object-page";
 import { RuntimeDetail } from "./runtime-detail";
 import { buildRuntimeMachines } from "./runtime-machines";
-import { QoderDetailPage } from "./qoder-detail-page";
 import { useT } from "../../i18n";
 
 export function RuntimeSettingsPage({
@@ -89,7 +88,6 @@ export function RuntimeSettingsPage({
     );
   }
   const { machine, runtime } = target;
-  if (runtime.provider === "qoder_cloud") return <QoderDetailPage />;
 
   return (
     <RuntimeDetail

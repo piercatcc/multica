@@ -14,7 +14,7 @@ func TestClaimSendsMcpConfigWithoutAppsOverlay(t *testing.T) {
 		t.Skip("database not available")
 	}
 	ctx := context.Background()
-	withComposioMCPAppsFlag(t, testHandler, true)
+	withConnectedAppsFlag(t, testHandler, true)
 
 	const agentCfg = `{"mcpServers":{"mine":{"command":"example"}}}`
 	runtimeID := setupWorkspaceMcpClaimFixture(t, ctx, "apps-overlay", agentCfg)
@@ -42,7 +42,7 @@ func TestClaimWithoutAppsOverlayLeavesFieldsUnset(t *testing.T) {
 		t.Skip("database not available")
 	}
 	ctx := context.Background()
-	withComposioMCPAppsFlag(t, testHandler, true)
+	withConnectedAppsFlag(t, testHandler, true)
 
 	runtimeID := setupWorkspaceMcpClaimFixture(t, ctx, "no-apps-overlay", `{"mcpServers":{"multica_apps":{"command":"mine"}}}`)
 	code, task, raw := claimTaskForTest(t, runtimeID)

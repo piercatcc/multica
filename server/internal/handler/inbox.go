@@ -639,7 +639,7 @@ func (h *Handler) UnreadInboxSummary(w http.ResponseWriter, r *http.Request) {
 	rows := value.([]db.CountUnreadInboxByWorkspaceRow)
 	resp := make([]InboxWorkspaceUnreadResponse, 0, len(rows))
 	for _, row := range rows {
-		if boundWorkspace.Valid && row.WorkspaceID != boundWorkspace {
+		if !h.personalWorkspaceVisible(row.WorkspaceID) || (boundWorkspace.Valid && row.WorkspaceID != boundWorkspace) {
 			continue
 		}
 		resp = append(resp, InboxWorkspaceUnreadResponse{

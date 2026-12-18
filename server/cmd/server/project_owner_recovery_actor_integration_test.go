@@ -12,11 +12,7 @@ import (
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
 )
 
-// TestPrivateProjectOwnerRecoveryRejectsMachineCredentials runs the real
-// Auth -> router -> handler chain for the workspace owner's way into private
-// projects (MUL-9284). A task token (mat_) authenticates as the owner, but
-// may not list private projects or add the owner to one; the owner's own JWT and PAT keep both abilities.
-func TestPrivateProjectOwnerRecoveryRejectsMachineCredentials(t *testing.T) {
+func TestProjectJoinRouteRemoved(t *testing.T) {
 	if testPool == nil {
 		t.Skip("no database connection")
 	}
@@ -63,31 +59,10 @@ func TestPrivateProjectOwnerRecoveryRejectsMachineCredentials(t *testing.T) {
 	ownerIsMember := func() bool {
 		return f.Count(t, `SELECT count(*) FROM project_member WHERE project_id = $1 AND user_id = $2`, projectID, f.UserID) == 1
 	}
-	listPath, joinPath := "/api/projects/private", "/api/projects/"+projectID+"/join"
-
-	t.Run("task token", func(t *testing.T) {
-		call(t, http.MethodGet, listPath, task).Want(http.StatusForbidden)
-		call(t, http.MethodPost, joinPath, task).Want(http.StatusForbidden)
+	for _, credential := range []string{task, testToken, pat} {
+		call(t, http.MethodPost, "/api/projects/"+projectID+"/join", credential).Want(http.StatusNotFound)
 		if ownerIsMember() {
-			t.Fatal("a rejected join added the owner to the project")
+			t.Fatal("workspace owner joined private project")
 		}
-	})
-
-	t.Run("owner JWT lists private projects", func(t *testing.T) {
-		var resp struct {
-			Projects []struct {
-				ID string `json:"id"`
-			} `json:"projects"`
-		}
-		call(t, http.MethodGet, listPath, testToken).Want(http.StatusOK).JSON(&resp)
-		if len(resp.Projects) != 1 || resp.Projects[0].ID != projectID {
-			t.Fatalf("projects = %+v, want the one private project", resp.Projects)
-		}
-	})
-	t.Run("owner PAT joins", func(t *testing.T) {
-		call(t, http.MethodPost, joinPath, pat).Want(http.StatusOK)
-		if !ownerIsMember() {
-			t.Fatal("the owner's PAT join did not add them to the project")
-		}
-	})
+	}
 }

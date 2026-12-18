@@ -1003,7 +1003,7 @@ func TestConnectedAppsBlockScopesChannelInstructionPerApp(t *testing.T) {
 	}{
 		{"cli only", []runtimeapps.ConnectedApp{feishu}, []string{cliHint}, []string{blanket, scoped}},
 		{"mcp only", []runtimeapps.ConnectedApp{gmail}, []string{blanket}, []string{scoped, cliHint}},
-		{"gateway and cli", []runtimeapps.ConnectedApp{gmail, feishu}, []string{scoped, cliHint, "apps_run_tool"}, []string{blanket}},
+		{"gateway and cli", []runtimeapps.ConnectedApp{gmail, feishu}, []string{scoped, cliHint, "apps_list"}, []string{blanket}},
 		{"plain mcp and cli", []runtimeapps.ConnectedApp{notion, feishu}, []string{scoped, cliHint}, []string{blanket}},
 	}
 	for _, tc := range cases {

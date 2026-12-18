@@ -22,3 +22,14 @@ func TestAppLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogExcludesRetiredChannels(t *testing.T) {
+	for _, slug := range []string{"Slack", " telegram ", "wecom", "dingtalk"} {
+		for _, mode := range []string{CatalogAll, CatalogCurated, CatalogCustom} {
+			catalog := Catalog{Mode: mode, Allowed: []string{slug, "feishu"}}
+			if catalog.Allows(slug) || !catalog.Allows("feishu") {
+				t.Errorf("unexpected availability of %q or Feishu in %s", slug, mode)
+			}
+		}
+	}
+}

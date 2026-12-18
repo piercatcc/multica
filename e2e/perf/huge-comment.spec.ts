@@ -156,7 +156,6 @@ test("measure an issue with one huge comment against the local API", async ({ br
           let frozen = false;
           try {
             await context.addInitScript((token) => {
-              localStorage.setItem("multica_token", token!);
               localStorage.setItem("multica:chat:isOpen", "false");
               const state = { longTasks: [] as number[] };
               (window as unknown as { __hugePerf: typeof state }).__hugePerf = state;

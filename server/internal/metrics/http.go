@@ -62,7 +62,7 @@ var clientRouteAllowList = map[string]struct{}{
 // task. multica_http_daemon_requests_total splits them by the calling daemon's
 // major.minor version (MUL-11328), which says whether a rate comes from old
 // releases or from current ones that fell back from the WebSocket. Callers
-// that send no X-Client-Version, such as the server's own Qoder bridge and
+// that send no X-Client-Version, such as
 // daemons older than the identity headers, count as "unknown".
 var daemonVersionRoutes = map[string]struct{}{
 	"/api/daemon/heartbeat":                        {},

@@ -34,46 +34,6 @@
     "doc": "Doc",
     "docFolder": "Folder"
   },
-  "help": {
-    "trigger": "Help",
-    "download_desktop": "Desktop app",
-    "docs": "Documentation",
-    "changelog": "Changelog",
-    "discord": "Discord",
-    "star_on_github": "Star on GitHub",
-    "feedback": "Feedback",
-    "server_version": "Server version {{version}}"
-  },
-  "whats_new": {
-    "trigger": "What's new",
-    "panel": {
-      "title": "What's new",
-      "close": "Close",
-      "new": "New",
-      "release_notes": "v{{version}} release notes",
-      "full_changelog": "Full changelog"
-    },
-    "action": {
-      "try": "Try it",
-      "open": "Open",
-      "learn_more": "Learn more"
-    },
-    "deck": {
-      "tag": "New",
-      "next": "Next",
-      "done": "Got it",
-      "page": "Update {{current}} of {{total}}"
-    }
-  },
-  "star_prompt": {
-    "title_one": "{{agent}} has completed {{count}} issue",
-    "title_other": "{{agent}} has completed {{count}} issues",
-    "body": "If Multica has been useful, a star on GitHub helps other teams find it.",
-    "star": "Star",
-    "star_label": "Star Multica on GitHub",
-    "later": "Not now",
-    "close": "Close"
-  },
   "workspace_loader": {
     "loading_workspace": "Loading workspace...",
     "loading_named_prefix": "Loading"
@@ -87,10 +47,6 @@
   },
   "sidebar": {
     "unpin_tooltip": "Unpin",
-    "workspaces_label": "Workspaces",
-    "create_workspace": "Create workspace",
-    "pending_invitations_label": "Pending invitations",
-    "log_out": "Sign out",
     "new_issue": "New issue",
     "pinned_label": "Pinned",
     "show_more_pins": "Show {{count}} more...",
@@ -98,32 +54,20 @@
   },
   "spaces": {
     "work": "Work",
-    "team": "Team"
+    "team": "Agents"
   },
   "rail": {
     "label": "App navigation",
-    "sheet_description": "Switch views and workspaces.",
+    "sheet_description": "Switch views.",
     "work": "Work",
-    "team": "Team",
+    "team": "Agents",
     "chat": "Chat",
     "autopilots": "Auto",
-    "switch_workspace": "Switch workspace",
-    "pin_workspace": "Pin workspace",
-    "unpin_workspace": "Unpin workspace",
-    "open_in_new_window": "Open in new window",
-    "open_in_new_window_click": "Click",
-    "open_in_other_window": "Already open in another window",
-    "in_other_window": "Other window",
-    "all_workspaces_open": "Every workspace is already open in a window",
     "copy_link": "Copy link",
     "link_copied": "Link copied",
-    "workspace_settings": "Workspace settings",
     "mark_all_read": "Mark all as read",
     "mark_all_read_failed": "Couldn't mark all as read",
     "reset_order": "Reset to default order",
-    "copy_workspace_link": "Copy workspace link",
-    "workspace_meta_one": "{{slug}} · {{count}} member",
-    "workspace_meta_other": "{{slug}} · {{count}} members",
     "docs": "Docs"
   },
   "bottom_bar": {
@@ -192,11 +136,7 @@
       "pinned_settings": "Pinned display",
       "views_settings": "Views display",
       "views_builtin": "Built-in views",
-      "views_show_count": "Counts",
-      "guest_badge": "Guest",
-      "guest_badge_hint": "You can view and comment on the projects shared with you.",
-      "involved": "Involved",
-      "shared_projects": "Shared with you"
+      "views_show_count": "Counts"
     },
     "team": {
       "new_agent": "New agent",
@@ -209,14 +149,11 @@
       "running_tasks_one": "{{count}} run in progress",
       "running_tasks_other": "{{count}} runs in progress",
       "all_agents": "All agents",
-      "my_agents": "My agents",
-      "squads_and_members": "Squads & members",
       "members_one": "{{count}} member",
       "members_other": "{{count}} members",
       "resources": "Resources",
       "runtimes_online_one": "{{count}} online",
       "runtimes_online_other": "{{count}} online",
-      "invite_member": "Invite member",
       "open_issue": "Open {{identifier}}"
     },
     "autopilots": {
@@ -267,7 +204,6 @@
     "properties": "Properties"
   },
   "feature_intro": {
-    "read_docs": "Read the docs",
     "carousel": "carousel",
     "slide": "slide",
     "slide_position": "{{current}} of {{total}}",

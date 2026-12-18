@@ -1,10 +1,8 @@
 "use client";
 
 import { useEffect, useMemo } from "react";
-import dynamic from "next/dynamic";
 import { CoreProvider } from "@multica/core/platform";
 import { installUserTimingCap } from "@multica/core/diagnostics";
-import { registerEE } from "@multica/ee";
 import { createBrowserCookieLocaleAdapter } from "@multica/core/i18n/browser";
 import type { SupportedLocale } from "@multica/core/i18n";
 import packageJson from "../package.json";
@@ -16,30 +14,8 @@ import {
   clearLoggedInCookie,
 } from "@/features/auth/auth-cookie";
 import { detectWebOS } from "@/platform/client-os";
-import { useUserLocaleSyncEnabled } from "@/platform/user-locale-sync";
+import { LocalSession } from "@multica/views/auth";
 import { MotionProvider } from "@multica/views/common/motion-provider";
-
-// Client-only: every reading is a live client measurement the server cannot
-// render, so server HTML would only ever mismatch on hydration.
-const WebDevToolbar = dynamic(
-  () => import("./web-dev-toolbar").then((m) => m.WebDevToolbar),
-  { ssr: false },
-);
-
-// Legacy token in localStorage → keep this session in token mode so users who
-// logged in before the cookie-auth migration stay authed. They migrate to
-// cookie mode on their next logout/login cycle (logout clears multica_token).
-// Sunset: once telemetry shows <1% of sessions still carry multica_token,
-// delete this branch and hard-code `cookieAuth` — the localStorage token is
-// XSS-exposed and is the exact thing the cookie migration exists to remove.
-function hasLegacyToken(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return Boolean(window.localStorage.getItem("multica_token"));
-  } catch {
-    return false;
-  }
-}
 
 // Derive WebSocket URL from the page origin so self-hosted / LAN deployments
 // work without an explicit runtime wsUrl. The Next.js runtime proxy handles
@@ -56,24 +32,19 @@ function deriveWsUrl(): string | undefined {
 const WEB_VERSION =
   process.env.NEXT_PUBLIC_APP_VERSION || packageJson.version || "dev";
 
-registerEE();
 
 export function WebProviders({
   children,
   locale,
   apiBaseUrl,
   wsUrl,
-  devToolbarApiUrl,
 }: {
   children: React.ReactNode;
   locale: SupportedLocale;
   apiBaseUrl?: string;
   wsUrl?: string;
-  /** Set only when the dev toolbar is enabled; the backend it reports. */
-  devToolbarApiUrl?: string;
 }) {
-  const cookieAuth = !hasLegacyToken();
-  const syncUserLocale = useUserLocaleSyncEnabled();
+
   // Stable identity reference so downstream effects keyed on it don't see a
   // new object on every parent render.
   const identity = useMemo(
@@ -93,21 +64,19 @@ export function WebProviders({
           <CoreProvider
             apiBaseUrl={apiBaseUrl}
             wsUrl={wsUrl || deriveWsUrl()}
-            cookieAuth={cookieAuth}
+            cookieAuth
             onLogin={setLoggedInCookie}
-            onLogout={clearLoggedInCookie}
+            onSessionExpired={clearLoggedInCookie}
             identity={identity}
             locale={locale}
             resources={resources}
             localeAdapter={localeAdapter}
-            syncUserLocale={syncUserLocale}
           >
-            <WebNavigationProvider>
+            <LocalSession>
+              <WebNavigationProvider>
               <WebScrollRestorationProvider>{children}</WebScrollRestorationProvider>
-              {process.env.NODE_ENV === "development" && devToolbarApiUrl && (
-                <WebDevToolbar apiUrl={devToolbarApiUrl} />
-              )}
             </WebNavigationProvider>
+            </LocalSession>
           </CoreProvider>
         )}
       </LocaleBundle>

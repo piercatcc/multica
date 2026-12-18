@@ -6,10 +6,6 @@
     "expand_tooltip": "展开",
     "collapse_tooltip": "收起"
   },
-  "create_workspace": {
-    "title": "创建新工作区",
-    "description": "工作区是团队协作处理项目和任务的共享空间。"
-  },
   "delete_issue": {
     "title": "删除任务",
     "description": "将永久删除该任务及其所有评论。此操作不可撤销。",
@@ -37,18 +33,6 @@
     "offline_error": "当前处于离线状态，请联网后重试。",
     "toast_renamed": "项目名称已更新",
     "toast_failed": "重命名项目失败"
-  },
-  "feedback": {
-    "title": "反馈",
-    "placeholder": "聊聊你的体验、遇到的 bug，或想看到的功能...",
-    "toast_uploading": "请等待上传完成...",
-    "toast_too_long": "内容过长",
-    "toast_sent": "感谢反馈！",
-    "toast_failed": "发送反馈失败",
-    "send": "发送反馈",
-    "sending": "发送中...",
-    "github_hint_prefix": "也可在以下平台提交反馈：",
-    "github_hint_link": "GitHub"
   },
   "issue_picker": {
     "search_placeholder": "搜索任务...",
@@ -193,26 +177,6 @@
     "toast_failed": "创建任务失败",
     "toast_duplicate_title": "已存在同名任务",
     "toast_duplicate_view": "查看已有任务",
-    "autopilot_quota_limit": {
-      "title": "该工作区的自动化执行次数已达到上限",
-      "checking_description": "正在查询该工作区可用的账单操作...",
-      "upgrade_description": "升级到 Pro 可提高每月上限并恢复自动化执行，也可以等待额度重置。",
-      "portal_description": "打开账单门户管理该工作区的订阅，以恢复自动化执行。",
-      "contact_description": "请联系工作区所有者或管理员升级套餐，或等待额度重置。",
-      "billing_description": "请前往账单设置查看该工作区可用的升级选项。",
-      "billing_unavailable_description": "暂时无法加载账单操作，请前往账单设置重试。",
-      "billing_disabled_description": "请等待当前额度重置，或联系工作区管理员。",
-      "upgrade_action": "升级到 Pro",
-      "portal_action": "打开账单门户",
-      "billing_action": "查看账单",
-      "addon_description": "加购执行次数可在本月恢复自动化执行，也可以等待额度重置。",
-      "contact_addon_description": "请联系工作区所有者或管理员加购执行次数，或等待额度重置。",
-      "contact_addon_or_upgrade_description": "请联系工作区所有者或管理员加购执行次数或升级套餐，或等待额度重置。",
-      "trial_description": "订阅后本月额度会重新计算，自动化执行立即恢复；也可以等待额度重置。",
-      "contact_trial_description": "请联系工作区所有者或管理员订阅套餐，订阅后本月额度会重新计算；也可以等待额度重置。",
-      "addon_action": "加购执行次数",
-      "upgrade_business_action": "升级到 Business"
-    },
     "toast_link_subissues_all_failed": "关联子任务失败",
     "toast_link_subissues_partial": "{{total}} 个子任务中有 {{failed}} 个关联失败",
     "toast_link_labels_failed": "关联标签失败",
@@ -271,7 +235,6 @@
       "sent_label": "已发送",
       "sent_count": "已发送 {{count}}",
       "version_blocked_tooltip": "守护进程 CLI 必须 ≥ {{min}}",
-      "qoder_attachments_unsupported": "Qoder Cloud Agents 无法读取附件。请移除附件，或换一个智能体。",
       "toast_sent": "已交给智能体——完成后会在收件箱通知你",
       "error_agent_unavailable_fallback": "智能体不可用，请换一个。",
       "error_daemon_version": "该智能体的守护进程 CLI（{{current}}）低于要求的 {{min}}。请升级守护进程后再使用通过智能体创建。",

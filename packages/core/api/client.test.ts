@@ -1139,7 +1139,7 @@ describe("ApiClient", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ error: "workspace slug already exists" }), {
+        new Response(JSON.stringify({ error: "workspace update conflict" }), {
           status: 409,
           statusText: "Conflict",
           headers: { "Content-Type": "application/json" },
@@ -1150,12 +1150,12 @@ describe("ApiClient", () => {
     const client = new ApiClient("https://api.example.test");
 
     try {
-      await client.createWorkspace({ name: "Test", slug: "test" });
-      throw new Error("expected createWorkspace to fail");
+      await client.updateWorkspace("ws-1", { name: "Test" });
+      throw new Error("expected updateWorkspace to fail");
     } catch (error) {
       expect(error).toBeInstanceOf(ApiError);
       expect(error).toMatchObject({
-        message: "workspace slug already exists",
+        message: "workspace update conflict",
         status: 409,
         statusText: "Conflict",
       });
@@ -1412,7 +1412,6 @@ describe("ApiClient", () => {
     await client.updateAutopilot("ap-1", { status: "paused", project_id: null });
     await client.deleteAutopilot("ap-1");
     await client.triggerAutopilot("ap-1");
-    await client.getAutopilotQuotaUsage();
     await client.listAutopilotRuns("ap-1", { limit: 10, offset: 20 });
     await client.createAutopilotTrigger("ap-1", {
       kind: "schedule",
@@ -1454,7 +1453,6 @@ describe("ApiClient", () => {
         method: "POST",
         idempotencyKey: expect.any(String),
       },
-      { url: "https://api.example.test/api/autopilots/usage", method: "GET" },
       { url: "https://api.example.test/api/autopilots/ap-1/runs?limit=10&offset=20", method: "GET" },
       {
         url: "https://api.example.test/api/autopilots/ap-1/triggers",
@@ -1514,77 +1512,6 @@ describe("ApiClient", () => {
     expect(headers["X-Client-Platform"]).toBeUndefined();
     expect(headers["X-Client-Version"]).toBeUndefined();
     expect(headers["X-Client-OS"]).toBeUndefined();
-  });
-
-  it("posts feedback kind and parses the response through the schema", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      new Response(JSON.stringify({ id: "feedback-1", created_at: "2026-06-26T00:00:00Z" }), {
-        status: 201,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const client = new ApiClient("https://api.example.test");
-    const response = await client.createFeedback({
-      message: "Desktop route crashed",
-      url: "app://desktop/acme/issues",
-      workspace_id: "ws-1",
-      kind: "bug",
-      context: {
-        kind: "desktop_route_error",
-        trigger: "route-errorElement",
-        error: {
-          name: "TypeError",
-          message: "Cannot read properties of undefined",
-          stack: "TypeError: Cannot read properties of undefined",
-        },
-      },
-    });
-
-    expect(response).toEqual({
-      id: "feedback-1",
-      created_at: "2026-06-26T00:00:00Z",
-    });
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.example.test/api/feedback",
-      expect.objectContaining({
-        method: "POST",
-        body: JSON.stringify({
-          message: "Desktop route crashed",
-          url: "app://desktop/acme/issues",
-          workspace_id: "ws-1",
-          kind: "bug",
-          context: {
-            kind: "desktop_route_error",
-            trigger: "route-errorElement",
-            error: {
-              name: "TypeError",
-              message: "Cannot read properties of undefined",
-              stack: "TypeError: Cannot read properties of undefined",
-            },
-          },
-        }),
-      }),
-    );
-  });
-
-  it("falls back to an empty feedback response when the server shape drifts", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ id: 42, created_at: "2026-06-26T00:00:00Z" }), {
-          status: 201,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    );
-
-    const client = new ApiClient("https://api.example.test");
-    await expect(client.createFeedback({ message: "hello" })).resolves.toEqual({
-      id: "",
-      created_at: "",
-    });
   });
 
   it("uses the expected HTTP contract for comment trigger preview and suppress", async () => {
@@ -2458,15 +2385,6 @@ describe("ApiClient explicit workspace targeting", () => {
     return (init.headers as Record<string, string>)["X-Workspace-Slug"];
   }
 
-  it("sends the given slug on Mika creation", async () => {
-    const fetchMock = stubOk({ id: "agent-1" });
-    await new ApiClient("https://api.example.test").createMikaAgent(
-      { runtime_id: "runtime-1", language: "en" },
-      "proxima-centauri",
-    );
-    expect(slugHeaderOf(fetchMock)).toBe("proxima-centauri");
-  });
-
   it("sends the given slug when listing another workspace's runtimes", async () => {
     const fetchMock = stubOk([]);
     await new ApiClient("https://api.example.test").listRuntimes(
@@ -2724,73 +2642,6 @@ describe("ApiClient unsubscribe endpoints", () => {
       new ApiClient("https://api.example.test")
         .unsubscribeFromIssueSubtree("issue-1", "user-1", "member"),
     ).rejects.toBeInstanceOf(ApiError);
-  });
-});
-
-describe("ApiClient startMikaOnboarding", () => {
-  it("returns the opening a well-formed response reports", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            started: true,
-            message_id: "message-1",
-            created_at: "2026-01-01T00:00:00Z",
-          }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        ),
-      ),
-    );
-
-    await expect(
-      new ApiClient("https://api.example.test").startMikaOnboarding("session-1", {
-        language: "en",
-      }),
-    ).resolves.toEqual({
-      started: true,
-      message_id: "message-1",
-      created_at: "2026-01-01T00:00:00Z",
-    });
-  });
-
-  it("falls back to started=false when the response is malformed", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ started: "yes" }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    );
-
-    // started=false is the safe reading: the flow treats it as "someone else
-    // already opened this conversation" and navigates, rather than acting on a
-    // body it could not understand.
-    await expect(
-      new ApiClient("https://api.example.test").startMikaOnboarding("session-1", {
-        language: "en",
-      }),
-    ).resolves.toEqual({ started: false });
-  });
-
-  it("tolerates a backend that omits the optional opening fields", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ started: false }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
-    );
-
-    await expect(
-      new ApiClient("https://api.example.test").startMikaOnboarding("session-1", {
-        language: "en",
-      }),
-    ).resolves.toEqual({ started: false });
   });
 });
 
@@ -3265,7 +3116,7 @@ describe("ApiClient session expiry", () => {
 
     expect(store.getState().user).toBeNull();
     expect(store.getState().status).toBe("unauthenticated");
-    expect(store.getState().expired).toBe(true);
+    expect(store.getState().status).toBe("unauthenticated");
     expect(storage.getItem("multica_token")).toBeNull();
   });
 });
@@ -3326,7 +3177,7 @@ describe("ApiClient sliding session renewal", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await expect(client.markOnboardingComplete()).resolves.toBeDefined();
+    await expect(client.updateMe({ name: "Test" })).resolves.toBeDefined();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -3338,7 +3189,7 @@ describe("ApiClient sliding session renewal", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -3350,7 +3201,7 @@ describe("ApiClient sliding session renewal", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -3386,7 +3237,7 @@ describe("ApiClient CSRF headers", () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    await new ApiClient("https://api.example.test").markOnboardingComplete();
+    await new ApiClient("https://api.example.test").updateMe({ name: "Test" });
 
     const headers = capturedHeaders(fetchMock);
     expect(headers["X-CSRF-Token"]).toBe("session-bound");
@@ -3400,7 +3251,7 @@ describe("ApiClient CSRF headers", () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    await new ApiClient("https://api.example.test").markOnboardingComplete();
+    await new ApiClient("https://api.example.test").updateMe({ name: "Test" });
 
     expect(capturedHeaders(fetchMock)["X-CSRF-Token"]).toBe("token-bound");
   });
@@ -3410,7 +3261,7 @@ describe("ApiClient CSRF headers", () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    await new ApiClient("https://api.example.test").markOnboardingComplete();
+    await new ApiClient("https://api.example.test").updateMe({ name: "Test" });
 
     expect(capturedHeaders(fetchMock)["X-CSRF-Token"]).toBeUndefined();
   });
@@ -3430,7 +3281,7 @@ describe("ApiClient CSRF headers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await client.markOnboardingComplete();
+    await client.updateMe({ name: "Test" });
 
     expect(capturedHeaders(fetchMock, 0)["X-CSRF-Token"]).toBe("session-bound");
     expect(capturedHeaders(fetchMock, 1)["X-CSRF-Token"]).toBe("token-bound");
@@ -3449,8 +3300,8 @@ describe("ApiClient CSRF headers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await client.markOnboardingComplete();
-    await client.markOnboardingComplete();
+    await client.updateMe({ name: "Test" });
+    await client.updateMe({ name: "Test" });
 
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(capturedHeaders(fetchMock, 2)["X-CSRF-Token"]).toBe("token-bound");
@@ -3471,10 +3322,10 @@ describe("ApiClient CSRF headers", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     const client = new ApiClient("https://api.example.test");
-    await client.markOnboardingComplete();
+    await client.updateMe({ name: "Test" });
 
     stubCookies("multica_csrf=token-bound-2; multica_csrf_session=session-bound-2");
-    await client.markOnboardingComplete();
+    await client.updateMe({ name: "Test" });
 
     expect(capturedHeaders(fetchMock, 2)["X-CSRF-Token"]).toBe("session-bound-2");
   });
@@ -3516,7 +3367,7 @@ describe("ApiClient shared credential across windows", () => {
     const fetchMock = vi.fn().mockImplementation(async () => jsonResponse({}));
     vi.stubGlobal("fetch", fetchMock);
 
-    await windowB.markOnboardingComplete();
+    await windowB.updateMe({ name: "Test" });
     expect(authHeaderOf(fetchMock, 0)).toBe("Bearer token-v1");
 
     // Window A renews; only shared storage is updated, exactly as the renewal
@@ -3524,7 +3375,7 @@ describe("ApiClient shared credential across windows", () => {
     storage.write("token-v2");
     windowA.setToken("token-v2");
 
-    await windowB.markOnboardingComplete();
+    await windowB.updateMe({ name: "Test" });
     expect(authHeaderOf(fetchMock, 1)).toBe("Bearer token-v2");
   });
 
@@ -3546,7 +3397,7 @@ describe("ApiClient shared credential across windows", () => {
     });
     vi.stubGlobal("fetch", fetchMock);
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
@@ -3559,7 +3410,7 @@ describe("ApiClient shared credential across windows", () => {
       return jsonResponse({ error: "unauthorized" }, 401);
     }));
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
     expect(onUnauthorized).not.toHaveBeenCalled();
     expect(client.getToken()).toBe("signed-in");
   });
@@ -3579,7 +3430,7 @@ describe("ApiClient shared credential across windows", () => {
       vi.fn().mockImplementation(async () => jsonResponse({ error: "invalid token" }, 401)),
     );
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
@@ -3595,7 +3446,7 @@ describe("ApiClient shared credential across windows", () => {
       vi.fn().mockImplementation(async () => jsonResponse({ error: "invalid token" }, 401)),
     );
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
   });
@@ -3610,7 +3461,7 @@ describe("ApiClient shared credential across windows", () => {
       code: "access_not_allowed",
     }, 403)));
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(onUnauthorized).toHaveBeenCalledExactlyOnceWith("access_not_allowed");
   });
@@ -3620,7 +3471,7 @@ describe("ApiClient shared credential across windows", () => {
     const client = new ApiClient("https://api.example.test", { onUnauthorized });
     vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({ error: "not a member", code: "forbidden" }, 403)));
 
-    await expect(client.markOnboardingComplete()).rejects.toBeInstanceOf(ApiError);
+    await expect(client.updateMe({ name: "Test" })).rejects.toBeInstanceOf(ApiError);
 
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
@@ -3760,7 +3611,6 @@ describe("workspace guest lists", () => {
 
   it.each([
     ["listMembers", (c: ApiClient) => c.listMembers("ws-1")],
-    ["listWorkspaceInvitations", (c: ApiClient) => c.listWorkspaceInvitations("ws-1")],
   ])("%s advertises the guest capability", async (_name, call) => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("[]", {
       status: 200, headers: { "Content-Type": "application/json" },

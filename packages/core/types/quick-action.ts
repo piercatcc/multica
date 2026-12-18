@@ -8,17 +8,7 @@
  * response is a `Comment` with `trigger_outcomes` rather than a bespoke shape.
  */
 
-/**
- * The author's stated intent, chosen at creation.
- *
- * - `public`  — meant for the team. If a target is set, every member must
- *   be able to invoke it.
- * - `private` — meant for its creator only; any target is allowed, and the
- *   list endpoint returns it to nobody else.
- *
- * This is intent, NOT an authorization decision — the run endpoint always
- * re-checks invoke permission. Server-driven enum: switch with a `default`.
- */
+/** Historical public rows are now available only to their creator. */
 export type QuickActionVisibility = "private" | "public";
 
 /** Empty means post the prompt without mentioning a target. */
@@ -44,12 +34,6 @@ export interface QuickAction {
   updated_at: string;
   /** Display name of the bound agent or squad. Absent when it no longer resolves. */
   target_name?: string;
-  /**
-   * Whether the bound target is currently invocable by every workspace member.
-   * Plain metadata, not a verdict — settings shows it beside the binding so a
-   * `public` action pointing at a now-private agent reads as visibly wrong.
-   */
-  target_public: boolean;
   /** The bound agent or squad was archived or deleted. */
   target_missing: boolean;
 }
@@ -60,7 +44,6 @@ export interface CreateQuickActionRequest {
   assignee_type?: QuickActionAssigneeType;
   assignee_id?: string;
   prompt: string;
-  visibility?: QuickActionVisibility;
 }
 
 export interface UpdateQuickActionRequest {
@@ -69,7 +52,6 @@ export interface UpdateQuickActionRequest {
   assignee_type?: QuickActionAssigneeType;
   assignee_id?: string;
   prompt?: string;
-  visibility?: QuickActionVisibility;
   status?: QuickActionStatus;
 }
 

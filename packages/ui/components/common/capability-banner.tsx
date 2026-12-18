@@ -8,10 +8,8 @@ type Reason =
   | "not_authenticated"
   | "not_member"
   | "guest_role"
-  | "not_owner_role"
   | "not_admin_role"
   | "not_resource_owner"
-  | "last_owner"
   | "private_visibility"
   | "unknown";
 
@@ -70,8 +68,6 @@ function getCopy(reason: Reason, noun: string, ownerName?: string): string {
       return `Join this workspace to edit this ${noun}.`;
     case "guest_role":
       return `View only — guests can't edit this ${noun}.`;
-    case "not_owner_role":
-      return `View only — only the workspace owner can manage this ${noun}.`;
     case "not_admin_role":
       return `View only — only workspace owners and admins can manage this ${noun}.`;
     case "not_resource_owner":
@@ -79,8 +75,6 @@ function getCopy(reason: Reason, noun: string, ownerName?: string): string {
         return `View only — only ${ownerName} and workspace admins can edit this ${noun}.`;
       }
       return `View only — only the ${noun} owner and workspace admins can edit this ${noun}.`;
-    case "last_owner":
-      return `A workspace must keep at least one owner — promote another member first.`;
     case "private_visibility":
       if (ownerName) {
         return `Personal ${noun} — only ${ownerName} and workspace admins can use this.`;

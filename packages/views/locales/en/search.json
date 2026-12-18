@@ -8,7 +8,6 @@
     "pages": "Pages",
     "views": "Views",
     "commands": "Commands",
-    "members": "Members",
     "agents": "Agents",
     "squads": "Squads",
     "projects": "Projects",
@@ -19,7 +18,6 @@
     "docs": "Docs",
     "cancelled": "Cancelled",
     "recent": "Recent",
-    "workspaces": "Workspaces",
     "new": "New",
     "best_match": "Best match",
     "actions": "Actions"
@@ -42,7 +40,6 @@
     "new_autopilot": "New autopilot",
     "chat_with_agent": "Chat with an agent",
     "change_theme": "Change theme...",
-    "send_feedback": "Send feedback",
     "copy_issue_link": "Copy issue link",
     "copy_identifier": "Copy identifier ({{identifier}})",
     "fold_all_comments": "Fold all comments",
@@ -135,7 +132,7 @@
     "no_results": "No results found.",
     "no_labels": "No labels",
     "type_to_find_issue": "Type to find an issue",
-    "type_to_find_people": "Type to find people and agents"
+    "type_to_find_people": "Type to find agents and squads"
   },
   "delegate": {
     "row": "Hand to agent: “{{prompt}}”",
@@ -152,7 +149,6 @@
     "agent": "Agent",
     "autopilot": "Autopilot",
     "squad": "Squad",
-    "member": "Member",
     "doc": "Doc",
     "chat": "Chat",
     "view": "View"
@@ -164,7 +160,7 @@
     "back": "Back",
     "prefix_commands": "Commands",
     "prefix_issues": "Issues",
-    "prefix_people": "People & agents"
+    "prefix_people": "Agents and squads"
   },
   "trigger": {
     "label": "Search..."

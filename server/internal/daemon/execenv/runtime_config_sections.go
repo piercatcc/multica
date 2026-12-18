@@ -297,9 +297,7 @@ func BuildConnectedAppsBlock(apps []runtimeapps.ConnectedApp) string {
 			"If the task needs one, say so in your reply instead of trying to reach it.\n")
 	}
 	if gateway != "" {
-		fmt.Fprintf(&b, "On `%s`, find tools with `apps_search_tools`, read the schema with `apps_get_tool`, then call `apps_run_tool`. "+
-			"Allowed calls run immediately and return their result. Never work around a blocked call. "+
-			"If the task needs a `not connected` account, call `apps_request_connection` and end your turn.\n", gateway)
+		fmt.Fprintf(&b, "On `%s`, use `apps_list` to check available servers. Allowed calls run immediately. Never bypass a blocked call. If the task needs a `not connected` account, call `apps_request_connection` and end your turn.\n", gateway)
 	}
 	if remote {
 		b.WriteString("Call the tools of an app on its own MCP server directly. " +
@@ -1018,7 +1016,7 @@ const platformSkillName = "multica-platform"
 // description, repeated in the brief's recall hint for agents that never read
 // the skill listing. TestPlatformSkillDomainsMatchDescription keeps it equal to
 // the description, so a new reference cannot ship without reaching the brief.
-const platformSkillDomains = "issue and PR contracts, sub-issues, batch changes, saved views, comment charts and files, mentions, inbox, docs, agents, squads, autopilots, projects, runtimes, local environments, skill import, themes"
+const platformSkillDomains = "issue and PR contracts, sub-issues, batch changes, saved views, comment charts and files, mentions, inbox, docs, agents, squads, autopilots, projects, runtimes, local environments, skill import"
 
 // platformReference returns how the brief should refer to one reference file of
 // the skill carrying the platform contracts, and whether any such skill is

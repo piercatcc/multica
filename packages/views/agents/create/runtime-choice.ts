@@ -8,7 +8,6 @@ import {
   type RuntimeMachine,
 } from "../../runtimes/components/runtime-machines";
 
-export const QODER_PROVIDER = "qoder_cloud";
 
 /** Harness rows shown under an open machine before the rest fold into one row. */
 export const HARNESS_PREVIEW_COUNT = 6;
@@ -33,9 +32,7 @@ export interface RuntimeChoiceGroups {
   remotes: DeviceOption[];
   /** Remote devices with no harness this member may use. */
   hiddenRemoteCount: number;
-  /** Managed cloud runtimes other than Qoder, which has its own tile. */
   cloud: HarnessOption[];
-  qoderRuntime: RuntimeDevice | null;
 }
 
 /**
@@ -77,7 +74,6 @@ export function buildRuntimeChoiceGroups(
   const remotes: DeviceOption[] = [];
   let hiddenRemoteCount = 0;
   const cloud: HarnessOption[] = [];
-  let qoderRuntime: RuntimeDevice | null = null;
 
   for (const machine of machines) {
     const usable = machine.runtimes.filter((runtime) =>
@@ -94,10 +90,7 @@ export function buildRuntimeChoiceGroups(
     }
     if (machine.section === "cloud") {
       for (const runtime of usable) {
-        if (runtime.provider === QODER_PROVIDER) {
-          if (!qoderRuntime || runtime.status === "online") qoderRuntime = runtime;
-          continue;
-        }
+        if (runtime.provider === "qoder_cloud") continue;
         cloud.push(harnessOption(runtime, machine.title));
       }
       continue;
@@ -114,7 +107,7 @@ export function buildRuntimeChoiceGroups(
     });
   }
 
-  return { local, remotes, hiddenRemoteCount, cloud: cloud.sort(byLabel), qoderRuntime };
+  return { local, remotes, hiddenRemoteCount, cloud: cloud.sort(byLabel) };
 }
 
 export function normalizeQuery(query: string): string {

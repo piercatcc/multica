@@ -336,16 +336,14 @@ RETURNING *;
 -- idempotency: a stale-steal retry at the same plan_time cannot create
 -- a second run for the same (trigger_id, planned_at) pair (MUL-3551).
 --
--- idempotency_key is set only for a run that is not metered against the
--- autopilot run quota; uq_autopilot_run_idempotency_key makes a retried
--- request reuse its run.
+-- uq_autopilot_run_idempotency_key makes a retried request reuse its run.
 INSERT INTO autopilot_run (
     autopilot_id, trigger_id, source, status, trigger_payload, squad_id, planned_at,
-    webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, id
+    webhook_delivery_id, reason_code, idempotency_key, id
 ) VALUES (
     $1, sqlc.narg('trigger_id'), $2, $3, sqlc.narg('trigger_payload'),
     sqlc.narg('squad_id'), sqlc.narg('planned_at'),
-    sqlc.narg('webhook_delivery_id'), sqlc.narg('quota_reservation_id'),
+    sqlc.narg('webhook_delivery_id'),
     sqlc.narg('reason_code'), sqlc.narg('idempotency_key'),
     COALESCE(sqlc.narg('id')::uuid, gen_random_uuid())
 ) RETURNING *;
@@ -376,7 +374,7 @@ WHERE webhook_delivery_id = $1
 LIMIT 1;
 
 -- name: ResumeFailedWebhookIssueDelivery :one
--- Keep the original run, issue, and consumed quota. The old delivery retains
+-- Keep the original run and issue. The old delivery retains
 -- its audit link to the run when the new delivery takes over dispatch.
 WITH candidate AS (
     SELECT retry.id AS retry_id, prior.id AS prior_id,
@@ -402,11 +400,6 @@ FROM candidate
 WHERE r.webhook_delivery_id = candidate.prior_id
 RETURNING r.*;
 
--- name: GetAutopilotRunByQuotaReservation :one
-SELECT * FROM autopilot_run
-WHERE quota_reservation_id = $1
-LIMIT 1;
-
 -- name: RecoverPartialAutopilotRun :one
 -- Recovers a partial-state autopilot_run from a crashed first attempt
 -- (the runner wrote the run row but died before creating the downstream
@@ -424,6 +417,7 @@ WITH updated_run AS (
         completed_at = now(),
         failure_reason = 'recovered partial dispatch (crashed before downstream creation)',
         reason_code = 'internal_error',
+        idempotency_key = NULL,
         planned_at = NULL
     WHERE ar.id = $1
       AND (
@@ -436,34 +430,7 @@ WITH updated_run AS (
           FROM agent_task_queue task
           WHERE task.autopilot_run_id = ar.id
       )
-    RETURNING ar.quota_reservation_id
-), locked_reservation AS MATERIALIZED (
-    SELECT qr.*
-    FROM autopilot_quota_reservation qr
-    JOIN updated_run ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), released_reservation AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = 'released', finalized_at = now()
-    FROM locked_reservation AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), settled_period AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - 1,
-        updated_at = now()
-    FROM released_reservation AS released
-    WHERE p.workspace_id = released.workspace_id
-      AND p.period_start = released.period_start
-      AND p.period_end = released.period_end
-    RETURNING p.workspace_id
+    RETURNING ar.id
 )
 SELECT count(*)::bigint FROM updated_run;
 
@@ -512,8 +479,6 @@ WHERE id = $1
 RETURNING *;
 
 -- name: UpdateAutopilotRunSkipped :one
--- Quota safety: this is only for pre-admission skipped rows, which never have
--- reservations. Post-admission skips use UpdateAutopilotRunTerminalWithQuota.
 -- Marks an autopilot_run as skipped without enqueueing any task. Used by the
 -- pre-flight admission check when the assignee agent's runtime is offline:
 -- creating an issue / task in that state would just pile a doomed job onto
@@ -526,64 +491,24 @@ SET status = 'skipped', completed_at = now(), failure_reason = $2,
 WHERE id = $1
 RETURNING *;
 
--- name: UpdateAutopilotRunTerminalWithQuota :one
--- Finalizes a run and its still-reserved quota slot in one statement. Runs
--- created while the entitlement gate is off have a NULL reservation ID, so
--- the quota CTEs become empty without an extra BEGIN/COMMIT round trip.
--- Consumed slots are deliberately immutable: create_issue is chargeable once
--- the issue exists, even if that issue is later blocked, cancelled, or deleted.
--- The CTE sequence is: update the run, lock a still-reserved slot, finalize
--- that slot exactly once, then move one unit from reserved_count to either
--- used_count (consume) or nowhere (release). used_count never decreases.
-WITH updated_run AS (
-    UPDATE autopilot_run AS ar
-    SET status = @terminal_status::text,
-        completed_at = now(),
-        result = CASE
-            WHEN @terminal_status::text = 'completed' THEN sqlc.narg('result')::jsonb
-            ELSE ar.result
-        END,
-        failure_reason = CASE
-            WHEN @terminal_status::text IN ('failed', 'skipped') THEN sqlc.narg('failure_reason')::text
-            ELSE ar.failure_reason
-        END,
-        reason_code = CASE
-            WHEN @terminal_status::text IN ('failed', 'skipped') THEN sqlc.narg('reason_code')::text
-            ELSE ar.reason_code
-        END
-    WHERE ar.id = @run_id
-    RETURNING ar.*
-), locked_reservation AS MATERIALIZED (
-    SELECT qr.*
-    FROM autopilot_quota_reservation qr
-    JOIN updated_run ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), finalized_reservation AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = CASE WHEN @consume::boolean THEN 'consumed' ELSE 'released' END,
-        finalized_at = now()
-    FROM locked_reservation AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), settled_period AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - 1,
-        used_count = used_count + CASE WHEN @consume::boolean THEN 1 ELSE 0 END,
-        updated_at = now()
-    FROM finalized_reservation AS finalized
-    WHERE p.workspace_id = finalized.workspace_id
-      AND p.period_start = finalized.period_start
-      AND p.period_end = finalized.period_end
-    RETURNING p.workspace_id
-)
-SELECT * FROM updated_run;
+-- name: UpdateAutopilotRunTerminal :one
+UPDATE autopilot_run AS ar
+SET status = @terminal_status::text,
+    completed_at = now(),
+    result = CASE
+        WHEN @terminal_status::text = 'completed' THEN sqlc.narg('result')::jsonb
+        ELSE ar.result
+    END,
+    failure_reason = CASE
+        WHEN @terminal_status::text IN ('failed', 'skipped') THEN sqlc.narg('failure_reason')::text
+        ELSE ar.failure_reason
+    END,
+    reason_code = CASE
+        WHEN @terminal_status::text IN ('failed', 'skipped') THEN sqlc.narg('reason_code')::text
+        ELSE ar.reason_code
+    END
+WHERE ar.id = @run_id
+RETURNING ar.*;
 
 -- =====================
 -- Scheduler Queries
@@ -694,47 +619,11 @@ LIMIT 1;
 -- name: FailAutopilotRunsByIssue :many
 -- Fails active autopilot runs linked to a given issue.
 -- Must be called BEFORE issue deletion (ON DELETE SET NULL clears issue_id).
--- Only still-reserved run_only slots are released. A create_issue slot was
--- consumed when the issue was created and remains counted after deletion.
-WITH updated_runs AS (
-    UPDATE autopilot_run
-    SET status = 'failed', completed_at = now(), failure_reason = 'linked issue was deleted'
-    WHERE issue_id = $1
-      AND status IN ('issue_created', 'running')
-    RETURNING *
-), locked_reservations AS MATERIALIZED (
-    SELECT qr.*
-    FROM autopilot_quota_reservation qr
-    JOIN updated_runs ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), released_reservations AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = 'released', finalized_at = now()
-    FROM locked_reservations AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), released_by_period AS (
-    SELECT workspace_id, period_start, period_end, count(*)::bigint AS released_count
-    FROM released_reservations
-    GROUP BY workspace_id, period_start, period_end
-), settled_periods AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - released.released_count,
-        updated_at = now()
-    FROM released_by_period AS released
-    WHERE p.workspace_id = released.workspace_id
-      AND p.period_start = released.period_start
-      AND p.period_end = released.period_end
-    RETURNING p.workspace_id
-)
-SELECT * FROM updated_runs;
+UPDATE autopilot_run
+SET status = 'failed', completed_at = now(), failure_reason = 'linked issue was deleted'
+WHERE issue_id = $1
+  AND status IN ('issue_created', 'running')
+RETURNING *;
 
 -- =====================
 -- Failure-rate auto-pause
@@ -816,16 +705,6 @@ WHERE s.autopilot_id = ANY($1::uuid[])
   AND s.user_type = 'member'
 ORDER BY s.autopilot_id ASC, s.created_at ASC, s.user_id ASC;
 
--- name: AddAutopilotSubscriber :exec
-INSERT INTO autopilot_subscriber (autopilot_id, user_type, user_id)
-VALUES ($1, $2, $3)
-ON CONFLICT (autopilot_id, user_type, user_id) DO NOTHING;
-
--- name: DeleteAutopilotSubscribersForAutopilot :exec
--- Paired with a re-insert loop to implement full-replace PATCH semantics.
-DELETE FROM autopilot_subscriber
-WHERE autopilot_id = $1;
-
 -- name: DeleteAutopilotSubscribersByMember :exec
 -- Autopilot subscribers carry no FK, so member removal must prune them in the
 -- same application transaction. Scope through the autopilot's workspace: the
@@ -846,19 +725,6 @@ WHERE s.autopilot_id = a.id
 SELECT * FROM autopilot_collaborator
 WHERE autopilot_id = $1
 ORDER BY created_at ASC, user_id ASC;
-
--- name: AddAutopilotCollaborator :one
--- Re-granting an existing collaborator is a no-op that refreshes granted_by,
--- so the call is idempotent from the API boundary.
-INSERT INTO autopilot_collaborator (autopilot_id, user_type, user_id, granted_by)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (autopilot_id, user_type, user_id)
-    DO UPDATE SET granted_by = EXCLUDED.granted_by
-RETURNING *;
-
--- name: DeleteAutopilotCollaborator :exec
-DELETE FROM autopilot_collaborator
-WHERE autopilot_id = $1 AND user_type = $2 AND user_id = $3;
 
 -- name: DeleteAutopilotCollaboratorsByMember :exec
 -- Collaborator grants carry no FK, so member removal must prune them in the

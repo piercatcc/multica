@@ -37,7 +37,7 @@ export function useDisconnectPersonalApp() {
   const qc = useQueryClient();
   const wsId = useWorkspaceId();
   return useMutation({
-    mutationFn: (connectionId: string) => api.deleteComposioConnection(connectionId),
+    mutationFn: (connectionId: string) => api.deletePersonalAppConnection(connectionId),
     onSettled: () => qc.invalidateQueries({ queryKey: connectedAppsKeys.all(wsId) }),
   });
 }
@@ -64,7 +64,7 @@ export function useDismissTeamAppRequests() {
 
 /** Replaces an agent's apps. The new list shows at once in the agent's apps
  * and the overview, and rolls back if the save fails. The legacy
- * `composio_toolkit_allowlist` on the agent follows server-side, so the agent
+ * `app_toolkit_allowlist` on the agent follows server-side, so the agent
  * list is refreshed too, once the last save in flight settles. */
 export function useUpdateAgentApps(agentId: string) {
   const qc = useQueryClient();

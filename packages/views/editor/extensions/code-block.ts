@@ -43,8 +43,8 @@ function highlightSpans(node: PMNode, lowlight: Lowlight, defaultLanguage: strin
 /**
  * Syntax highlighting that stays cheap on a long, live doc. The stock lowlight
  * plugin walks every node of the doc twice on each transaction, and
- * re-highlights every code block whenever a step spans one, which is every
- * change a collaborator makes (they arrive as a whole-document replace).
+ * re-highlights every code block whenever a step spans one, including on
+ * whole-document replacements.
  * Here a code block is highlighted once per version of its node, and the walk
  * skips inline content.
  */

@@ -338,10 +338,10 @@ func TestUnbindAgentsAndDeleteRuntime_RedactsAgentBroadcast(t *testing.T) {
 	if !broadcast.McpConfigRedacted {
 		t.Fatal("broadcast must mark mcp_config as redacted")
 	}
-	if broadcast.ComposioToolkitAllowlist != nil {
-		t.Fatalf("broadcast leaked Composio allowlist: %v", broadcast.ComposioToolkitAllowlist)
+	if broadcast.AppToolkitAllowlist != nil {
+		t.Fatalf("broadcast leaked Composio allowlist: %v", broadcast.AppToolkitAllowlist)
 	}
-	if !broadcast.ComposioToolkitAllowlistRedacted {
+	if !broadcast.AppToolkitAllowlistRedacted {
 		t.Fatal("broadcast must mark Composio allowlist as redacted")
 	}
 }

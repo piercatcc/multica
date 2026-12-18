@@ -6,8 +6,6 @@ import zhHansSettings from "./zh-Hans/settings.json";
 import zhHansIssues from "./zh-Hans/issues.json";
 import zhHansAgents from "./zh-Hans/agents.json";
 import zhHansEditor from "./zh-Hans/editor.json";
-import zhHansOnboarding from "./zh-Hans/onboarding.json";
-import zhHansInvite from "./zh-Hans/invite.json";
 import zhHansLabels from "./zh-Hans/labels.json";
 import zhHansMembers from "./zh-Hans/members.json";
 import zhHansMyIssues from "./zh-Hans/my-issues.json";
@@ -24,7 +22,6 @@ import zhHansLayout from "./zh-Hans/layout.json";
 import zhHansUsage from "./zh-Hans/usage.json";
 import zhHansUi from "./zh-Hans/ui.json";
 import zhHansSquads from "./zh-Hans/squads.json";
-import zhHansBilling from "./zh-Hans/billing.json";
 
 const resources: LocaleResources = {
   docs: zhHansDocs,
@@ -34,8 +31,6 @@ const resources: LocaleResources = {
   issues: zhHansIssues,
   agents: zhHansAgents,
   editor: zhHansEditor,
-  onboarding: zhHansOnboarding,
-  invite: zhHansInvite,
   labels: zhHansLabels,
   members: zhHansMembers,
   "my-issues": zhHansMyIssues,
@@ -52,7 +47,6 @@ const resources: LocaleResources = {
   usage: zhHansUsage,
   ui: zhHansUi,
   squads: zhHansSquads,
-  billing: zhHansBilling,
 };
 
 export default resources;

@@ -3,31 +3,8 @@ import type { Doc, DocTree } from "../types";
 import { docKeys } from "./queries";
 import { DocSummarySchema } from "./schemas";
 
-const liveDocs = new Map<string, number>();
-
-/**
- * Marks a doc as edited live in this tab until the returned function runs.
- * Its body then comes from the live session, so another save does not need
- * to download it again.
- */
-export function holdLiveDoc(id: string): () => void {
-  liveDocs.set(id, (liveDocs.get(id) ?? 0) + 1);
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    const count = (liveDocs.get(id) ?? 1) - 1;
-    if (count > 0) liveDocs.set(id, count);
-    else liveDocs.delete(id);
-  };
-}
-
-/**
- * Applies a `doc:updated` event to the cache. Every live save broadcasts one
- * to the whole workspace every few seconds, so it patches the tree and the
- * doc's metadata in place instead of refetching every doc query: the body is
- * fetched again only by a tab that shows it outside a live session.
- */
+// A version change invalidates the Markdown body. Metadata-only changes
+// can be applied immediately without touching an open draft.
 export function applyDocUpdated(qc: QueryClient, wsId: string, payload: unknown) {
   const event = payload as { doc?: unknown; version?: unknown } | undefined;
   const parsed = DocSummarySchema.safeParse(event?.doc);
@@ -54,10 +31,6 @@ export function applyDocUpdated(qc: QueryClient, wsId: string, payload: unknown)
   if (detail && summary.revision >= detail.revision) {
     if (summary.revision === detail.revision) {
       qc.setQueryData<Doc>(detailKey, { ...detail, ...summary });
-    } else if (liveDocs.has(summary.id)) {
-      qc.setQueryData<Doc>(detailKey, { ...detail, ...summary });
-      // The cached body is now behind its revision: fetch it on next use.
-      void qc.invalidateQueries({ queryKey: detailKey, refetchType: "none" });
     } else {
       void qc.invalidateQueries({ queryKey: detailKey });
     }

@@ -36,9 +36,6 @@ import {
 } from "@multica/views/layout";
 import { SearchCommand } from "@multica/views/search";
 import { FloatingChat } from "@multica/views/chat/floating-chat";
-import { StarPrompt } from "@multica/views/star-prompt";
-import { WorkspaceTrialNotices } from "@multica/views/billing";
-import { WhatsNewDeck } from "@multica/views/whats-new";
 import { WorkspaceSlugProvider, paths, useCurrentWorkspace } from "@multica/core/paths";
 import { workspaceListOptions } from "@multica/core/workspace";
 import {
@@ -61,8 +58,6 @@ import { DaemonPanel } from "./daemon-panel";
 import { selectLocalDaemonTrayTasks } from "./tray-active-tasks";
 import { TabBar } from "./tab-bar";
 import { TabContent } from "./tab-content";
-import { WindowOverlay } from "./window-overlay";
-import { UpdateNotification } from "./update-notification";
 import { WindowToolbar } from "./window-toolbar";
 import { useWindowChrome } from "@/hooks/use-window-chrome";
 
@@ -276,17 +271,6 @@ function dispatchSyntheticShortcut(target: EventTarget, chord: ShortcutChord | n
   );
 }
 
-function DesktopGuestRoleSync({
-  workspaceId,
-  guestRef,
-}: {
-  workspaceId: string;
-  guestRef: React.MutableRefObject<boolean>;
-}) {
-  guestRef.current = useIsGuest(workspaceId);
-  return null;
-}
-
 /** Routes native OS application menu commands into the active desktop shell. */
 function DesktopAppMenuBridge({
   slug,
@@ -300,21 +284,20 @@ function DesktopAppMenuBridge({
   const toggleNav = shell?.toggleNav ?? toggleSidebar;
   const navigation = useNavigation();
   const workspace = useCurrentWorkspace();
-  const guestRef = useRef(false);
-  if (!workspace?.id) guestRef.current = false;
+  const isGuest = useIsGuest(workspace?.id);
   const workspacePaths = useMemo(() => paths.workspace(slug), [slug]);
 
-  const depsRef = useRef({ navigation, toggleNav, workspacePaths, onOpenDaemonLogs });
-  depsRef.current = { navigation, toggleNav, workspacePaths, onOpenDaemonLogs };
+  const depsRef = useRef({ navigation, toggleNav, workspacePaths, onOpenDaemonLogs, isGuest });
+  depsRef.current = { navigation, toggleNav, workspacePaths, onOpenDaemonLogs, isGuest };
 
   useEffect(() => {
     return window.desktopAPI.onAppMenuCommand?.((command: AppMenuCommand) => {
-      const isGuest = guestRef.current;
       const {
         navigation: nav,
         toggleNav: toggle,
         workspacePaths: p,
         onOpenDaemonLogs: openLogs,
+        isGuest,
       } = depsRef.current;
       const canUseFloatingChat = () => {
         if (isGuest || !useChatStore.getState().floatingChatEnabled) return false;
@@ -393,16 +376,11 @@ function DesktopAppMenuBridge({
         case "open-daemon-logs":
           openLogs();
           return;
-        case "open-updates-settings":
-          nav.push(`${p.settings()}?tab=updates`);
-          return;
       }
     });
   }, []);
 
-  return workspace?.id ? (
-    <DesktopGuestRoleSync workspaceId={workspace.id} guestRef={guestRef} />
-  ) : null;
+  return null;
 }
 
 /**
@@ -553,9 +531,7 @@ export function DesktopShell() {
           mount WorkspaceRouteLayout, which calls setCurrentWorkspace()
           to populate the slug. The rail gates on the resolved slug
           (see above) to avoid the useRequiredWorkspaceSlug and
-          useWorkspaceId throws. Zero-workspace users see the
-          window-level overlay (new-workspace flow) triggered by
-          IndexRedirect, not a route. */}
+          useWorkspaceId throws. */}
       <WorkspaceSlugProvider slug={slug}>
         <DesktopInboxBridge />
         <div className="flex h-screen">
@@ -590,7 +566,6 @@ export function DesktopShell() {
                 {slug && (
                   <AppRail
                     topSlot={<RailTopSpacer />}
-                    footerSlot={<UpdateNotification />}
                     // The card starts right under the top bar; the 7px
                     // centres the workspace tile on its header band.
                     className="hidden pt-[7px] md:flex"
@@ -608,11 +583,8 @@ export function DesktopShell() {
                         click just froze until the destination committed
                         (MUL-6404). */}
                     <NavigationProgress />
-                    {slug && <WorkspaceTrialNotices />}
                     <TabContent />
                     {slug && <FloatingChat />}
-                    {slug && <StarPrompt />}
-                    {slug && <WhatsNewDeck />}
                   </MainCanvas>
                   {slug && <AppBottomBar />}
                 </div>
@@ -626,7 +598,6 @@ export function DesktopShell() {
           open={daemonLogsOpen}
           onOpenChange={setDaemonLogsOpen}
         />
-        <WindowOverlay />
       </WorkspaceSlugProvider>
     </DesktopNavigationProvider>
   );

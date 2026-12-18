@@ -52,7 +52,6 @@ import { HealthIcon, useHealthLabel } from "./shared";
 import { DeleteRuntimeDialog } from "./delete-runtime-dialog";
 import { DeleteRuntimeProfileDialog } from "./delete-runtime-profile-dialog";
 import { RuntimeProfilesDialog } from "./runtime-profiles-dialog";
-import { RuntimeListVisibility } from "./runtime-list-visibility";
 import {
   computeCostInWindow,
   pctChange,
@@ -133,11 +132,9 @@ export function buildWorkloadIndex(
 function RuntimeNameCell({
   runtime,
   machineTitle,
-  canEditVisibility,
 }: {
   runtime: AgentRuntime;
   /** Owner-only, the same rule as the detail page. */
-  canEditVisibility: boolean;
   /**
    * The containing machine's title. Lets a per-runtime alias surface here
    * while a machine-level rename (shared by every runtime on the daemon)
@@ -157,7 +154,6 @@ function RuntimeNameCell({
           <PendingRuntimeBadge runtime={runtime} />
         </>
       }
-      trailing={<RuntimeListVisibility runtime={runtime} canEdit={canEditVisibility} />}
     />
   );
 }
@@ -607,13 +603,6 @@ export function RuntimeList({
         <RuntimeNameCell
           runtime={row.runtime}
           machineTitle={machineTitle}
-          // Pending custom runtimes are client-side placeholders the server
-          // cannot patch yet.
-          canEditVisibility={
-            !!user &&
-            row.runtime.owner_id === user.id &&
-            !isPendingCustomRuntime(row.runtime)
-          }
         />
       ),
     },

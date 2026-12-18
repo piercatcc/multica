@@ -1,6 +1,6 @@
 // Shared web/desktop code must not replace the whole document. On Desktop the
 // main process's navigation guard cancels any document navigation that leaves
-// the renderer entry, without an error or a visible sign: MUL-8964's Composio
+// the renderer entry, without an error or a visible sign: MUL-8964's app
 // connect button sat on "Connecting…" because `window.location.href = url`
 // went nowhere. jsdom tests and the web app never notice.
 //

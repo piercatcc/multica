@@ -5,11 +5,8 @@ import type {
   AppsOverview,
 } from "@multica/core/types";
 import {
-  accountAction,
   accountFor,
   appAccountStatus,
-  teamRequestFor,
-  viewerTeamAsk,
   type AppAccountStatus,
 } from "../../common/app-status";
 
@@ -63,7 +60,6 @@ const POPULAR_LIMIT = 6;
 export function buildAppDirectory({
   overview,
   catalog,
-  viewerId,
 }: {
   overview: AppsOverview;
   catalog: AppCatalogEntry[];
@@ -71,15 +67,15 @@ export function buildAppDirectory({
 }): AppDirectory {
   const entries = new Map(catalog.map((entry) => [entry.slug, entry]));
   const slugs = new Set<string>(catalog.map((entry) => entry.slug));
-  for (const c of [...overview.team, ...overview.personal]) {
+  for (const c of overview.personal) {
     if (c.status !== "revoked") slugs.add(c.toolkit_slug);
   }
-  for (const a of overview.agent_apps) slugs.add(a.toolkit_slug);
+  for (const a of overview.agent_apps) if (a.account_scope === "personal") slugs.add(a.toolkit_slug);
 
   const apps = new Map(
     [...slugs].map((slug) => [
       slug,
-      describeApp(slug, entries.get(slug), overview, viewerId),
+      describeApp(slug, entries.get(slug), overview),
     ]),
   );
   const described = [...apps.values()];
@@ -101,15 +97,11 @@ function describeApp(
   slug: string,
   entry: AppCatalogEntry | undefined,
   overview: AppsOverview,
-  viewerId: string | null,
 ): DirectoryApp {
-  const uses = overview.agent_apps.filter((a) => a.toolkit_slug === slug);
+  const uses = overview.agent_apps.filter((a) => a.account_scope === "personal" && a.toolkit_slug === slug);
   const usedScopes = new Set(uses.map((a) => a.account_scope));
-  const request = teamRequestFor(overview, slug);
-  const hasTeam = !!accountFor(overview, "team", slug);
   const hasPersonal = !!accountFor(overview, "personal", slug);
   const scopes: AppAccountScope[] = [];
-  if (hasTeam || usedScopes.has("team") || (request && !hasTeam)) scopes.push("team");
   if (hasPersonal || usedScopes.has("personal")) scopes.push("personal");
 
   let status: AppAccountStatus | null = null;
@@ -125,11 +117,8 @@ function describeApp(
   const blocked = (scope: AppAccountScope) =>
     usedScopes.has(scope) && appAccountStatus(overview, scope, slug) !== "connected";
   const needsAttention =
-    blocked("team") ||
     blocked("personal") ||
-    appAccountStatus(overview, "team", slug) === "needs_reconnecting" ||
-    appAccountStatus(overview, "personal", slug) === "needs_reconnecting" ||
-    (overview.can_manage && !!request && !hasTeam);
+    appAccountStatus(overview, "personal", slug) === "needs_reconnecting";
 
   return {
     slug,
@@ -139,42 +128,19 @@ function describeApp(
     status,
     statusScope,
     agentIds: [...new Set(uses.map((a) => a.agent_id))],
-    request: hasTeam ? undefined : request,
-    inUse: hasTeam || hasPersonal || uses.length > 0,
+    inUse: hasPersonal || uses.length > 0,
     needsAttention,
-    action: cardAction(slug, status, statusScope, overview, viewerId),
+    action: cardAction(status, statusScope),
   };
 }
 
 function cardAction(
-  slug: string,
   status: AppAccountStatus | null,
   scope: AppAccountScope | null,
-  overview: AppsOverview,
-  viewerId: string | null,
 ): AppCardAction | null {
   if (status === null || scope === null) return { kind: "set_up" };
-  const action = accountAction({
-    scope,
-    status,
-    canManage: overview.can_manage,
-    // The card swaps Connect for the upgrade link itself.
-    needsUpgrade: false,
-    viewerAsk: scope === "team" ? viewerTeamAsk(overview, slug, viewerId) : null,
-  });
-  switch (action) {
-    case "connect":
-    case "upgrade":
-      return { kind: "connect", scope, reconnect: false };
-    case "reconnect":
-      return { kind: "connect", scope, reconnect: true };
-    case "ask_admin":
-      return { kind: "ask_admin" };
-    case "withdraw":
-      return { kind: "withdraw" };
-    case null:
-      return null;
-  }
+  if (status === "connected") return null;
+  return { kind: "connect", scope: "personal", reconnect: status === "needs_reconnecting" };
 }
 
 export function matchesAppSearch(app: DirectoryApp, query: string): boolean {

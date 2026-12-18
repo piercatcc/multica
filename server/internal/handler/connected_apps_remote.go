@@ -4,24 +4,24 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
-	"github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/logger"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // Remote MCP apps (MUL-9792): apps such as Mobbin whose own MCP server
 // Multica connects to over OAuth. They sit in the same catalog, accounts and
-// agent apps as Composio apps; only connecting and executing differ.
+// agent apps as the native CLI integration.
 
 // AppsRemoteGateway (POST /api/apps/mcp/{app}) is the MCP server a run sees
 // for one remote app. It authenticates like AppsGateway.
 func (h *Handler) AppsRemoteGateway(w http.ResponseWriter, r *http.Request) {
-	if h.ConnectedApps == nil || !h.composioMCPAppsEnabled(r.Context()) {
+	if h.ConnectedApps == nil || !h.connectedAppsEnabled(r.Context()) {
 		http.Error(w, "connected apps are not configured", http.StatusServiceUnavailable)
 		return
 	}
@@ -30,30 +30,20 @@ func (h *Handler) AppsRemoteGateway(w http.ResponseWriter, r *http.Request) {
 
 // AppsOAuthCallback (GET /api/apps/oauth/callback) is where a remote app's
 // authorization server sends the browser back. It is public: the sealed state
-// names who started the handshake. Like the Composio callback, every failure
+// names who started the handshake. Every failure
 // collapses to one generic redirect.
 func (h *Handler) AppsOAuthCallback(w http.ResponseWriter, r *http.Request) {
-	if h.Composio == nil || h.ConnectedApps == nil || !h.composioMCPAppsEnabled(r.Context()) {
+	if h.ConnectedApps == nil || !h.connectedAppsEnabled(r.Context()) {
 		writeFeatureDisabled(w, "apps_not_configured", "connected apps are not configured")
 		return
 	}
 	q := r.URL.Query()
 	result, err := h.ConnectedApps.CompleteRemoteConnect(r.Context(), q.Get("state"), q.Get("code"), q.Get("error"))
-	redirect := composio.CallbackResult{ToolkitSlug: result.Slug, ReturnTo: result.ReturnTo, Desktop: result.Desktop}
-	if result.Scope == connectedapps.ScopeTeam {
-		redirect.WorkspaceID = uuidToString(result.Owner)
-	} else if result.Owner.Valid {
-		redirect.UserID = uuidToString(result.Owner)
-	}
-	if errors.Is(err, composio.ErrTeamConnectRefused) {
-		http.Redirect(w, r, h.Composio.CallbackRedirectFailure(redirect, composio.CallbackFeatureLockedReason), http.StatusFound)
-		return
-	}
 	if err != nil {
 		if !errors.Is(err, connectedapps.ErrRemoteState) {
 			slog.Warn("apps remote connect failed", append(logger.RequestAttrs(r), "app", result.Slug, "error", err)...)
 		}
-		http.Redirect(w, r, h.Composio.CallbackRedirect(redirect, false), http.StatusFound)
+		http.Redirect(w, r, appConnectionRedirect(h.cfg.AppURL, result, false), http.StatusFound)
 		return
 	}
 	if result.Scope == connectedapps.ScopePersonal {
@@ -61,7 +51,7 @@ func (h *Handler) AppsOAuthCallback(w http.ResponseWriter, r *http.Request) {
 	} else {
 		h.ConnectedApps.ResolveTeamConnectRequests(r.Context(), result.Owner, result.Actor, result.Slug)
 	}
-	http.Redirect(w, r, h.Composio.CallbackRedirect(redirect, true), http.StatusFound)
+	http.Redirect(w, r, appConnectionRedirect(h.cfg.AppURL, result, true), http.StatusFound)
 }
 
 // listRemoteAppTools is ListAppTools for a remote app. Its tools come from the
@@ -115,4 +105,38 @@ func (h *Handler) remoteConnections(r *http.Request, scope string, workspaceID, 
 		return nil, nil
 	}
 	return h.Queries.ListRemoteAppConnectionsForOwner(r.Context(), db.ListRemoteAppConnectionsForOwnerParams{Scope: scope, OwnerID: owner, WorkspaceID: workspaceID})
+}
+
+func appConnectionRedirect(base string, result connectedapps.RemoteConnectResult, success bool) string {
+	base = strings.TrimRight(base, "/")
+	q := url.Values{}
+	path := "/settings"
+	if result.Desktop {
+		path = "/apps/return"
+		if connectedapps.SafeReturnPath(result.ReturnTo) {
+			q.Set("return_to", result.ReturnTo)
+		}
+	} else if connectedapps.SafeReturnPath(result.ReturnTo) {
+		var raw string
+		path, raw, _ = strings.Cut(result.ReturnTo, "?")
+		if params, err := url.ParseQuery(raw); err == nil {
+			q = params
+		}
+	} else {
+		q.Set("tab", "apps")
+		if success {
+			q.Set("connected", result.Slug)
+		} else {
+			q.Set("error", "app_connect_failed")
+		}
+		return base + path + "?" + q.Encode()
+	}
+	if success {
+		q.Set("app_connected", result.Slug)
+	} else if result.Slug != "" {
+		q.Set("app_connect_error", result.Slug)
+	} else {
+		q.Set("error", "app_connect_failed")
+	}
+	return base + path + "?" + q.Encode()
 }

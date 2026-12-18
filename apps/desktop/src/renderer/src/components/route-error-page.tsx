@@ -1,26 +1,9 @@
-import { useMemo } from "react";
 import { isRouteErrorResponse, useLocation, useRouteError } from "react-router-dom";
-import { AlertTriangle, Compass, RotateCw, Send, X } from "@multica/ui/icons";
+import { AlertTriangle, Compass, RotateCw, X } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { useT } from "@multica/views/i18n";
-import type { DesktopRouteErrorFeedbackContext } from "@multica/core/feedback";
-import { useModalStore } from "@multica/core/modals";
 import { useTabStore } from "@/stores/tab-store";
 
-export function createRouteErrorFeedbackContext({
-  error,
-  trigger,
-}: {
-  error: unknown;
-  trigger: string;
-}): DesktopRouteErrorFeedbackContext {
-  const normalized = normalizeError(error);
-  return {
-    kind: "desktop_route_error",
-    trigger,
-    error: normalized,
-  };
-}
 
 /**
  * Resolve the workspace the user is actually in, for a recovery entry point.
@@ -111,14 +94,6 @@ function DesktopNotFoundPage() {
 function DesktopUnexpectedErrorPage({ error }: { error: unknown }) {
   const { t } = useT("settings");
   const recoveryRoute = useRecoveryRoute();
-  const feedbackContext = useMemo(
-    () =>
-      createRouteErrorFeedbackContext({
-        error,
-        trigger: "route-errorElement",
-      }),
-    [error],
-  );
   const rawMessage = normalizeError(error).message;
   const message =
     rawMessage === "Unknown route error"
@@ -173,18 +148,6 @@ function DesktopUnexpectedErrorPage({ error }: { error: unknown }) {
         >
           <X className="mr-2 h-4 w-4" aria-hidden="true" />
           {t(($) => $.desktop.errors.close_tab)}
-        </Button>
-        <Button
-          type="button"
-          onClick={() =>
-            useModalStore.getState().open("feedback", {
-              kind: "bug",
-              context: feedbackContext,
-            })
-          }
-        >
-          <Send className="mr-2 h-4 w-4" aria-hidden="true" />
-          {t(($) => $.desktop.errors.report_error)}
         </Button>
       </div>
     </div>

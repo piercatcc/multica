@@ -18,7 +18,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/dispatch"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/inbox"
@@ -38,12 +37,10 @@ type TxStarter interface {
 }
 
 type AutopilotService struct {
-	Queries      *db.Queries
-	TxStarter    TxStarter
-	Bus          *events.Bus
-	TaskSvc      *TaskService
-	Entitlements entitlement.Provider
-	QuotaMetrics AutopilotQuotaMetrics
+	Queries   *db.Queries
+	TxStarter TxStarter
+	Bus       *events.Bus
+	TaskSvc   *TaskService
 }
 
 // DefaultAutopilotTriggerTimezone is the timezone used to render Autopilot
@@ -137,7 +134,7 @@ func (s *AutopilotService) DispatchAutopilot(
 	// dropped.
 	// webhookDeliveryID is invalid here — durable webhook deliveries admit through
 	// AdmitAutopilotWebhookDelivery instead of this entry point.
-	run, _, err := s.dispatchAutopilot(ctx, autopilot, triggerID, source, payload, pgtype.Timestamptz{}, pgtype.UUID{}, pgtype.UUID{}, source+":"+newAutopilotIdempotencyKey(), meteredRun)
+	run, _, err := s.dispatchAutopilot(ctx, autopilot, triggerID, source, payload, pgtype.Timestamptz{}, pgtype.UUID{}, pgtype.UUID{}, source+":"+NewRequestIdempotencyKey())
 	return run, err
 }
 
@@ -162,23 +159,10 @@ func (s *AutopilotService) DispatchAutopilotManual(
 	payload []byte,
 	actorUserID pgtype.UUID,
 ) (*db.AutopilotRun, dispatch.ReasonCode, error) {
-	return s.DispatchAutopilotManualWithKey(ctx, autopilot, triggerID, payload, actorUserID, newAutopilotIdempotencyKey(), ManualRunStartedByMember)
+	return s.DispatchAutopilotManualWithKey(ctx, autopilot, triggerID, payload, actorUserID, NewRequestIdempotencyKey())
 }
 
-// ManualRunStarter is who pressed "run now". A run a member starts directly is
-// not metered against the workspace's autopilot run quota. A run an agent starts
-// on a member's behalf is metered, because an agent can repeat the call with
-// nobody watching.
-type ManualRunStarter int
-
-const (
-	ManualRunStartedByMember ManualRunStarter = iota
-	ManualRunStartedByAgent
-)
-
-// DispatchAutopilotManualWithKey preserves a caller-supplied request key so
-// retrying the same HTTP request cannot reserve or execute twice, whether or not
-// the run is metered.
+// DispatchAutopilotManualWithKey deduplicates retries from both members and agents.
 func (s *AutopilotService) DispatchAutopilotManualWithKey(
 	ctx context.Context,
 	autopilot db.Autopilot,
@@ -186,17 +170,12 @@ func (s *AutopilotService) DispatchAutopilotManualWithKey(
 	payload []byte,
 	actorUserID pgtype.UUID,
 	idempotencyKey string,
-	startedBy ManualRunStarter,
 ) (*db.AutopilotRun, dispatch.ReasonCode, error) {
 	// The manual path is the one surface that shows a per-run outcome to a human,
 	// so it returns the typed reason code decided at the admission source. No
 	// webhook delivery on the manual path.
 	key := "manual:" + util.UUIDToString(autopilot.ID) + ":" + idempotencyKey
-	metering := meteredRun
-	if startedBy == ManualRunStartedByMember {
-		metering = unmeteredRun
-	}
-	return s.dispatchAutopilot(ctx, autopilot, triggerID, "manual", payload, pgtype.Timestamptz{}, pgtype.UUID{}, actorUserID, key, metering)
+	return s.dispatchAutopilot(ctx, autopilot, triggerID, "manual", payload, pgtype.Timestamptz{}, pgtype.UUID{}, actorUserID, key)
 }
 
 // AdmitAutopilotWebhookDelivery creates or reuses the idempotent run for a
@@ -256,7 +235,7 @@ func (s *AutopilotService) AdmitAutopilotWebhookDelivery(
 			return nil, fmt.Errorf("resume failed webhook delivery: %w", err)
 		}
 		// A concurrent admission may have moved the original run onto this
-		// delivery while we were looking it up. Reuse it before reserving quota.
+		// delivery while we were looking it up. Reuse the original run.
 		existing, err := s.Queries.GetAutopilotRunByWebhookDelivery(ctx, deliveryID)
 		if err == nil {
 			return &existing, nil
@@ -270,7 +249,7 @@ func (s *AutopilotService) AdmitAutopilotWebhookDelivery(
 	if autopilot.ExecutionMode == "run_only" {
 		initialStatus = "running"
 	}
-	run, _, err := s.createAutopilotRunWithQuota(ctx, autopilot.WorkspaceID, "webhook", "webhook:"+util.UUIDToString(deliveryID), db.CreateAutopilotRunParams{
+	run, reused, err := s.createAutopilotRun(ctx, "webhook:"+util.UUIDToString(deliveryID), db.CreateAutopilotRunParams{
 		ID:                dbid.NewV7(),
 		AutopilotID:       autopilot.ID,
 		TriggerID:         triggerID,
@@ -287,7 +266,9 @@ func (s *AutopilotService) AdmitAutopilotWebhookDelivery(
 			fmt.Errorf("admit webhook delivery: create run: %w", err),
 		)
 	}
-	s.captureAutopilotRunStarted(autopilot, run, "webhook")
+	if !reused {
+		s.captureAutopilotRunStarted(autopilot, run, "webhook")
+	}
 	return &run, nil
 }
 
@@ -559,7 +540,7 @@ func (s *AutopilotService) DispatchAutopilotForPlan(
 	// principal (trigger_owner, MUL-6951), and has no human surface for a per-run reason
 	// code, so it is dropped. No webhook delivery on the scheduled-plan path.
 	key := "schedule:" + util.UUIDToString(triggerID) + ":" + plannedAt.UTC().Format(time.RFC3339Nano)
-	run, _, err := s.dispatchAutopilot(ctx, autopilot, triggerID, source, payload, plannedTS, pgtype.UUID{}, pgtype.UUID{}, key, meteredRun)
+	run, _, err := s.dispatchAutopilot(ctx, autopilot, triggerID, source, payload, plannedTS, pgtype.UUID{}, pgtype.UUID{}, key)
 	return run, err
 }
 
@@ -613,7 +594,6 @@ func (s *AutopilotService) dispatchAutopilot(
 	webhookDeliveryID pgtype.UUID,
 	actorUserID pgtype.UUID,
 	idempotencyKey string,
-	metering autopilotRunMetering,
 ) (*db.AutopilotRun, dispatch.ReasonCode, error) {
 	if reason, code, skip := s.shouldSkipDispatch(ctx, autopilot, actorUserID, triggerID); skip {
 		run, err := s.recordSkippedRun(ctx, autopilot, triggerID, source, payload, plannedAt, webhookDeliveryID, reason)
@@ -626,11 +606,7 @@ func (s *AutopilotService) dispatchAutopilot(
 		initialStatus = "running"
 	}
 
-	createRun := s.createAutopilotRunWithQuota
-	if metering == unmeteredRun {
-		createRun = s.createUnmeteredAutopilotRun
-	}
-	run, reused, err := createRun(ctx, autopilot.WorkspaceID, source, idempotencyKey, db.CreateAutopilotRunParams{
+	run, reused, err := s.createAutopilotRun(ctx, idempotencyKey, db.CreateAutopilotRunParams{
 		ID:                dbid.NewV7(),
 		AutopilotID:       autopilot.ID,
 		TriggerID:         triggerID,
@@ -642,11 +618,6 @@ func (s *AutopilotService) dispatchAutopilot(
 		WebhookDeliveryID: webhookDeliveryID,
 	})
 	if err != nil {
-		var quotaErr *AutopilotQuotaExceededError
-		if errors.As(err, &quotaErr) && source == "schedule" {
-			skipped, skipErr := s.recordSkippedRun(ctx, autopilot, triggerID, source, payload, plannedAt, webhookDeliveryID, quotaErr.Error(), dispatch.ReasonQuotaExceeded)
-			return skipped, dispatch.ReasonQuotaExceeded, skipErr
-		}
 		return nil, dispatch.ReasonInternalError, fmt.Errorf("create run: %w", err)
 	}
 	if reused {
@@ -918,9 +889,6 @@ func (s *AutopilotService) dispatchCreateIssue(ctx context.Context, ap db.Autopi
 		return fmt.Errorf("link run to issue: %w", err)
 	}
 	*run = updatedRun
-	if _, err := settleAutopilotQuota(ctx, qtx, run.QuotaReservationID, true); err != nil {
-		return fmt.Errorf("consume quota reservation: %w", err)
-	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit tx: %w", err)
@@ -1159,7 +1127,6 @@ func (s *AutopilotService) dispatchRunOnly(ctx context.Context, ap db.Autopilot,
 		return fmt.Errorf("create autopilot task: %w", err)
 	}
 	// Only a manual "run now" carries HumanAction; schedule/webhook fires do not.
-	s.TaskSvc.RecordHumanDelegation(ctx, autopilotAttr)
 
 	// Update run with task reference.
 	updatedRun, err := s.Queries.UpdateAutopilotRunRunning(ctx, db.UpdateAutopilotRunRunningParams{

@@ -4,8 +4,8 @@
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiClient } from "../api/client";
 import { setApiInstance } from "../api";
-import { ApiClient, ApiError } from "../api/client";
 import { configStore } from "../config";
 import { daemonCommands } from "../runtimes/commands";
 import {
@@ -69,7 +69,7 @@ function makeStorage(initial: Record<string, string> = {}): StorageAdapter & {
 function makeApi(overrides: Partial<ApiClient> = {}): ApiClient {
   return {
     getConfig: vi.fn().mockResolvedValue({}),
-    getMe: vi.fn().mockResolvedValue(fakeUser),
+    loginLocal: vi.fn().mockResolvedValue({ token: "fresh", user: fakeUser }),
     listWorkspaces: vi.fn().mockResolvedValue(fakeWorkspaces),
     setToken: vi.fn(),
     ...overrides,
@@ -86,7 +86,6 @@ function renderInitializer({
   api,
   storage = makeStorage({ multica_token: "token-1" }),
   cookieAuth = false,
-  platform = "desktop",
 }: {
   api: ApiClient;
   storage?: StorageAdapter;
@@ -100,14 +99,13 @@ function renderInitializer({
   });
   setApiInstance(api);
   registerAuthStore(
-    createAuthStore({ api, storage, cookieAuth, onLogin, onLogout }),
+    createAuthStore({ api, storage, onSessionExpired: onLogout }),
   );
 
   const result = render(
     <QueryClientProvider client={queryClient}>
       <AuthInitializer
         cookieAuth={cookieAuth}
-        identity={{ platform }}
         onLogin={onLogin}
         storage={storage}
       >
@@ -236,7 +234,6 @@ describe("AuthInitializer recovery", () => {
     expect(configStore.getState().daemonSetupTarget).toBe("unknown");
     await act(async () => resolveConfig({
       cdn_domain: "",
-      allow_signup: true,
       daemon_setup_target: "self_host",
       daemon_server_url: "https://api.example.com",
       daemon_app_url: "https://app.example.com",
@@ -283,72 +280,29 @@ describe("AuthInitializer recovery", () => {
     });
   });
 
-  it("keeps the token and recovers on the online event after a network failure", async () => {
-    const storage = makeStorage({ multica_token: "token-1" });
-    const getMe = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError("fetch failed"))
-      .mockResolvedValue(fakeUser);
-    const api = makeApi({ getMe });
-    const { onLogout } = renderInitializer({ api, storage });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("recovering");
-    });
-    expect(storage.snapshot().multica_token).toBe("token-1");
-    expect(onLogout).not.toHaveBeenCalled();
-
+  it("does not retry a failed local sign-in until asked, then restores the token", async () => {
+    const loginLocal = vi.fn().mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValue({ token: "new", user: fakeUser });
+    const api = makeApi({ loginLocal });
+    const storage = makeStorage();
+    renderInitializer({ api, storage });
+    await waitFor(() => expect(useAuthStore.getState().status).toBe("recovering"));
     act(() => window.dispatchEvent(new Event("online")));
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().user).toEqual(fakeUser);
-    });
-    expect(getMe).toHaveBeenCalledTimes(2);
-    expect(onLogout).not.toHaveBeenCalled();
-  });
-
-  it("lets a manual retry restart a recoverable auth attempt", async () => {
-    const getMe = vi
-      .fn()
-      .mockRejectedValueOnce(new ApiError("unavailable", 503, "Unavailable"))
-      .mockResolvedValue(fakeUser);
-    const api = makeApi({ getMe });
-    const { onLogout } = renderInitializer({ api });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("recovering");
-    });
+    expect(loginLocal).toHaveBeenCalledOnce();
     act(() => useAuthStore.getState().retryAuthentication());
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("authenticated");
-    });
-    expect(getMe).toHaveBeenCalledTimes(2);
-    expect(onLogout).not.toHaveBeenCalled();
+    await waitFor(() => expect(useAuthStore.getState().status).toBe("authenticated"));
+    expect(storage.getItem("multica_token")).toBe("new");
+    expect(api.setToken).toHaveBeenCalledWith("new");
+    expect(loginLocal).toHaveBeenCalledTimes(2);
   });
 
-  it("continues automatic retries at the capped backoff interval", async () => {
-    vi.useFakeTimers();
-    const getMe = vi.fn().mockRejectedValue(new TypeError("still offline"));
-    const api = makeApi({ getMe });
-    const { onLogout } = renderInitializer({ api });
-
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(useAuthStore.getState().status).toBe("recovering");
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(31_000);
-    });
-    expect(getMe).toHaveBeenCalledTimes(6);
-
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
-    });
-    expect(getMe).toHaveBeenCalledTimes(7);
-    expect(logger.error).toHaveBeenCalledTimes(1);
-    expect(onLogout).not.toHaveBeenCalled();
+  it("uses a browser cookie and never persists a local bearer in web storage", async () => {
+    const storage = makeStorage({ multica_token: "stale" });
+    const api = makeApi();
+    renderInitializer({ api, cookieAuth: true, storage });
+    await waitFor(() => expect(useAuthStore.getState().status).toBe("authenticated"));
+    expect(storage.getItem("multica_token")).toBeNull();
+    expect(api.setToken).not.toHaveBeenCalled();
   });
 
   it("does not invalidate a verified desktop session when workspace loading fails", async () => {
@@ -387,29 +341,6 @@ describe("AuthInitializer recovery", () => {
     });
     expect(useAuthStore.getState().user).toEqual(fakeUser);
     expect(onLogout).not.toHaveBeenCalled();
-  });
-
-  it("reloads app config after auth recovers from a transient failure", async () => {
-    const getConfig = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError("network unavailable"))
-      .mockResolvedValue({ feature_flags: { recovered: true } });
-    const getMe = vi
-      .fn()
-      .mockRejectedValueOnce(new TypeError("network unavailable"))
-      .mockResolvedValue(fakeUser);
-    const api = makeApi({ getConfig, getMe });
-    renderInitializer({ api });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("recovering");
-    });
-    act(() => useAuthStore.getState().retryAuthentication());
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("authenticated");
-      expect(getConfig).toHaveBeenCalledTimes(2);
-    });
   });
 
   it("keeps retrying app config until it loads", async () => {
@@ -479,108 +410,7 @@ describe("AuthInitializer recovery", () => {
     });
     expect(storage.snapshot()).toEqual({});
     expect(resetInMemory).toHaveBeenCalled();
-    expect(useAuthStore.getState().expired).toBe(true);
+    expect(useAuthStore.getState().status).toBe("unauthenticated");
   });
 
-  // Elon's cold-start repro: A closes the app, the token expires while it is
-  // shut, and the next launch is rejected at the identity probe. This never
-  // passes through `authenticated`, and there is no workspace list to
-  // enumerate slugs from — so both the trigger and the sweep have to work
-  // without either.
-  // The failure mode that must never happen: a laptop with no connectivity
-  // gets signed out and asked for credentials it cannot verify. Only a 401
-  // ends a session — everything else waits.
-  it.each([
-    ["offline", new TypeError("fetch failed")],
-    ["server error", new ApiError("boom", 500, "Internal Server Error")],
-    ["gateway timeout", new ApiError("slow", 504, "Gateway Timeout")],
-  ])("keeps the session and every draft when getMe fails: %s", async (_label, error) => {
-    const before = {
-      multica_token: "token-1",
-      "multica_comment_drafts:acme": '{"issue-1":"unsent work"}',
-      multica_tabs: '[{"path":"/acme/issues/1"}]',
-    };
-    const storage = makeStorage(before);
-    const resetInMemory = vi.fn();
-    registerDraftCleanup({
-      storageKey: "multica_comment_drafts",
-      workspaceScoped: true,
-      resetInMemory,
-    });
-    const api = makeApi({ getMe: vi.fn().mockRejectedValue(error) });
-    renderInitializer({ api, storage });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("recovering");
-    });
-
-    expect(useAuthStore.getState().status).not.toBe("unauthenticated");
-    expect(storage.snapshot()).toEqual(before);
-    expect(resetInMemory).not.toHaveBeenCalled();
-  });
-
-  it("erases the previous session on a cold start with a stale token", async () => {
-    const storage = makeStorage({
-      multica_token: "stale-token",
-      "multica_comment_drafts:acme": '{"issue-1":"A private draft"}',
-      "multica:chat:activeSessionId:acme": "session-1",
-      multica_tabs: '[{"path":"/acme/issues/secret"}]',
-      multica_locale: "zh-Hans",
-    });
-    registerDraftCleanup({
-      storageKey: "multica_comment_drafts",
-      workspaceScoped: true,
-      resetInMemory: vi.fn(),
-    });
-    const api = makeApi({
-      getMe: vi
-        .fn()
-        .mockRejectedValue(new ApiError("unauthorized", 401, "Unauthorized")),
-    });
-    const { queryClient } = renderInitializer({ api, storage });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("unauthenticated");
-    });
-    await waitFor(() => {
-      // Only the device preference survives.
-      expect(storage.snapshot()).toEqual({ multica_locale: "zh-Hans" });
-    });
-    expect(queryClient.getQueryData(workspaceKeys.list())).toBeUndefined();
-  });
-
-  it("publishes a definitive logout for a genuine 401", async () => {
-    const storage = makeStorage({ multica_token: "token-1" });
-    const getMe = vi.fn().mockImplementation(() => {
-      storage.removeItem("multica_token");
-      return Promise.reject(new ApiError("unauthorized", 401, "Unauthorized"));
-    });
-    const api = makeApi({ getMe });
-    const { onLogout } = renderInitializer({ api, storage });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("unauthenticated");
-    });
-    expect(storage.snapshot().multica_token).toBeUndefined();
-    expect(onLogout).toHaveBeenCalledOnce();
-  });
-
-  // The access allowlist refuses a valid session on every attempt; recovering
-  // would retry /api/me forever behind a loading screen.
-  it("ends a session the access allowlist refuses instead of retrying it", async () => {
-    const getMe = vi.fn().mockRejectedValue(new ApiError(
-      "this account is not allowed to access this instance",
-      403,
-      "Forbidden",
-      { error: "this account is not allowed to access this instance", code: "access_not_allowed" },
-    ));
-    const api = makeApi({ getMe, logout: vi.fn().mockResolvedValue(undefined) });
-    renderInitializer({ api, storage: makeStorage(), cookieAuth: true, platform: "web" });
-
-    await waitFor(() => {
-      expect(useAuthStore.getState().status).toBe("unauthenticated");
-    });
-    expect(useAuthStore.getState().accessNotAllowed).toBe(true);
-    expect(getMe).toHaveBeenCalledOnce();
-  });
 });

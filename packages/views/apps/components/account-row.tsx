@@ -1,36 +1,22 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { toast } from "sonner";
 import { Building2, UserRound } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { cn } from "@multica/ui/lib/utils";
-import { useAuthStore } from "@multica/core/auth";
-import { useActorName } from "@multica/core/workspace/hooks";
 import {
-  useDismissTeamAppRequests,
-  useRequestTeamApp,
   useRestoreAppAccess,
 } from "@multica/core/connected-apps";
 import type { AppAccountScope, AppConnection, AppsOverview } from "@multica/core/types";
 import {
-  accountAction,
   accountFor,
   appAccountStatus,
-  teamRequestFor,
-  viewerTeamAsk,
 } from "../../common/app-status";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { SavedAppRestriction } from "../../common/saved-app-restriction";
-import { useTeamAppAccess } from "../../common/use-team-app-access";
-import { UpgradeToAddLink } from "../../billing";
 import { useT } from "../../i18n";
 import { AccountMenu } from "./account-menu";
 import { AppStatusLabel } from "./app-status-label";
-
-function errorMessage(e: unknown, fallback: string) {
-  return e instanceof Error && e.message ? e.message : fallback;
-}
 
 /** "Team account" / "Your account" (or `label`), with the owner's icon. */
 export function AccountOwner({ scope, label, detail }: { scope: AppAccountScope; label?: string; detail?: ReactNode }) {
@@ -68,7 +54,6 @@ export function AccountRow({
   title,
   subtitle,
   connectedAction,
-  agentId,
   on,
   className,
 }: {
@@ -89,51 +74,11 @@ export function AccountRow({
   className?: string;
 }) {
   const { t } = useT("settings");
-  const { getActorName } = useActorName();
-  const viewerId = useAuthStore((s) => s.user?.id ?? null);
   const restore = useRestoreAppAccess();
-  const requestTeam = useRequestTeamApp();
-  const dismiss = useDismissTeamAppRequests();
-  const teamAccess = useTeamAppAccess(overview);
   const canManage = overview.can_manage;
   const account = accountFor(overview, scope, slug);
   const status = appAccountStatus(overview, scope, slug);
-  const request = scope === "team" ? teamRequestFor(overview, slug) : undefined;
-  const ask = scope === "team" ? viewerTeamAsk(overview, slug, viewerId) : null;
-  const action = accountAction({
-    scope,
-    status,
-    canManage,
-    needsUpgrade: scope === "team" && teamAccess.needsUpgrade(slug),
-    viewerAsk: ask,
-  });
-
-  let detail: string | undefined;
-  if (status === "requested" && request) {
-    detail = canManage
-      ? [
-          ...request.agent_ids.map((id) => getActorName("agent", id)),
-          ...(request.asked_by ?? request.requested_by).map((id) => getActorName("member", id)),
-        ].join(", ")
-      : t(($) => $.connected_apps.account_row.admins_notified);
-  }
-
-  const askAdmin = () =>
-    requestTeam.mutateAsync({ slug, agentId }).then(
-      () => toast.success(t(($) => $.connected_apps.hub.toast_requested, { app: name })),
-      (e: unknown) => toast.error(errorMessage(e, t(($) => $.connected_apps.toast_failed))),
-    );
-  const dismissRequests = () =>
-    dismiss.mutateAsync(slug).then(
-      () =>
-        toast.success(
-          canManage
-            ? t(($) => $.connected_apps.account_row.toast_declined)
-            : t(($) => $.connected_apps.account_row.toast_withdrawn),
-        ),
-      (e: unknown) => toast.error(errorMessage(e, t(($) => $.connected_apps.toast_failed))),
-    );
-
+  const action = status === "needs_reconnecting" ? "reconnect" : status === "connected" ? null : "connect";
   let button: ReactNode = null;
   switch (action) {
     case "connect":
@@ -141,23 +86,6 @@ export function AccountRow({
       button = (
         <Button size="xs" variant={status === "requested" || action === "reconnect" ? "default" : "outline"} onClick={() => on.connect(scope)}>
           {action === "reconnect" ? t(($) => $.connected_apps.hub.reconnect) : t(($) => $.connected_apps.hub.connect)}
-        </Button>
-      );
-      break;
-    case "upgrade":
-      button = <UpgradeToAddLink />;
-      break;
-    case "ask_admin":
-      button = (
-        <Button size="xs" variant="outline" disabled={requestTeam.isPending} onClick={askAdmin}>
-          {t(($) => $.connected_apps.hub.ask_admin)}
-        </Button>
-      );
-      break;
-    case "withdraw":
-      button = (
-        <Button size="xs" variant="ghost" disabled={dismiss.isPending} onClick={dismissRequests}>
-          {t(($) => $.connected_apps.account_row.withdraw)}
         </Button>
       );
       break;
@@ -173,20 +101,15 @@ export function AccountRow({
       data-account-row={`${scope}:${slug}`}
     >
       <div className={cn("flex items-center gap-3", withAction && "@max-lg:flex-wrap @max-lg:gap-x-1 @max-lg:gap-y-2")}>
-        {showLogo && <ComposioToolkitLogo slug={slug} name={name} fallbackLogo={logo} className="size-8 shrink-0" />}
+        {showLogo && <AppLogo slug={slug} name={name} logo={logo} className="size-8 shrink-0" />}
         <div className={cn("min-w-0 flex-1 space-y-0.5", withAction && "@max-lg:basis-full")}>
           <div className="truncate text-body font-medium">{title}</div>
           {subtitle}
         </div>
         <div className={cn("min-w-0 text-caption", withAction ? "flex" : "hidden max-w-[45%] sm:flex")}>
-          <AppStatusLabel status={status} detail={detail} />
+          <AppStatusLabel status={status} />
         </div>
         <div className={cn("flex shrink-0 items-center gap-1", withAction && "ml-auto")}>
-          {canManage && status === "requested" && (
-            <Button size="xs" variant="ghost" disabled={dismiss.isPending} onClick={dismissRequests}>
-              {t(($) => $.connected_apps.account_row.decline)}
-            </Button>
-          )}
           {button}
           {status === "connected" && connectedAction}
           {canOpenMenu && on.activity && on.disconnect && (
@@ -200,7 +123,7 @@ export function AccountRow({
       </div>
       {!withAction && (
         <div className="text-caption sm:hidden">
-          <AppStatusLabel status={status} detail={detail} />
+          <AppStatusLabel status={status} />
         </div>
       )}
       {account?.actions_blocked && (

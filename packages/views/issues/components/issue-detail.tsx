@@ -9,7 +9,7 @@ import {
 import { IssueFlowCard } from "../../workflows/issue-flow-card";
 import { IssueAppRequests } from "../../common/app-requests";
 import { useStatusLabel } from "../utils/status-label";
-import { latestSquadHandoffRound, type ActivityT } from "./activity-text";
+import { latestSquadHandoffRound } from "./activity-text";
 import { useIssueStatuses } from "@multica/core/issue-statuses/hooks";
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useId, memo, Fragment, type ComponentProps, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -37,7 +37,6 @@ import {
   SlidersHorizontal,
   Tag,
   Unlink,
-  Users,
   ArrowUpRight,
 } from "@multica/ui/icons";
 import { BreadcrumbHeader, type BreadcrumbSegment } from "../../layout/breadcrumb-header";
@@ -48,8 +47,6 @@ import { IconButton } from "@multica/ui/components/common/icon-button";
 import { ResizablePanelGroup, ResizablePanel, ResizableHandle } from "@multica/ui/components/ui/resizable";
 import { Sheet, SheetContent } from "@multica/ui/components/ui/sheet";
 import { useIsMobile } from "@multica/ui/hooks/use-mobile";
-import { StorageLimitNotice } from "../../billing/storage-limit-notice";
-import { useDocCollab, type DocCollaborator } from "../../docs/components/use-doc-collab";
 import { ContentEditor, ReadonlyContent, type ContentEditorRef, TitleEditor, type TitleEditorRef, useFileDropZone, FileDropOverlay, useLazyEditor, useEditorUpload, PreviewSequenceProvider, collectPreviewSequence, ImageThumbnailsProvider } from "../../editor";
 import type { ImageSequenceBlock } from "@multica/core/attachments/image-sequence";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
@@ -67,8 +64,6 @@ import {
 import { Popover, PopoverTrigger, PopoverContent } from "@multica/ui/components/ui/popover";
 import { KeyUpdatesSubscriptionBadge } from "./key-updates-subscription-badge";
 import { Checkbox } from "@multica/ui/components/ui/checkbox";
-import { Command, CommandInput, CommandList, CommandEmpty, CommandGroup, CommandItem } from "@multica/ui/components/ui/command";
-import { AvatarGroup, AvatarGroupCount } from "@multica/ui/components/ui/avatar";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { ActionShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { ComposerDock, JumpToLatestButton } from "./composer-dock";
@@ -78,7 +73,7 @@ import { useReducedMotion } from "@multica/core/appearance";
 import { PropRow } from "../../common/prop-row";
 import { useIsGuest } from "@multica/core/permissions";
 import { PropertyIcon } from "../../common/property-icon";
-import type { Attachment, InboxItem, Issue, IssueProperty, IssueSubscriber, TimelineEntry, UpdateIssueRequest } from "@multica/core/types";
+import type { Attachment, InboxItem, Issue, IssueProperty, TimelineEntry, UpdateIssueRequest } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { commentLandingTarget, isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { selectPinnedComments } from "@multica/core/issues/pinned-comments";
@@ -138,7 +133,6 @@ import { PinnedComments } from "./pinned-comments";
 import { ThreadMinimap, type ThreadMinimapThread } from "./thread-minimap";
 import { collectThreadParticipants, deriveThreadResolution } from "./thread-utils";
 import { IssueAgentHeaderChip } from "./issue-agent-header-chip";
-import { IssuePresenceHeaderChip } from "./issue-presence-header-chip";
 import { ExecutionLogSection } from "./execution-log-section";
 import { WakeupsSection } from "./wakeups-section";
 import { useWakeupText } from "./wakeup-presentation";
@@ -204,11 +198,9 @@ import {
   useIssueSurfaceSelection,
 } from "../surface/selection-context";
 import { useIssueTimeline } from "../hooks/use-issue-timeline";
-import { useIssueReactions } from "../hooks/use-issue-reactions";
 import { useIssueSubscribers } from "../hooks/use-issue-subscribers";
 import { useMarkIssueReadWhileViewing } from "../hooks/use-mark-issue-read-while-viewing";
 import { useMarkIssueInboxReadWhileViewing } from "../hooks/use-mark-issue-inbox-read-while-viewing";
-import { ReactionBar } from "@multica/ui/components/common/reaction-bar";
 import { useLocale, useTimeAgo } from "../../i18n";
 import {
   useRestoredScrollOffset,
@@ -229,7 +221,6 @@ import { ProgressRing } from "./progress-ring";
 import { IssueSidebarAddRow, useIssueSidebarAddables, type IssueSidebarAddable } from "./issue-sidebar-add-row";
 import { IssueSidebarFooter } from "./issue-sidebar-footer";
 import { SystemWakeupChips } from "./system-wakeup-chip";
-import { matchesPinyin } from "../../editor/extensions/pinyin-match";
 import { MetadataSection } from "./metadata-section";
 import { IssueSidebarCollapsible, IssueSidebarSectionHeader, IssueSidebarPropertyGrid } from "./issue-sidebar-section";
 import { IssueSidebarSections, letSidebarSettingsDragKeysThrough } from "./issue-sidebar-settings";
@@ -270,120 +261,6 @@ export function issueHighlightMementoKey(issueId: string): string {
 // what a click does.
 const SUBSCRIPTION_ACTION_CLASS =
   "text-label text-muted-foreground hover:text-foreground transition-colors disabled:pointer-events-none disabled:opacity-50";
-
-function SubscriberAvatars({ subscribers }: { subscribers: IssueSubscriber[] }) {
-  return (
-    <AvatarGroup>
-      {subscribers.slice(0, 4).map((sub) => (
-        <ActorAvatar
-          key={`${sub.user_type}-${sub.user_id}`}
-          actorType={sub.user_type}
-          actorId={sub.user_id}
-          size="md"
-          enableHoverCard
-        />
-      ))}
-      {subscribers.length > 4 && (
-        <AvatarGroupCount>+{subscribers.length - 4}</AvatarGroupCount>
-      )}
-    </AvatarGroup>
-  );
-}
-
-function SubscriberPopoverContent({
-  members,
-  agents,
-  subscribers,
-  toggleSubscriber,
-  togglesDisabled,
-  t,
-}: {
-  members: { user_id: string; name: string }[];
-  agents: { id: string; name: string; archived_at?: string | null }[];
-  subscribers: { user_type: string; user_id: string }[];
-  toggleSubscriber: (id: string, type: "member" | "agent", subscribed: boolean) => void;
-  /**
-   * Every checkbox here is drawn from `subscribers`, which defaults to an empty
-   * list until the query resolves — so an unresolved query renders everyone as
-   * unsubscribed. Acting on that is not a harmless no-op: an explicit subscribe
-   * rewrites the target's reason to 'manual' and clears any opt-out scope
-   * (server/pkg/db/queries/subscriber.sql), which would quietly discard a
-   * delegated subscription or someone's deliberate opt-out. So these rows wait
-   * for a real answer, not just for the in-flight mutation (MUL-5714).
-   */
-  togglesDisabled: boolean;
-  t: ActivityT;
-}) {
-  const [search, setSearch] = useState("");
-  const q = search.trim().toLowerCase();
-
-  const uniqueMembers = members.filter((m, i, arr) => arr.findIndex((x) => x.user_id === m.user_id) === i);
-  const activeAgents = agents.filter((a) => !a.archived_at);
-
-  const filteredMembers = q
-    ? uniqueMembers.filter((m) => m.name.toLowerCase().includes(q) || matchesPinyin(m.name, q))
-    : uniqueMembers;
-  const filteredAgents = q
-    ? activeAgents.filter((a) => a.name.toLowerCase().includes(q) || matchesPinyin(a.name, q))
-    : activeAgents;
-
-  return (
-    <PopoverContent align="end" className="w-64 overflow-hidden rounded-menu p-0">
-      <Command shouldFilter={false}>
-        <CommandInput
-          placeholder={t(($) => $.detail.change_subscribers_placeholder)}
-          value={search}
-          onValueChange={setSearch}
-        />
-        <CommandList className="max-h-64">
-          {filteredMembers.length === 0 && filteredAgents.length === 0 && (
-            <CommandEmpty>{t(($) => $.detail.no_subscribers_results)}</CommandEmpty>
-          )}
-          {filteredMembers.length > 0 && (
-            <CommandGroup heading={t(($) => $.detail.members_group)}>
-              {filteredMembers.map((m) => {
-                const sub = subscribers.find((s) => s.user_type === "member" && s.user_id === m.user_id);
-                const isSubbed = !!sub;
-                return (
-                  <CommandItem
-                    key={`member-${m.user_id}`}
-                    onSelect={() => toggleSubscriber(m.user_id, "member", isSubbed)}
-                    disabled={togglesDisabled}
-                    className="flex items-center gap-2.5"
-                  >
-                    <Checkbox checked={isSubbed} className="pointer-events-none" />
-                    <ActorAvatar actorType="member" actorId={m.user_id} size="md" />
-                    <span className="truncate flex-1">{m.name}</span>
-                  </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          )}
-          {filteredAgents.length > 0 && (
-            <CommandGroup heading={t(($) => $.detail.agents_group)}>
-              {filteredAgents.map((a) => {
-                const sub = subscribers.find((s) => s.user_type === "agent" && s.user_id === a.id);
-                const isSubbed = !!sub;
-                return (
-                  <CommandItem
-                    key={`agent-${a.id}`}
-                    onSelect={() => toggleSubscriber(a.id, "agent", isSubbed)}
-                    disabled={togglesDisabled}
-                    className="flex items-center gap-2.5"
-                  >
-                    <Checkbox checked={isSubbed} className="pointer-events-none" />
-                    <ActorAvatar actorType="agent" actorId={a.id} size="md" showStatusDot />
-                    <span className="truncate flex-1">{a.name}</span>
-                  </CommandItem>
-                );
-              })}
-            </CommandGroup>
-          )}
-        </CommandList>
-      </Command>
-    </PopoverContent>
-  );
-}
 
 function shortDate(date: string | null, locale: string): string {
   if (!date) return "—";
@@ -1278,9 +1155,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   // erases its own placeholder and the file disappears unexplained.
   const {
     uploadWithToast,
-    storageRefusal: descStorageRefusal,
-    dismissStorageRefusal: dismissDescStorageRefusal,
-  } = useEditorUpload({ inlineStorageNotice: true });
+  } = useEditorUpload();
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
     id: layoutId,
   });
@@ -1637,7 +1512,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
   const descriptionSourceId = `description:${id}`;
   // Autopilot-generated issues default to a collapsed instruction block so the
   // agent's timeline reply stays above the fold. Purely local UI state (never
-  // mutates Yjs/DB); resets when navigating between issues and auto-expands
+  // mutates the stored document); resets when navigating between issues and auto-expands
   // when a description annotation draft exists or Cmd+F / annotation click
   // targets the description.
   const [autopilotDescExpanded, setAutopilotDescExpanded] = useState(false);
@@ -1751,7 +1626,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     error: timelineError, refetch: refetchTimeline, fetching: timelineFetching,
     submitComment, submitReply,
     retryPendingComment, editPendingComment, discardPendingComment,
-    editComment, deleteComment, toggleResolveComment, togglePinComment, toggleReaction: handleToggleReaction,
+    editComment, deleteComment, toggleResolveComment, togglePinComment,
   } = useIssueTimeline(id, user?.id, activeDeliverableJump?.commentId);
 
   const { data: fetchedTasks, isLoading: commentTasksLoading } = useQuery({ ...issueTasksOptions(id), enabled: !guest });
@@ -2553,15 +2428,11 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     return () => cancelAnimationFrame(rafId);
   }, [pendingRunJump, items, scrollContainerEl, flashJumpTarget]);
 
-  const {
-    reactions: issueReactions,
-    toggleReaction: handleToggleIssueReaction,
-  } = useIssueReactions(id, user?.id);
 
   const {
-    subscribers, isSubscribed, subscriptionReason, subscriptionDelivery, subscriptionKnown,
+    isSubscribed, subscriptionReason, subscriptionDelivery, subscriptionKnown,
     togglePending, subtreePending,
-    toggleSubscribe: handleToggleSubscribe, toggleSubscriber, followAllActivity,
+    toggleSubscribe: handleToggleSubscribe, followAllActivity,
     unsubscribeFromSubtree: handleUnsubscribeSubtree,
   } = useIssueSubscribers(id, user?.id);
 
@@ -3072,47 +2943,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     setDescPendingAttachments([]);
   }, [id]);
 
-  // With live editing on, the description is a shared document that the
-  // collaboration service saves. The solo editor still shows first, so the
-  // page never waits on that answer and works as before when live editing is
-  // off; the live editor takes over once it is ready, though not while
-  // someone is in the solo one. Unmounting the solo editor flushes its
-  // pending save, which the server merges into the live document.
-  const descCollab = useDocCollab(id, issue?.description ?? "", "issue", !guest);
-  const descLive = descCollab.mode === "live" ? descCollab : null;
-  const [descLiveReadyFor, setDescLiveReadyFor] = useState<number | null>(null);
-  const [descSoloHeld, setDescSoloHeld] = useState(false);
-  useEffect(() => setDescSoloHeld(false), [id]);
-  const showLiveDesc = !!descLive?.ready && descLiveReadyFor === descLive.generation && !descSoloHeld;
-  const descContentRef = useRef<HTMLDivElement>(null);
-  const descPresence = useMemo(
-    () => descLive?.collaborators.filter((c) => !(c.kind === "member" && c.id === user?.id)) ?? [],
-    [descLive?.collaborators, user?.id],
-  );
-  const jumpToCollaborator = useCallback((c: DocCollaborator) => {
-    const caret = descContentRef.current?.querySelector<HTMLElement>(
-      `.collaboration-carets__caret[data-collaborator="${CSS.escape(`${c.kind}:${c.id}`)}"]`,
-    );
-    caret?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, []);
-  const descCarried = descCollab.mode === "solo" ? (descCollab.carried ?? null) : null;
-  const queueDescriptionSaveRef = useRef<
-    ((draft: { markdown: string; baseMarkdown: string; attachmentIds: string[] }) => void) | null
-  >(null);
-  useEffect(() => {
-    // Typed into a live session that never connected: save it as a solo edit.
-    if (descCarried === null) return;
-    queueDescriptionSaveRef.current?.({
-      markdown: descCarried,
-      baseMarkdown: issue?.description ?? "",
-      attachmentIds: descPendingAttachmentsRef.current
-        .filter((a) => contentReferencesAttachment(descCarried, a))
-        .map((a) => a.id),
-    });
-    // Once per carried draft; the issue is read as it is then.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [descCarried]);
-
   // Shared issue actions (mutations, pin, copy-link, modal dispatch, etc.).
   // Called before the `if (!issue)` early return so hook order stays stable.
   const actions = useIssueActions(issue);
@@ -3356,7 +3186,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
     }
     persistDescriptionSave(draft);
   };
-  queueDescriptionSaveRef.current = queueDescriptionSave;
 
   const canAddProperty = OPTIONAL_PROP_KEYS.some(
     (key) => !visibleOptionalProps.has(key) && (key !== "stage" || issue.parent_issue_id != null),
@@ -3738,7 +3567,7 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             issueId: id, replyScrollParent: scrollContainerEl, entry: reply, replies: runReplies,
             currentUserId: user?.id, canModerate: canModerateComments, onReply: submitReply,
             onReplyAccepted: scrollToTimelineBottom, onEdit: editComment, onDelete: deleteComment,
-            onToggleReaction: handleToggleReaction, onCreateSubIssue: guest ? undefined : openCommentSubIssue,
+            onCreateSubIssue: guest ? undefined : openCommentSubIssue,
             onResolveToggle: handleResolveToggle,
             onPinToggle: handlePinToggle,
             onCopyLink: actions.copyCommentLink, onJumpToComment: jumpToComment,
@@ -3786,7 +3615,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
             onDiscardPendingComment={discardPendingComment}
             onEdit={editComment}
             onDelete={deleteComment}
-            onToggleReaction={handleToggleReaction}
             onCreateSubIssue={guest ? undefined : openCommentSubIssue}
             onResolveToggle={handleResolveToggle}
             onPinToggle={handlePinToggle}
@@ -3995,14 +3823,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                 the actions shows only while one of them does. */}
             {!guest && (
               <div className="flex items-center gap-1 empty:hidden after:ml-1 after:h-4 after:w-px after:bg-border">
-                {descLive && (
-                  <IssuePresenceHeaderChip
-                    collaborators={descPresence}
-                    locate={descLive.locate}
-                    watchCarets={descLive.watchCarets}
-                    onJump={jumpToCollaborator}
-                  />
-                )}
                 <IssueQuestionHeaderChip timeline={timeline} onJump={jumpToPinnedComment} />
                 <IssueAgentHeaderChip issueId={id} onJumpToRun={jumpToRun} handoffRound={handoffRound} />
               </div>
@@ -4332,17 +4152,15 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                   if (!descriptionEditingRef.current) {
                     descriptionEditingRef.current = true;
                   }
-                  if (!showLiveDesc) setDescSoloHeld(true);
                 }}
                 onBlurCapture={(event) => {
                   if (!event.currentTarget.contains(event.relatedTarget)) {
                     descriptionEditingRef.current = false;
-                    setDescSoloHeld(false);
                   }
                 }}
               >
                 {descriptionAnnotations.popup}
-                <div ref={descContentRef} data-comment-content={descriptionSourceId}>
+                <div data-comment-content={descriptionSourceId}>
                   {guest ? (
                     <ReadonlyContent
                       content={issue.description ?? ""}
@@ -4350,27 +4168,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                       attachmentsLoading={issueAttachmentsLoading}
                     />
                   ) : (
-                  <>
-                  {descLive?.ready && (
-                    <div hidden={!showLiveDesc}>
-                      <ContentEditor
-                        ref={showLiveDesc ? descEditorRef : undefined}
-                        key={`${id}:${descLive.generation}`}
-                        collaboration={descLive.collaboration}
-                        onReady={() => setDescLiveReadyFor(descLive.generation)}
-                        placeholder={t(($) => $.detail.desc_placeholder)}
-                        enableSlashCommands
-                        slashCommandMode="blocks"
-                        showBlockHandles={!isPeek}
-                        onUploadFile={handleDescriptionUpload}
-                        currentIssueId={id}
-                        selectionAction={descriptionSelectionAction}
-                        attachments={descEditorAttachments}
-                        attachmentsLoading={issueAttachmentsLoading}
-                      />
-                    </div>
-                  )}
-                  {!showLiveDesc && (
                   <ContentEditor
                     ref={descEditorRef}
                     key={id}
@@ -4418,24 +4215,9 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                     attachmentsLoading={issueAttachmentsLoading}
                   />
                   )}
-                  </>
-                  )}
                 </div>
-                {descStorageRefusal && (
-                  <StorageLimitNotice
-                    refusal={descStorageRefusal}
-                    onDismiss={dismissDescStorageRefusal}
-                    className="mt-2"
-                  />
-                )}
 
                 <div className="flex items-center gap-1 mt-3">
-                  <ReactionBar
-                    reactions={issueReactions}
-                    currentUserId={user?.id}
-                    onToggle={handleToggleIssueReaction}
-                    getActorName={getActorName}
-                  />
                   {!guest && (
                     <FileUploadButton
                       size="sm"
@@ -4760,33 +4542,6 @@ export function IssueDetail({ issueId, onDelete, inbox, defaultSidebarOpen = tru
                       </DropdownMenuContent>
                     </DropdownMenu>
                   ))}
-                {/* A guest sees who follows the issue but changes only its own
-                    subscription; the server refuses the rest. */}
-                {guest ? (
-                  subscribers.length > 0 && <SubscriberAvatars subscribers={subscribers} />
-                ) : (
-                  <Popover>
-                    <PopoverTrigger className="cursor-pointer hover:opacity-80 transition-opacity">
-                      {subscribers.length > 0 ? (
-                        <SubscriberAvatars subscribers={subscribers} />
-                      ) : (
-                        <span className="flex items-center justify-center h-6 w-6 rounded-full border border-dashed border-muted-foreground/30 text-muted-foreground">
-                          <Users className="h-3 w-3" />
-                        </span>
-                      )}
-                    </PopoverTrigger>
-                    <SubscriberPopoverContent
-                      members={members}
-                      agents={agents}
-                      subscribers={subscribers}
-                      toggleSubscriber={toggleSubscriber}
-                      togglesDisabled={
-                        !subscriptionKnown || togglePending || !user?.id
-                      }
-                      t={t}
-                    />
-                  </Popover>
-                )}
               </div>
             </div>
 

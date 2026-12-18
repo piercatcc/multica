@@ -15,14 +15,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	composiointeg "github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/remotemcp"
 )
 
 // RemoteApp is an app whose own MCP server Multica connects to as an OAuth
-// client, instead of through Composio. Adding one is configuration only: the
+// client. Adding one is configuration only: the
 // server must publish OAuth discovery metadata (RFC 9728 / RFC 8414) and
 // accept dynamic client registration.
 type RemoteApp struct {
@@ -126,7 +125,6 @@ type remoteSupport struct {
 	db          TxStarter
 	upstream    RemoteUpstream
 	redirectURI string
-	teamGate    composiointeg.TeamConnectGate
 
 	mu    sync.Mutex
 	tools map[string]remoteToolCache
@@ -197,14 +195,6 @@ func (s *Service) RemoteApps() []RemoteApp {
 	return out
 }
 
-// SetTeamConnectGate installs the plan check a new team account must pass,
-// the same one Composio team accounts use. Call it before serving requests.
-func (s *Service) SetTeamConnectGate(gate composiointeg.TeamConnectGate) {
-	if s.remote != nil {
-		s.remote.teamGate = gate
-	}
-}
-
 // remoteState is the connect handshake carried through the browser. It is
 // sealed, not just signed: it holds the PKCE verifier.
 type remoteState struct {
@@ -240,12 +230,12 @@ type RemoteConnectResult struct {
 func (s *Service) BeginRemoteConnect(ctx context.Context, slug, scope string, workspaceID, owner, actor pgtype.UUID, returnTo string, desktop bool) (string, error) {
 	app, ok := s.RemoteApp(slug)
 	if !ok {
-		return "", composiointeg.ErrToolkitNotSupported
+		return "", ErrToolkitNotSupported
 	}
 	if !ValidScope(scope) || !owner.Valid || !actor.Valid || !workspaceID.Valid {
 		return "", errors.New("connectedapps: invalid remote connect owner")
 	}
-	if !composiointeg.SafeReturnPath(returnTo) {
+	if !SafeReturnPath(returnTo) {
 		returnTo = ""
 	}
 	client, err := s.remoteOAuthClient(ctx, app)
@@ -318,14 +308,6 @@ func (s *Service) CompleteRemoteConnect(ctx context.Context, rawState, code, oau
 		}
 		return result, fmt.Errorf("connectedapps: exchange code: %w", err)
 	}
-	admitted := func(context.Context) {}
-	if st.Scope == ScopeTeam && s.remote.teamGate != nil {
-		gateAdmitted, err := s.remote.teamGate(ctx, owner, app.Slug)
-		if err != nil {
-			return result, err
-		}
-		admitted = gateAdmitted
-	}
 	access, err := s.seal(tokens.AccessToken)
 	if err != nil {
 		return result, err
@@ -343,7 +325,6 @@ func (s *Service) CompleteRemoteConnect(ctx context.Context, rawState, code, oau
 		return result, fmt.Errorf("connectedapps: save remote account: %w", err)
 	}
 	s.dropRemoteTools(row.ID)
-	admitted(ctx)
 	return result, nil
 }
 
@@ -351,11 +332,11 @@ func (s *Service) CompleteRemoteConnect(ctx context.Context, rawState, code, oau
 // It is owner-scoped and idempotent; an unknown id is ErrConnectionNotFound.
 func (s *Service) DisconnectRemote(ctx context.Context, id pgtype.UUID, scope string, owner pgtype.UUID) (db.RemoteAppConnection, error) {
 	if s.remote == nil {
-		return db.RemoteAppConnection{}, composiointeg.ErrConnectionNotFound
+		return db.RemoteAppConnection{}, ErrConnectionNotFound
 	}
 	row, err := s.q.GetRemoteAppConnectionForOwner(ctx, db.GetRemoteAppConnectionForOwnerParams{ID: id, Scope: scope, OwnerID: owner})
 	if err != nil {
-		return db.RemoteAppConnection{}, composiointeg.ErrConnectionNotFound
+		return db.RemoteAppConnection{}, ErrConnectionNotFound
 	}
 	if row.Status == "revoked" {
 		return row, nil
@@ -609,7 +590,7 @@ func (s *Service) dropRemoteTools(id pgtype.UUID) {
 func (s *Service) ListRemoteTools(ctx context.Context, workspaceID, viewer pgtype.UUID, slug string) ([]RemoteTool, error) {
 	app, ok := s.RemoteApp(slug)
 	if !ok {
-		return nil, composiointeg.ErrToolkitNotSupported
+		return nil, ErrToolkitNotSupported
 	}
 	acct, err := s.resolveRemoteAccount(ctx, workspaceID, viewer, app.Slug, ScopeTeam)
 	if err != nil {

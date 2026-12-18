@@ -2,7 +2,6 @@
 
 import { useMemo, useState, type ComponentType, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { AlertCircle, AlertTriangle, LayoutGrid, Plug, Search, Star, User, X } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -12,21 +11,18 @@ import { useCurrentWorkspace } from "@multica/core/paths";
 import {
   appCatalogOptions,
   appsOverviewOptions,
-  useDismissTeamAppRequests,
-  useRequestTeamApp,
   useRestoreAppAccess,
 } from "@multica/core/connected-apps";
 import type { AppAccountScope } from "@multica/core/types";
 import { isImeComposing } from "@multica/core/utils";
 import { ConnectAppDialog } from "../../common/connect-app-dialog";
 import { SavedAppRestriction } from "../../common/saved-app-restriction";
-import { useComposioAvailable } from "../../common/use-composio-available";
+import { useConnectedAppsAvailable } from "../../common/use-connected-apps-available";
 import { InfiniteScrollSentinel } from "../../issues/components/infinite-scroll-sentinel";
 import { CollectionPageState } from "../../layout/collection-page";
 import { CollapsedNavTrigger, PageHeader } from "../../layout/page-header";
 import { PanelBody, PanelCount, PanelHeader, PanelLink, PanelList, PanelSection } from "../../layout/panel-nav";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
-import { useTeamAppAccess } from "../../common/use-team-app-access";
 import { useViewerAppsOverview } from "../../common/use-viewer-apps-overview";
 import { useT } from "../../i18n";
 import { useNavigation } from "../../navigation";
@@ -55,7 +51,7 @@ type ConnectTarget = { slug: string; name: string; logo?: string; scope: AppAcco
 /** The workspace's apps: what agents use, what needs someone, and the catalog. */
 export function AppsPage() {
   const { t } = useT("settings");
-  const available = useComposioAvailable();
+  const available = useConnectedAppsAvailable();
   if (available) return <AppsDirectory />;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -85,18 +81,14 @@ function AppsDirectory() {
   const workspaceName = useCurrentWorkspace()?.name ?? t(($) => $.page.workspace_fallback);
   const viewerId = useAuthStore((s) => s.user?.id ?? null);
   const overview = useQuery(appsOverviewOptions(wsId));
-  const teamAccess = useTeamAppAccess(overview.data);
   const catalog = useQuery(appCatalogOptions(wsId));
   const viewerOverview = useViewerAppsOverview(wsId, overview.data);
   const restore = useRestoreAppAccess();
-  const requestTeam = useRequestTeamApp();
-  const withdrawTeam = useDismissTeamAppRequests();
   const navigation = useNavigation();
   const tab = parseTab(navigation.searchParams.get("tab"));
   const categoryParam = tab === "all" ? navigation.searchParams.get("category") : null;
   const [query, setQuery] = useState("");
   const [connecting, setConnecting] = useState<ConnectTarget | null>(null);
-  const [asking, setAsking] = useState<string | null>(null);
   const [page, setPage] = useState({ key: "", limit: PAGE_SIZE });
   const categoryLabel = useAppCategoryLabel();
   useAppConnectReturn();
@@ -128,23 +120,7 @@ function AppsDirectory() {
   );
 
   const handlers: DirectoryCardHandlers = {
-    asking,
-    needsUpgrade: teamAccess.needsUpgrade,
-    onConnect: (app, scope) => setConnecting({ slug: app.slug, name: app.name, logo: app.entry?.logo, scope }),
-    onAsk: (app) => {
-      setAsking(app.slug);
-      requestTeam.mutateAsync({ slug: app.slug }).then(
-        () => toast.success(t(($) => $.connected_apps.hub.toast_requested, { app: app.name })),
-        (e: unknown) => toast.error(e instanceof Error && e.message ? e.message : t(($) => $.connected_apps.toast_failed)),
-      ).finally(() => setAsking(null));
-    },
-    onWithdraw: (app) => {
-      setAsking(app.slug);
-      withdrawTeam.mutateAsync(app.slug).then(
-        () => toast.success(t(($) => $.connected_apps.account_row.toast_withdrawn)),
-        (e: unknown) => toast.error(e instanceof Error && e.message ? e.message : t(($) => $.connected_apps.toast_failed)),
-      ).finally(() => setAsking(null));
-    },
+    onConnect: (app) => setConnecting({ slug: app.slug, name: app.name, logo: app.entry?.logo, scope: "personal" }),
   };
 
   const restoreScrollRef = useRestoredScrollRef(`apps:${tab}:${categoryParam ?? ""}`);
@@ -177,7 +153,6 @@ function AppsDirectory() {
   const attention = loaded?.directory.attention.filter(matches) ?? [];
   const all = catalogReady ? (loaded?.directory.all.filter(matches) ?? []) : [];
   const accountCount =
-    accountRows.team.filter((row) => matchesAccount(row.name) || matchesAccount(row.slug)).length +
     accountRows.personal.filter((row) => matchesAccount(row.name) || matchesAccount(row.slug)).length;
 
   // An unknown category falls back to all apps once the catalog can tell;

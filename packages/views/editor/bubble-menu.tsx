@@ -729,7 +729,7 @@ function EditorBubbleMenu({
                         onClick={() => {
                           onCreateIssueFromSelection();
                           // Collapse the native selection (matching the adjacent
-                          // comment button) so remote Yjs transactions cannot
+                          // comment button) so subsequent editor transactions cannot
                           // reopen the formatting toolbar over the inline popover.
                           editor.commands.setTextSelection(editor.state.selection.to);
                           setVisible(false);

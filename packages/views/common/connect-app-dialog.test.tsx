@@ -3,7 +3,6 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { I18nProvider } from "@multica/core/i18n/react";
 import enSettings from "../locales/en/settings.json";
-import enBilling from "../locales/en/billing.json";
 
 const { mockConnectApp, mockOpenExternal, platformState } = vi.hoisted(() => ({
   mockConnectApp: vi.fn(),
@@ -65,7 +64,7 @@ function renderDialog(onOpenChange = vi.fn()) {
     <QueryClientProvider client={qc}>
       <I18nProvider
         locale="en"
-        resources={{ en: { settings: enSettings, billing: enBilling } }}
+        resources={{ en: { settings: enSettings } }}
       >
         <ConnectAppDialog
           open

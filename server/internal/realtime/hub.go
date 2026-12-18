@@ -600,10 +600,7 @@ func issueTaskMessageTask(message []byte) string {
 	return probe.Payload.TaskID
 }
 
-// fanoutAll delivers message to every connected client. If excludeWorkspace
-// is non-empty, clients whose workspaceID matches are skipped (used by the
-// member:added dedup semantics carried over from SendToUser). eventID is the
-// dedup key (empty disables dedup).
+// fanoutAll delivers to connected clients outside the optional excluded workspace.
 func (h *Hub) fanoutAll(message []byte, excludeWorkspace string) {
 	h.fanoutAllDedup(message, excludeWorkspace, "")
 }
@@ -640,14 +637,9 @@ func (h *Hub) BroadcastToWorkspace(workspaceID string, message []byte) {
 	h.BroadcastToScope(ScopeWorkspace, workspaceID, message)
 }
 
-// SendToUser delivers a message to every connection belonging to userID,
-// skipping any connections whose workspaceID matches excludeWorkspace.
-func (h *Hub) SendToUser(userID string, message []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
-	h.fanoutUser(userID, message, exclude, "")
+// SendToUser delivers a message to every connection belonging to userID.
+func (h *Hub) SendToUser(userID string, message []byte) {
+	h.fanoutUser(userID, message, "", "")
 }
 
 // Broadcast sends a message to every connected client (daemon events).

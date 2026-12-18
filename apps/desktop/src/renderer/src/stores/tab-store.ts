@@ -156,14 +156,7 @@ export interface ClosedTabEntry {
 const MAX_CLOSED_TABS_PER_WORKSPACE = 20;
 
 interface TabStore {
-  /**
-   * The workspace currently visible in the TabBar / TabContent. Null in three
-   * cases:
-   *   - Fresh install, before any workspace exists or is selected.
-   *   - Logged-out state (reset() wipes it).
-   *   - Every workspace the user had access to got deleted / revoked.
-   * When null, TabContent renders nothing and the WindowOverlay takes over.
-   */
+  /** Null until the personal workspace is ready or after session loss. */
   activeWorkspaceSlug: string | null;
 
   /**
@@ -200,15 +193,8 @@ interface TabStore {
   closedTabs: Record<string, ClosedTabEntry[]>;
   /** Pop and reopen the most recently closed tab in the active workspace. */
   reopenClosedTab: () => string | null;
-  /**
-   * Switch to a workspace.
-   *   - If the group doesn't exist yet, create it with a single default tab.
-   *   - If `openPath` is given, find a tab with that resourceKey and activate
-   *     it; otherwise add a new tab and activate it.
-   *   - If `openPath` is omitted, restore the group's last active tab
-   *     (VSCode / Slack behavior — workspaces resume where you left off).
-   */
-  switchWorkspace: (slug: string, openPath?: string) => void;
+  /** Restore the workspace's last active tab or seed its default tab. */
+  switchWorkspace: (slug: string) => void;
   /**
    * Open-or-activate (dedupes by resourceKey) a tab in the active workspace.
    * `activate` focuses the opened/existing tab in the SAME store write — a
@@ -483,14 +469,8 @@ function normalizeIssueAliases(value: unknown, tabs: TabSession[]): Record<strin
  * Defensive: catch URLs that don't belong in the tab store, and normalize
  * the ones that do.
  *
- * Rejects:
- *  1. **Transition paths** (`/workspaces/new`, `/invite/...`). These are
- *     pre-workspace flows rendered by the window overlay on desktop, not
- *     tab routes. The navigation adapter normally intercepts these before
- *     they reach the store; this guard catches older persisted state.
- *  2. **Malformed workspace-scoped paths** like a stray `/issues/abc` that
- *     was constructed without the workspace prefix. The router would
- *     interpret `issues` as a workspace slug → NoAccessPage.
+ * Reject reserved paths such as an old workspace creation tab or a link
+ * missing its workspace prefix.
  *
  * Normalizes: a bare `/{slug}` (no route segment) becomes `/{slug}/issues` —
  * the workspace's default surface. This replaces the old in-router
@@ -508,7 +488,7 @@ export function sanitizeTabPath(path: string, savedGroupSlug?: string): string |
   if (!workspaceSlugForPath(path, savedGroupSlug)) {
     // Don't log for known transition paths — these are legitimate inputs
     // at the interception boundary (older persisted state or stale callers).
-    const isTransition = path === "/workspaces/new" || path.startsWith("/invite/");
+    const isTransition = path === "/workspaces/new";
     if (!isTransition) {
       console.warn(
         `[tab-store] tab path "${path}" starts with reserved slug "${firstSegment}" — ` +
@@ -521,6 +501,11 @@ export function sanitizeTabPath(path: string, savedGroupSlug?: string): string |
     return `/${firstSegment}/issues${suffix}`;
   }
   return path;
+}
+
+function activeWorkspacePath(path: string, slug: string): string | null {
+  const clean = sanitizeTabPath(path);
+  return clean && workspaceSlugForPath(clean) === slug ? clean : null;
 }
 
 // Session factory
@@ -883,10 +868,7 @@ export const useTabStore = create<TabStore>()(
         return id || null;
       },
 
-      switchWorkspace(slug, openPath) {
-        // Defensive no-op if slug is empty/invalid — callers like the
-        // NavigationAdapter's path-parser should already have filtered
-        // these, but belt-and-braces keeps garbage out of the store.
+      switchWorkspace(slug) {
         if (!slug) return;
         const current = get();
         // Another window may have shown this workspace since this window
@@ -898,20 +880,12 @@ export const useTabStore = create<TabStore>()(
         const byWorkspace = refreshed
           ? { ...current.byWorkspace, [slug]: refreshed }
           : current.byWorkspace;
-        const existing = byWorkspace[slug];
-
-        // Decide the desired active path for this workspace.
-        const desiredPath = openPath ?? (existing ? null : defaultPathFor(slug));
-
-        if (!existing) {
-          // First time entering this workspace — create the group.
-          const cleanDesired = desiredPath ? sanitizeTabPath(desiredPath) : null;
-          const seedPath = cleanDesired ?? defaultPathFor(slug);
-          const tab = makeSession(seedPath, "Issues");
+        if (!byWorkspace[slug]) {
+          const tab = defaultTabFor(slug);
           const nextGroup = withBrowsingVisit(
             reconcileGroup(null, [tab], tab.id),
             slug,
-            seedPath,
+            tab.url,
             { title: tab.title },
           );
           set({
@@ -924,51 +898,6 @@ export const useTabStore = create<TabStore>()(
           return;
         }
 
-        // Workspace already has tabs. Either dedupe into an existing tab or
-        // add a new one (when openPath was supplied and no tab matches it).
-        if (desiredPath) {
-          const clean = sanitizeTabPath(desiredPath);
-          if (clean) {
-            const match = findTabForUrl(existing, clean);
-            if (match) {
-              const nextGroup = withBrowsingVisit(
-                reconcileGroup(existing, existing.tabs, match.id),
-                slug,
-                match.url,
-                { title: match.title },
-              );
-              set({
-                activeWorkspaceSlug: slug,
-                byWorkspace: {
-                  ...byWorkspace,
-                  [slug]: nextGroup,
-                },
-              });
-              return;
-            }
-            const tab = makeSession(clean, "Issues");
-            const nextGroup = withBrowsingVisit(
-              reconcileGroup(
-                existing,
-                [...existing.tabs, tab],
-                tab.id,
-              ),
-              slug,
-              clean,
-              { title: tab.title },
-            );
-            set({
-              activeWorkspaceSlug: slug,
-              byWorkspace: {
-                ...byWorkspace,
-                [slug]: nextGroup,
-              },
-            });
-            return;
-          }
-        }
-
-        // No openPath (or openPath was rejected) — just restore the group.
         set(
           refreshed
             ? { activeWorkspaceSlug: slug, byWorkspace }
@@ -978,8 +907,9 @@ export const useTabStore = create<TabStore>()(
 
       openTab(path, title, opts) {
         const { activeWorkspaceSlug, byWorkspace } = get();
-        const clean = sanitizeTabPath(path);
-        if (!activeWorkspaceSlug || !clean) return "";
+        if (!activeWorkspaceSlug) return "";
+        const clean = activeWorkspacePath(path, activeWorkspaceSlug);
+        if (!clean) return "";
         const group = byWorkspace[activeWorkspaceSlug];
         if (!group) return "";
 
@@ -1060,8 +990,9 @@ export const useTabStore = create<TabStore>()(
 
       addTab(path, title) {
         const { activeWorkspaceSlug, byWorkspace } = get();
-        const clean = sanitizeTabPath(path);
-        if (!activeWorkspaceSlug || !clean) return "";
+        if (!activeWorkspaceSlug) return "";
+        const clean = activeWorkspacePath(path, activeWorkspaceSlug);
+        if (!clean) return "";
         const group = byWorkspace[activeWorkspaceSlug];
         if (!group) return "";
 
@@ -1224,11 +1155,8 @@ export const useTabStore = create<TabStore>()(
         if (!group) return;
         const index = group.tabs.findIndex((t) => t.id === group.activeTabId);
         if (index < 0) return;
-        const clean = sanitizeTabPath(url);
+        const clean = activeWorkspacePath(url, activeWorkspaceSlug);
         if (!clean) return;
-        // A session never navigates out of its workspace — cross-workspace
-        // pushes go through switchWorkspace at the adapter layer.
-        if (workspaceSlugForPath(clean) !== activeWorkspaceSlug) return;
 
         const current = group.tabs[index];
         if (current.url === clean) return;

@@ -2,7 +2,7 @@
 
 import { useId, useMemo, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, BarChart3, BookOpenText, Bot, MessageSquare, Monitor, Plug, Plus, User, UserPlus, Users } from "@multica/ui/icons";
+import { ArrowUpRight, BarChart3, BookOpenText, Bot, MessageSquare, Monitor, Plug, Plus, Users } from "@multica/ui/icons";
 import { DropdownMenuItem } from "@multica/ui/components/ui/dropdown-menu";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "@multica/ui/components/common/actor-avatar";
@@ -28,7 +28,7 @@ import { CollectionRowContext } from "../collection-list/row-context";
 import { availabilityConfig } from "../../agents/presence";
 import { useLocale, useT } from "../../i18n";
 import { buildAppDirectory } from "../../apps/lib/directory";
-import { useComposioAvailable } from "../../common/use-composio-available";
+import { useConnectedAppsAvailable } from "../../common/use-connected-apps-available";
 import { useViewerAppsOverview } from "../../common/use-viewer-apps-overview";
 import { buildRuntimeMachines, runtimeMachineCounts } from "../../runtimes/components/runtime-machines";
 import {
@@ -45,7 +45,6 @@ import {
 import { useTeamAgentStatus } from "./team-status";
 
 const EMPTY_TASKS: AgentTask[] = [];
-const MEMBER_AVATAR_LIMIT = 4;
 const AGENT_PREVIEW_LIMIT = 5;
 
 function AgentStatusSection({
@@ -272,7 +271,7 @@ function WorkingSquadRow({
     ),
   ];
   const memberSeparator =
-    locale.startsWith("zh") || locale.startsWith("ja") ? "、" : ", ";
+    locale.startsWith("zh") ? "、" : ", ";
   const singleMember = memberNames[0] ?? null;
   const description =
     tasks.length === 1 && issue && singleMember
@@ -334,7 +333,6 @@ export function TeamPanel() {
   const { pathname, push } = useNavigation();
   const wsId = useCurrentWorkspace()?.id ?? "";
   const userId = useAuthStore((s) => s.user?.id);
-  const agentsScope = useAgentsViewStore((s) => s.scope);
   const setAgentsScope = useAgentsViewStore((s) => s.setScope);
   const { agents, stuck, working, byAgent } = useTeamAgentStatus(wsId || undefined);
   const workingCollapsed = useSidebarTreeStore((s) => s.workingCollapsed);
@@ -408,7 +406,7 @@ export function TeamPanel() {
   const { data: members = [] } = useQuery({ ...memberListOptions(wsId), enabled: !!wsId });
   const { data: skills = [] } = useQuery({ ...skillListOptions(wsId), enabled: !!wsId });
   const { data: runtimes = [] } = useQuery({ ...runtimeListOptions(wsId), enabled: !!wsId });
-  const appsAvailable = useComposioAvailable();
+  const appsAvailable = useConnectedAppsAvailable();
   const machineCounts = useMemo(() => {
     const machines = buildRuntimeMachines(runtimes, { now: Date.now() }).filter(
       (machine) => !machine.runtimes.every((runtime) => runtime.provider === "qoder_cloud"),
@@ -416,30 +414,16 @@ export function TeamPanel() {
     return runtimeMachineCounts(machines);
   }, [runtimes]);
 
-  const mineCount = userId ? agents.filter((agent) => agent.owner_id === userId).length : 0;
   const myRole = members.find((member) => member.user_id === userId)?.role;
   const isAdmin = myRole === "owner" || myRole === "admin";
-  const canInvite = isAdmin;
   const canManageAgent = (agent: Agent) => isAdmin || (!!userId && agent.owner_id === userId);
   const canChatWith = (agent: Agent) =>
     !agent.archived_at && canAssignAgentToIssue(agent, { userId: userId ?? null, role: myRole ?? null }).allowed;
   const onAgents = pathname === p.agents();
-  // Member pages live under /members/:id; the list itself is a Settings tab.
-  const membersRoot = p.memberDetail("").replace(/\/$/, "");
 
   return (
     <>
       <PanelHeader title={t(($) => $.spaces.team)}>
-        {canInvite && (
-          <IconButton
-            label={t(($) => $.panels.team.invite_member)}
-            tooltipSide="bottom"
-            className="text-muted-foreground"
-            onClick={() => push(`${p.settings()}?tab=members&invite=1`)}
-          >
-            <UserPlus />
-          </IconButton>
-        )}
         <IconButton
           label={t(($) => $.panels.team.new_agent)}
           tooltipSide="bottom"
@@ -547,22 +531,14 @@ export function TeamPanel() {
               href={p.agents()}
               icon={<Bot />}
               label={t(($) => $.panels.team.all_agents)}
-              active={onAgents && agentsScope === "all"}
+              active={onAgents}
               trailing={<PanelCount value={agents.length} />}
               onNavigate={() => setAgentsScope("all")}
-            />
-            <PanelLink
-              href={p.agents()}
-              icon={<User />}
-              label={t(($) => $.panels.team.my_agents)}
-              active={onAgents && agentsScope === "mine"}
-              trailing={<PanelCount value={mineCount} />}
-              onNavigate={() => setAgentsScope("mine")}
             />
           </PanelList>
         </PanelSection>
 
-        <PanelSection label={t(($) => $.panels.team.squads_and_members)}>
+        <PanelSection label={t(($) => $.nav.squads)}>
           <PanelList>
             <PanelLink
               href={p.squads()}
@@ -570,25 +546,6 @@ export function TeamPanel() {
               label={t(($) => $.nav.squads)}
               active={isPathWithin(pathname, p.squads())}
               trailing={<PanelCount value={liveSquads.length} />}
-            />
-            <PanelLink
-              href={`${p.settings()}?tab=members`}
-              label={t(($) => $.panels.team.members, { count: members.length })}
-              active={isPathWithin(pathname, membersRoot)}
-              icon={
-                <span className="flex -space-x-1">
-                  {members.slice(0, MEMBER_AVATAR_LIMIT).map((member) => (
-                    <ActorAvatar
-                      key={member.user_id}
-                      name={member.name}
-                      initials={member.name.charAt(0).toUpperCase()}
-                      avatarUrl={resolvePublicFileUrl(member.avatar_url)}
-                      size="xs"
-                      className="ring-1 ring-page-canvas"
-                    />
-                  ))}
-                </span>
-              }
             />
           </PanelList>
         </PanelSection>

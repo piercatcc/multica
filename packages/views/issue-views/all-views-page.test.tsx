@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, screen } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { IssueView } from "@multica/core/api/schemas";
 import { renderWithI18n } from "../test/i18n";
@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   open: vi.fn(),
   create: vi.fn(),
   canManage: vi.fn(() => true),
-  setVisibility: vi.fn(),
 }));
 
 vi.mock("@tanstack/react-query", () => ({
@@ -55,7 +54,6 @@ vi.mock("./use-view-actions", () => ({
       unstar: mocks.unstar,
     },
     canManage: mocks.canManage,
-    setVisibility: mocks.setVisibility,
     open: mocks.open,
     create: mocks.create,
     duplicate: vi.fn(),
@@ -114,7 +112,6 @@ beforeEach(() => {
   mocks.open.mockReset();
   mocks.create.mockReset();
   mocks.canManage.mockReturnValue(true);
-  mocks.setVisibility.mockReset();
   useActiveIssueViewStore.setState({ active: {} });
 });
 
@@ -136,12 +133,10 @@ describe("AllViewsPage", () => {
     expect(await screen.findByRole("menuitemradio", { name: /^All views/ })).toHaveTextContent("6");
     expect(screen.getByRole("menuitemradio", { name: /^Built-in/ })).toHaveTextContent("4");
     expect(screen.getByRole("menuitemradio", { name: /^Created by me/ })).toHaveTextContent("1");
-    await user.click(screen.getByRole("menuitemradio", { name: /^Shared/ }));
-
-    expect(screen.getByRole("heading", { level: 1, name: "Shared" })).toBeInTheDocument();
-    expect(screen.queryByText("Needs review")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add All issues to sidebar" })).not.toBeInTheDocument();
-    expect(screen.getByText("Team backlog")).toBeInTheDocument();
+    expect(screen.queryByRole("menuitemradio", { name: /^Shared/ })).toBeNull();
+    await user.click(screen.getByRole("menuitemradio", { name: /^Created by me/ }));
+    expect(screen.getByText("Needs review")).toBeInTheDocument();
+    expect(screen.queryByText("Team backlog")).toBeNull();
   });
 
   it("has no search in the header", () => {
@@ -161,7 +156,7 @@ describe("AllViewsPage", () => {
     );
   });
 
-  it("shares a project view from its row menu without opening it", async () => {
+  it("offers no sharing from the project view menu", async () => {
     const projectView = view("project-view", "Project review", {
       scope_type: "project",
       scope_id: "project-1",
@@ -171,12 +166,7 @@ describe("AllViewsPage", () => {
     const { push } = renderPage();
 
     await user.click(screen.getByRole("button", { name: "Actions for Project review" }));
-    await user.click(await screen.findByRole("menuitem", { name: /^Visible to\s*Only me/ }));
-    expect(await screen.findByRole("menuitemradio", { name: "Only me" })).toHaveAttribute("aria-checked", "true");
-    // The open submenu marks its parent menu `pointer-events: none` in jsdom.
-    fireEvent.click(screen.getByRole("menuitemradio", { name: "Workspace members" }));
-
-    expect(mocks.setVisibility).toHaveBeenCalledWith(projectView, "workspace");
+    expect(screen.queryByRole("menuitem", { name: /^Visible to/ })).toBeNull();
     expect(push).not.toHaveBeenCalled();
   });
 

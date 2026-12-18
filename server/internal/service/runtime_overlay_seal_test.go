@@ -53,7 +53,7 @@ func TestBuildRuntimeMCPOverlayFailsWhenItCannotBeSealed(t *testing.T) {
 	}
 
 	builder := &stubOverlayBuilder{resp: json.RawMessage(`{"mcpServers":{"composio":{"type":"http","url":"https://mcp.example/session"}}}`)}
-	svc := &TaskService{Composio: builder, FeatureFlags: composioMCPAppsTestFlags(true), AgentSecrets: codec}
+	svc := &TaskService{AppOverlay: builder, FeatureFlags: connectedAppsTestFlags(true), AgentSecrets: codec}
 	agent := db.Agent{
 		ID:          pgtype.UUID{Bytes: [16]byte{2}, Valid: true},
 		WorkspaceID: pgtype.UUID{Bytes: [16]byte{3}, Valid: true},

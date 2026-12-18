@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
   markAllChatsRead: vi.fn(),
 }));
 
+vi.mock("@multica/core/workspace/avatar-url", () => ({ resolvePublicFileUrl: () => undefined }));
 vi.mock("@multica/core/permissions", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/permissions")>()),
   useIsGuest: () => false,
@@ -95,7 +96,6 @@ vi.mock("../common/use-app-foreground", () => ({
 vi.mock("./panels/team-status", () => ({
   useTeamAgentStatus: () => ({ stuck: state.stuck }),
 }));
-vi.mock("./rail-workspaces", () => ({ RailWorkspaces: () => null }));
 vi.mock("./help-launcher", () => ({ HelpLauncher: () => null }));
 vi.mock("./account-menu", () => ({ AccountMenu: () => null }));
 vi.mock("@multica/ui/components/common/tooltip-hint", () => ({
@@ -164,6 +164,8 @@ describe("AppRail global actions", () => {
   it("carries New issue and search", () => {
     renderRail();
     expect(screen.getByRole("button", { name: /^new issue$/i })).toBeTruthy();
+    expect(screen.getByRole("img", { name: "Acme" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Switch workspace" })).toBeNull();
     expect(screen.getByRole("button", { name: "Search..." })).toBeTruthy();
   });
 });

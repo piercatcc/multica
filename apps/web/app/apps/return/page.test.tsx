@@ -37,14 +37,14 @@ describe("buildDesktopAppConnectCallbackUrl", () => {
     );
   });
 
-  it("forwards error and feature_locked reason while dropping unsafe return_to", () => {
+  it("forwards the error and drops unknown reasons and unsafe return paths", () => {
     const params = new URLSearchParams({
       app_connect_error: "mobbin",
-      app_connect_error_reason: "feature_locked",
+      app_connect_error_reason: "other",
       return_to: "//evil.example/x",
     });
     expect(buildDesktopAppConnectCallbackUrl(params)).toBe(
-      "multica://apps/callback?app_connect_error=mobbin&app_connect_error_reason=feature_locked",
+      "multica://apps/callback?app_connect_error=mobbin",
     );
   });
 

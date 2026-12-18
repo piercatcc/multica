@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import type { AppAccountScope, IssueAppCall } from "@multica/core/types";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { useT } from "../../i18n";
 import { OutcomeIcon, outcomeLabel, toolLabel, useIssueAppCalls } from "./app-call-chips";
 import { IssueSidebarCollapsible, IssueSidebarSectionHeader } from "./issue-sidebar-section";
@@ -16,7 +16,7 @@ type AppGroup = {
 };
 
 /** Outcomes worth calling out next to an app; plain successes are not. */
-const NOTABLE = ["pending", "blocked", "rejected", "error", "rate_limited", "quota_exceeded"] as const;
+const NOTABLE = ["pending", "blocked", "rejected", "error", "rate_limited"] as const;
 
 /**
  * "Apps" in the issue sidebar: which apps, through which account, this
@@ -65,7 +65,7 @@ export function IssueAppsSection({ issueId }: { issueId: string }) {
               .join(", ");
             return (
               <div key={group.key} className="flex items-start gap-2 rounded-md px-2 py-2 text-caption" title={tools}>
-                <ComposioToolkitLogo slug={group.toolkit} name={name} className="mt-px size-4 rounded-xs text-[9px]" />
+                <AppLogo slug={group.toolkit} name={name} className="mt-px size-4 rounded-xs text-[9px]" />
                 <div className="min-w-0 flex-1">
                   <p className="flex min-w-0 items-center gap-1.5">
                     <span className="truncate font-medium">{name}</span>

@@ -59,7 +59,7 @@ func TestPublicMCPEndToEndRoutesAndIsolation(t *testing.T) {
 		{http.MethodGet, "/api/issues"},
 		{http.MethodGet, "/api/tokens"},
 		{http.MethodPost, "/api/tokens"},
-		{http.MethodGet, "/api/cloud-billing/balance"},
+		{http.MethodGet, "/api/me"},
 	} {
 		req := httptest.NewRequest(tc.method, tc.path, nil)
 		req.Header.Set("Authorization", "Bearer "+ownerRWToken)

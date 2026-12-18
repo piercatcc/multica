@@ -2,14 +2,12 @@ import type { NextConfig } from "next";
 import { config } from "dotenv";
 import { resolve } from "path";
 import {
-  resolveDevDocsUrl,
+  isLocalApi,
   resolveDevRemoteApiUrl,
-  resolveDocsUrl,
   resolveRemoteApiUrl,
 } from "./config/runtime-urls";
-import { createMDX } from "fumadocs-mdx/next";
 
-// Load root .env so local next.config.ts rewrites see REMOTE_API_URL / DOCS_URL.
+// Load root .env so local next.config.ts rewrites see REMOTE_API_URL.
 // Production requests use proxy.ts runtime rewrites, which read process.env
 // when the Next.js server runs instead of baking these URLs at build time.
 config({ path: resolve(__dirname, "../../.env") });
@@ -20,9 +18,6 @@ const isDev = process.env.NODE_ENV === "development";
 const remoteApiUrl = isDev
   ? resolveDevRemoteApiUrl(process.env)
   : resolveRemoteApiUrl(process.env);
-const docsUrl = isDev
-  ? resolveDevDocsUrl(process.env)
-  : resolveDocsUrl(process.env);
 
 // Parse hostnames from CORS_ALLOWED_ORIGINS so that Next.js dev server
 // allows cross-origin HMR / webpack requests (e.g. from Tailscale IPs).
@@ -43,7 +38,7 @@ const nextConfig: NextConfig = {
   // Otherwise `next dev` writes a generic apps/web/AGENTS.md; agent guidance
   // lives in the root AGENTS.md.
   agentRules: false,
-  transpilePackages: ["@multica/core", "@multica/ui", "@multica/views", "@multica/ee"],
+  transpilePackages: ["@multica/core", "@multica/ui", "@multica/views"],
   experimental: {
     // Workspace pages are client components over TanStack Query, so a route's
     // RSC payload is the same on every visit. Reusing a visited or prefetched
@@ -59,25 +54,10 @@ const nextConfig: NextConfig = {
     qualities: [75, 80, 85],
     localPatterns: [
       { pathname: "/images/**", search: "" },
-      { pathname: "/usecases/**", search: "" },
     ],
   },
   async rewrites() {
     return {
-      // Run before file-system routes so /docs isn't shadowed by the
-      // [workspaceSlug] dynamic segment.
-      beforeFiles: docsUrl
-        ? [
-            {
-              source: "/docs",
-              destination: `${docsUrl}/docs`,
-            },
-            {
-              source: "/docs/:path*",
-              destination: `${docsUrl}/docs/:path*`,
-            },
-          ]
-        : [],
       afterFiles: remoteApiUrl
         ? [
             {
@@ -91,10 +71,6 @@ const nextConfig: NextConfig = {
             {
               source: "/ws",
               destination: `${remoteApiUrl}/ws`,
-            },
-            {
-              source: "/collab",
-              destination: `${remoteApiUrl}/collab`,
             },
             {
               source: "/health",
@@ -137,9 +113,12 @@ const nextConfig: NextConfig = {
               destination: `${remoteApiUrl}/oauth/revoke`,
             },
             {
-              source: "/auth/:path*",
-              destination: `${remoteApiUrl}/auth/:path*`,
+              source: "/auth/cli-login",
+              destination: `${remoteApiUrl}/auth/cli-login`,
             },
+            ...(isDev && isLocalApi(remoteApiUrl)
+              ? [{ source: "/auth/local", destination: `${remoteApiUrl}/auth/local` }]
+              : []),
           ]
         : [],
       fallback: [],
@@ -147,6 +126,5 @@ const nextConfig: NextConfig = {
   },
 };
 
-const withMDX = createMDX();
 
-export default withMDX(nextConfig);
+export default nextConfig;

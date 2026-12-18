@@ -26,14 +26,14 @@ for (const { name, from, to, drift, stay } of [
     name: "a wordmark coordinate",
     from: "const gap = 12;",
     to: "const gap = 13;",
-    drift: ["apps/mobile/components/brand/multica-logo.tsx", "server/cmd/multica/cmd_auth.go", "docs/assets/logo-light.svg"],
+    drift: ["server/cmd/multica/cmd_auth.go", "docs/assets/logo-light.svg"],
     stay: ["apps/web/public/favicon.svg"],
   },
   {
     name: "the tile radius",
     from: "export const ICON_TILE_RADIUS = 22.5;",
     to: "export const ICON_TILE_RADIUS = 30;",
-    drift: ["apps/web/public/favicon.svg", "apps/docs/app/icon.svg"],
+    drift: ["apps/web/public/favicon.svg"],
     stay: ["apps/web/public/icons/icon.svg", "server/cmd/multica/cmd_auth.go"],
   },
 ]) {

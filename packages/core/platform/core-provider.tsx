@@ -2,7 +2,6 @@
 
 import { useEffect, useMemo } from "react";
 import { ApiClient } from "../api/client";
-import { installFreezeWatchdog } from "../diagnostics/freeze-watchdog";
 import { setApiInstance, setSchemaLogger } from "../api";
 import { createAuthStore, registerAuthStore } from "../auth";
 import { createChatStore, registerChatStore } from "../chat";
@@ -23,7 +22,6 @@ import {
 } from "./session-renewal";
 import type { CoreProviderProps, ClientIdentity } from "./types";
 import type { StorageAdapter } from "../types/storage";
-import { ClientUsageReporter } from "../client-usage";
 import {
   configureShortcutPlatform,
   configureShortcutRuntime,
@@ -38,14 +36,9 @@ let chatStore: ReturnType<typeof createChatStore>;
 // server on any authenticated request, so there is nothing for a client-side
 // renewer to do there (MUL-7436).
 let sessionRenewal: SessionRenewal | null = null;
-// Named rather than positional: onLogin / onLogout / onSessionExpired are
-// three adjacent `() => void`, and nothing but the argument order would tell
-// them apart at the call site.
 interface InitCoreOptions {
   apiBaseUrl: string;
   storage: StorageAdapter;
-  onLogin?: () => void;
-  onLogout?: () => void;
   onSessionExpired?: () => void;
   cookieAuth?: boolean;
   identity?: ClientIdentity;
@@ -54,8 +47,6 @@ interface InitCoreOptions {
 function initCore({
   apiBaseUrl,
   storage,
-  onLogin,
-  onLogout,
   onSessionExpired,
   cookieAuth,
   identity,
@@ -115,10 +106,7 @@ function initCore({
   authStore = createAuthStore({
     api,
     storage,
-    onLogin,
-    onLogout,
     onSessionExpired,
-    cookieAuth,
   });
   registerAuthStore(authStore);
 
@@ -144,7 +132,7 @@ export function CoreProvider({
   storage = defaultStorage,
   cookieAuth,
   onLogin,
-  onLogout,
+  desktopLogin,
   onSessionExpired,
   identity,
   locale,
@@ -154,26 +142,18 @@ export function CoreProvider({
 }: CoreProviderProps) {
   // Initialize singletons on first render only. Dependencies are read-once:
   // apiBaseUrl, storage, and callbacks are set at app boot and never change at runtime.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
   useMemo(
     () =>
       initCore({
         apiBaseUrl,
         storage,
-        onLogin,
-        onLogout,
         onSessionExpired,
         cookieAuth,
         identity,
       }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
-
-  // Client-only freeze watchdog — shared by web and desktop. No-op on the
-  // server and idempotent, so mounting it here covers both apps in one place.
-  useEffect(() => {
-    installFreezeWatchdog();
-  }, []);
 
   // Sliding session renewal, driven by use rather than by a clock. The store
   // subscription covers the launch check: at mount the boot identity probe is
@@ -199,15 +179,10 @@ export function CoreProvider({
     <QueryProvider>
       <AuthInitializer
         onLogin={onLogin}
+        desktopLogin={desktopLogin}
         storage={storage}
         cookieAuth={cookieAuth}
-        identity={identity}
       >
-        {/* Desktop's reporter owns both activity and runtime state so it must
-            be the only writer for that installation. */}
-        {identity?.platform !== "desktop" && (
-          <ClientUsageReporter storage={storage} identity={identity} />
-        )}
         <WSProvider
           wsUrl={wsUrl}
           authStore={authStore}

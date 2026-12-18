@@ -43,7 +43,6 @@ const BASE_PARAMS: McpOAuthAuthorizeParams = {
 function renderPage(
   overrides: Partial<McpOAuthAuthorizeParams> = {},
   onRedirect = vi.fn(),
-  onSwitchAccount = vi.fn(),
 ) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const Wrapper = ({ children }: { children: ReactNode }) => (
@@ -54,12 +53,11 @@ function renderPage(
       <McpOAuthAuthorizePage
         email="user@example.com"
         params={{ ...BASE_PARAMS, ...overrides }}
-        onSwitchAccount={onSwitchAccount}
         onRedirect={onRedirect}
       />
     </Wrapper>,
   );
-  return { onRedirect, onSwitchAccount };
+  return { onRedirect };
 }
 
 describe("McpOAuthAuthorizePage", () => {

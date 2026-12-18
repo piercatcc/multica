@@ -145,10 +145,8 @@ async function main() {
       const port = await freePort();
       cdpUrl = `http://127.0.0.1:${port}`;
       const appEnv = { ...env, DESKTOP_APP_SUFFIX: `Perf ${env.MULTICA_DEV_ENV ?? env.MULTICA_DEV_PROFILE}` };
-      // Without these the main process loads the built renderer from disk and
-      // starts signed out; the specs sign in themselves.
+      // Load the built renderer from disk.
       delete appEnv.ELECTRON_RENDERER_URL;
-      delete appEnv.MULTICA_DEV_AUTH_TOKEN;
       const appLog = createWriteStream(join(outDir, "desktop.log"));
       app = spawn(electron, [desktopDir, `--remote-debugging-port=${port}`], { env: appEnv, stdio: ["ignore", "pipe", "pipe"] });
       app.stdout.pipe(appLog);

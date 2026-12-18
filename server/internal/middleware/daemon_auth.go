@@ -55,7 +55,7 @@ func DaemonAuthPathFromContext(ctx context.Context) string {
 // This is used by tests to simulate daemon token authentication.
 // DaemonTokenHashFromContext returns the hash of the mdt_ token that
 // authenticated the request, or "" for any other auth path. Checks that must
-// re-validate the exact credential (e.g. Qoder revocation) read it from here
+// re-validate the exact credential read it from here
 // rather than the Authorization header, so they also work for requests that
 // are replayed in-process from a WebSocket connection (MUL-8154).
 func DaemonTokenHashFromContext(ctx context.Context) string {
@@ -64,7 +64,7 @@ func DaemonTokenHashFromContext(ctx context.Context) string {
 }
 
 // DaemonTokenOwnerIDFromContext returns the runtime owner the authenticating
-// mdt_ token is bound to, or "" when it is unbound (Qoder-managed) or the
+// mdt_ token is bound to, or "" when it is unbound or the
 // request did not use a daemon token (MUL-8154).
 func DaemonTokenOwnerIDFromContext(ctx context.Context) string {
 	id, _ := ctx.Value(ctxKeyDaemonTokenOwnerID).(string)
@@ -155,6 +155,10 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				hash := auth.HashToken(tokenString)
 
 				if id, ok := daemonCache.Get(r.Context(), hash); ok {
+					if strings.HasPrefix(id.DaemonID, "qoder-managed-") {
+						writeError(w, http.StatusForbidden, "retired runtime credential")
+						return
+					}
 					if rejectDeniedDaemonTokenOwner(w, r, id.OwnerID) {
 						return
 					}
@@ -178,6 +182,10 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 					return
 				}
 
+				if strings.HasPrefix(dt.DaemonID, "qoder-managed-") {
+					writeError(w, http.StatusForbidden, "retired runtime credential")
+					return
+				}
 				identity := auth.DaemonTokenIdentity{
 					WorkspaceID: uuidToString(dt.WorkspaceID),
 					DaemonID:    dt.DaemonID,
@@ -185,7 +193,7 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				cacheable := true
 				if dt.OwnerID.Valid {
 					identity.OwnerID = uuidToString(dt.OwnerID)
-				} else if !strings.HasPrefix(dt.DaemonID, "qoder-managed-") {
+				} else {
 					// Pre-588 Remote MCP token: recover its issuing owner
 					// from the task_token minted in the same claim
 					// transaction. Unresolvable tokens stay unbound and are

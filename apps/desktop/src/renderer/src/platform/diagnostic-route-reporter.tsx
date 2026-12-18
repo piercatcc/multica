@@ -2,10 +2,6 @@ import { useEffect, useRef } from "react";
 import { bucketDiagnosticPath, setDiagnosticRoute } from "@multica/core/diagnostics";
 import { useAuthStore } from "@multica/core/auth";
 import { useActiveTabIdentity, useActiveTabUrl } from "@/stores/tab-store";
-import {
-  useWindowOverlayStore,
-  type WindowOverlay,
-} from "@/stores/window-overlay-store";
 import type { RendererRouteContextInput } from "../../../shared/renderer-route-context";
 
 /**
@@ -20,16 +16,11 @@ import type { RendererRouteContextInput } from "../../../shared/renderer-route-c
  *     `location.pathname` is the packaged index.html path here (this window
  *     runs a memory router), so without this the watchdog has no route at all.
  *
- * Desktop has three layers that can own the visible page: the logged-out
- * `/login` state, window overlays (onboarding, new-workspace, invite — these
- * are overlay state, not tab routes), and otherwise the active tab's path.
- *
  * Paths are bucketed to route templates before publishing, so telemetry
  * carries `/:slug/issues/:id` rather than a workspace slug and issue id.
  */
 export function DiagnosticRouteReporter() {
   const user = useAuthStore((s) => s.user);
-  const overlay = useWindowOverlayStore((s) => s.overlay);
   // The slug decides whether a workspace is mounted at all; it is never sent.
   const { slug: activeWorkspaceSlug } = useActiveTabIdentity();
   // The tab url carries search/hash too; bucketing drops both, so telemetry
@@ -43,7 +34,6 @@ export function DiagnosticRouteReporter() {
   useEffect(() => {
     const surface = resolveSurface({
       user,
-      overlay,
       activeWorkspaceSlug,
       activeTabUrl,
     });
@@ -57,7 +47,7 @@ export function DiagnosticRouteReporter() {
       path: surface.path,
     };
     send(context, lastSentRef);
-  }, [user, overlay, activeWorkspaceSlug, activeTabUrl]);
+  }, [user, activeWorkspaceSlug, activeTabUrl]);
 
   return null;
 }
@@ -74,32 +64,16 @@ function send(
 
 function resolveSurface({
   user,
-  overlay,
   activeWorkspaceSlug,
   activeTabUrl,
 }: {
   user: unknown;
-  overlay: WindowOverlay | null;
   activeWorkspaceSlug: string | null;
   activeTabUrl: string | null;
 }): { kind: RendererRouteContextInput["surface"]; path: string } {
   if (!user) return { kind: "login", path: "/login" };
-  if (overlay) {
-    return { kind: "overlay", path: bucketDiagnosticPath(overlayPath(overlay)) };
-  }
   if (activeWorkspaceSlug && activeTabUrl) {
     return { kind: "tab", path: bucketDiagnosticPath(activeTabUrl) };
   }
   return { kind: "tab", path: "/" };
-}
-
-function overlayPath(overlay: WindowOverlay): string {
-  switch (overlay.type) {
-    case "new-workspace":
-      return "/workspaces/new";
-    case "onboarding":
-      return "/onboarding";
-    case "invitations":
-      return overlay.invitationId ? `/invite/${overlay.invitationId}` : "/invitations";
-  }
 }

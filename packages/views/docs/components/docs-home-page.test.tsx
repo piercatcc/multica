@@ -50,8 +50,6 @@ it("introduces Docs on an empty workspace and creates the first doc", async () =
   mount();
 
   expect(screen.getByRole("heading", { level: 2, name: enDocs.intro.title })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Read the docs" }).getAttribute("href"))
-    .toBe("https://multica.ai/docs/workspace-docs");
 
   fireEvent.click(screen.getByRole("button", { name: "New doc" }));
   await waitFor(() => expect(push).toHaveBeenCalledWith("/docs/first"));

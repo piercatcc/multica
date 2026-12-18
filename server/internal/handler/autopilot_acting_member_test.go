@@ -18,8 +18,7 @@ import (
 // OWNER as X-User-ID (daemon.go mints it from rt.OwnerID), so judging the
 // authenticated user made every agent a standing proxy for its machine's owner.
 // A member with no grant could @ an agent running on an admin's machine and have
-// it pause the autopilot, re-point a webhook, or grant themselves a
-// collaborator row — none of which they could do in the UI.
+// it pause the autopilot or re-point a webhook without the necessary permission.
 //
 // TriggerAutopilot's half of this rule landed first (#8099) and keeps its own
 // tests in autopilot_manual_trigger_invoker_test.go, including the code-level
@@ -54,7 +53,6 @@ type actingFixture struct {
 	orderingHuman     string
 	scheduleTriggerID string
 	webhookTriggerID  string
-	grantTarget       string
 }
 
 func newActingFixture(t *testing.T, label string) actingFixture {
@@ -79,7 +77,6 @@ func newActingFixture(t *testing.T, label string) actingFixture {
 	// Rows the handlers themselves write, which dbfx cannot register: cleanup
 	// runs in reverse registration order, so these go before the autopilot.
 	dbfx.Cleanup(t, `DELETE FROM autopilot_rule_version WHERE autopilot_id = $1`, autopilotID)
-	dbfx.Cleanup(t, `DELETE FROM autopilot_collaborator WHERE autopilot_id = $1`, autopilotID)
 	dbfx.Cleanup(t, `DELETE FROM autopilot_trigger WHERE autopilot_id = $1`, autopilotID)
 
 	trigger := func(kind string, over testutil.Cols) string {
@@ -110,12 +107,10 @@ func newActingFixture(t *testing.T, label string) actingFixture {
 			"provider":      "generic",
 			"webhook_token": fmt.Sprintf("tok_%d", time.Now().UnixNano()),
 		}),
-		grantTarget: plainMember(t, "grant-target"),
 	}
 }
 
-// autopilotWriteEndpoint is one mutating endpoint behind requireAutopilotWrite
-// or requireAutopilotAccessManagement. wantAdmitted is what the endpoint answers
+// autopilotWriteEndpoint exercises a mutating endpoint. wantAdmitted is what it answers
 // once the gate lets the request through — the assertion is on the gate, so a
 // non-403 that proves admission is enough where the success path costs more
 // setup than it is worth.
@@ -211,25 +206,6 @@ func autopilotWriteEndpoints() []autopilotWriteEndpoint {
 					"/api/autopilots/"+fx.autopilotID+"/triggers/"+fx.webhookTriggerID+"/signing-secret"+ws,
 					map[string]any{"signing_secret": "0123456789abcdef"}),
 					"id", fx.autopilotID, "triggerId", fx.webhookTriggerID)
-			},
-		},
-		{
-			name:         "add-collaborator",
-			wantAdmitted: http.StatusCreated,
-			handler:      testHandler.AddAutopilotCollaborator,
-			send: func(fx actingFixture, c actingCaller) *http.Request {
-				return withURLParams(c.request("POST", "/api/autopilots/"+fx.autopilotID+"/collaborators"+ws,
-					map[string]any{"user_id": fx.grantTarget}), "id", fx.autopilotID)
-			},
-		},
-		{
-			name:         "remove-collaborator",
-			wantAdmitted: http.StatusOK,
-			handler:      testHandler.RemoveAutopilotCollaborator,
-			send: func(fx actingFixture, c actingCaller) *http.Request {
-				return withURLParams(c.request("DELETE",
-					"/api/autopilots/"+fx.autopilotID+"/collaborators/"+fx.grantTarget+ws, nil),
-					"id", fx.autopilotID, "userId", fx.grantTarget)
 			},
 		},
 	}
@@ -463,32 +439,6 @@ func TestCreateAutopilotTrigger_StampsTheOrderingHuman(t *testing.T) {
 	}
 	if publishedBy != fx.orderingHuman {
 		t.Errorf("trigger published_by_id = %s, want the ordering human %s", publishedBy, fx.orderingHuman)
-	}
-}
-
-// TestAddAutopilotCollaborator_GrantedByIsTheOrderingHuman: a grant is the
-// longest-lived write here — it shows up in the access UI and survives the run
-// that made it — so its audit column must name the human who authorized it.
-func TestAddAutopilotCollaborator_GrantedByIsTheOrderingHuman(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-
-	fx := newActingFixture(t, "grant stamp")
-	caller := actingCaller{
-		authUserID: plainMember(t, "machine-owner"),
-		agentID:    fx.agentID,
-		taskID:     callerTask(t, fx.agentID, fx.orderingHuman),
-	}
-	testutil.Call(t, testHandler.AddAutopilotCollaborator, withURLParams(
-		caller.request("POST", "/api/autopilots/"+fx.autopilotID+"/collaborators?workspace_id="+testWorkspaceID,
-			map[string]any{"user_id": fx.grantTarget}), "id", fx.autopilotID)).Want(http.StatusCreated)
-
-	var grantedBy string
-	dbfx.QueryRow(t, `SELECT granted_by FROM autopilot_collaborator WHERE autopilot_id = $1 AND user_id = $2`,
-		fx.autopilotID, fx.grantTarget).Scan(&grantedBy)
-	if grantedBy != fx.orderingHuman {
-		t.Errorf("granted_by = %s, want the ordering human %s", grantedBy, fx.orderingHuman)
 	}
 }
 

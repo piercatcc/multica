@@ -1,6 +1,4 @@
 // @vitest-environment node
-import fs from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { SUPPORTED_LOCALES } from "@multica/core/i18n";
 import { RESOURCES } from "./index";
@@ -36,20 +34,7 @@ function placeholdersOf(text: string): string[] {
 const PLURAL_SUFFIX_RE = /_(zero|one|two|few|many|other)$/;
 const FORBIDDEN_INTERNAL_TERMS = /\b(Composio|Bohan|PersonalAgent)\b|Богдан/i;
 const RAW_SNAKE_STATUS_RE = /\b(in_progress|in_review)\b/;
-const RAW_CJK_RU_STATUS_RE = /\b(backlog|todo|in_progress|in_review|blocked|cancelled|unstarted)\b/;
-const CJK_AND_RU_LOCALES = new Set<string>(["zh-Hans", "zh-Hant", "ja", "ko", "ru"]);
-
-// Known pre-existing plural-variant nuances where a locale's `_one` idiom
-// legitimately omits or retains `{{count}}`/`{{updated}}` differently from EN
-// (e.g. Russian CLDR `_one` matches 1, 21, 31... and requires `{{count}}`).
-const ALLOWED_PLACEHOLDER_DIFFS = new Set<string>([
-  "fr/issues:batch.update_partial_one",
-  "fr/issues:deliverables.view_all_one",
-  "fr/issues:workflows.mapping.unchanged_one",
-  "es/issues:batch.update_partial_one",
-  "ru/issues:batch.update_partial_one",
-  "ru/issues:batch.delete_dialog_desc_one",
-]);
+const RAW_CHINESE_STATUS_RE = /\b(backlog|todo|in_progress|in_review|blocked|cancelled|unstarted)\b/;
 
 describe("locale copy hygiene and parity", () => {
   const enNamespaces = Object.keys(RESOURCES.en).sort();
@@ -87,10 +72,7 @@ describe("locale copy hygiene and parity", () => {
         expect(extra, `${locale}/${ns} extra keys`).toEqual([]);
 
         for (const { key, value } of locLeaves) {
-          if (ALLOWED_PLACEHOLDER_DIFFS.has(`${locale}/${ns}:${key}`)) continue;
 
-          // Match exact key first; for Russian `_few`/`_many` or CJK `_other`,
-          // fall back to English `_other` so plural placeholders align cleanly.
           const base = key.replace(PLURAL_SUFFIX_RE, "");
           const expected =
             enExact.get(key) ??
@@ -99,17 +81,6 @@ describe("locale copy hygiene and parity", () => {
           if (!expected) continue;
 
           const actual = placeholdersOf(value);
-          // Russian CLDR `_one` is used for 1, 21, 31... so `{{count}}` may appear
-          // alongside English `_one`'s placeholders (e.g. `{{name}}` + `{{count}}`).
-          if (
-            locale === "ru" &&
-            key.endsWith("_one") &&
-            expected.every((p) => actual.includes(p)) &&
-            actual.every((p) => p === "count" || expected.includes(p))
-          ) {
-            continue;
-          }
-
           if (JSON.stringify(actual) !== JSON.stringify(expected)) {
             placeholderViolations.push(
               `${locale}/${ns}:${key} expected [${expected.join(", ")}] got [${actual.join(", ")}]`,
@@ -142,8 +113,8 @@ describe("locale copy hygiene and parity", () => {
     for (const locale of SUPPORTED_LOCALES) {
       if (locale === "en") continue;
       const bundle = RESOURCES[locale] as Record<string, unknown>;
-      const pattern = CJK_AND_RU_LOCALES.has(locale)
-        ? RAW_CJK_RU_STATUS_RE
+      const pattern = locale === "zh-Hans"
+        ? RAW_CHINESE_STATUS_RE
         : RAW_SNAKE_STATUS_RE;
 
       for (const ns of enNamespaces) {
@@ -197,41 +168,4 @@ describe("locale copy hygiene and parity", () => {
     expect(violations).toEqual([]);
   });
 
-  it("keeps packages/ee/project-folders locales aligned and hygienic", () => {
-    const eeDir = path.resolve(__dirname, "../../ee/project-folders/locales");
-    const enJson = JSON.parse(fs.readFileSync(path.join(eeDir, "en.json"), "utf8"));
-    const enLeaves = collectLeaves(enJson).leaves;
-    const enMap = new Map(enLeaves.map(({ key, value }) => [key, value]));
-    const violations: string[] = [];
-
-    for (const locale of SUPPORTED_LOCALES) {
-      const locPath = path.join(eeDir, `${locale}.json`);
-      expect(fs.existsSync(locPath), `missing ee locale ${locale}.json`).toBe(true);
-      const parsed = JSON.parse(fs.readFileSync(locPath, "utf8"));
-      const { leaves, emptyObjects } = collectLeaves(parsed);
-      expect(emptyObjects, `ee/${locale} empty objects`).toEqual([]);
-
-      const locKeys = new Set(leaves.map((l) => l.key.replace(PLURAL_SUFFIX_RE, "")));
-      const enBases = new Set(enLeaves.map((l) => l.key.replace(PLURAL_SUFFIX_RE, "")));
-      expect([...enBases].filter((k) => !locKeys.has(k)), `ee/${locale} missing keys`).toEqual([]);
-      expect([...locKeys].filter((k) => !enBases.has(k)), `ee/${locale} extra keys`).toEqual([]);
-
-      for (const { key, value } of leaves) {
-        const base = key.replace(PLURAL_SUFFIX_RE, "");
-        const enVal = enMap.get(key) ?? enMap.get(`${base}_other`) ?? enMap.get(base);
-        if (enVal) {
-          const expected = placeholdersOf(enVal);
-          const actual = placeholdersOf(value);
-          if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-            violations.push(`ee/${locale}:${key} placeholder mismatch`);
-          }
-        }
-        if (locale === "zh-Hans" && (/[「」“”…]/.test(value) || value.includes("……"))) {
-          violations.push(`ee/zh-Hans:${key} violates punctuation conventions: ${value}`);
-        }
-      }
-    }
-
-    expect(violations).toEqual([]);
-  });
 });

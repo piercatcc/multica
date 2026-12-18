@@ -186,7 +186,6 @@ function renderCard(onEdit = vi.fn().mockResolvedValue(undefined), overrides: Pa
         onReply={vi.fn().mockResolvedValue(true)}
         onEdit={onEdit}
         onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
         {...overrides}
       />
     </QueryClientProvider>,

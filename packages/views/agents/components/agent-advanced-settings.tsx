@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 import type { Agent, AgentRuntime, MemberWithUser } from "@multica/core/types";
 import { providerSupportsMcpConfig } from "@multica/core/agents";
 import { useFeatureEnabled } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -28,39 +28,33 @@ import { EnvTab } from "./tabs/env-tab";
 import { CustomArgsTab } from "./tabs/custom-args-tab";
 import { McpConfigTab } from "./tabs/mcp-config-tab";
 import { AgentAppsTab } from "./tabs/agent-apps-tab";
-import { QoderAgentTab } from "./tabs/qoder-agent-tab";
 import { RuntimeConfigTab } from "./tabs/runtime-config-tab";
 import { AgentLifecycleSection } from "./agent-lifecycle-section";
 import { AgentDetailInspector } from "./agent-detail-inspector";
-import { AgentAccessSettings } from "./agent-access-settings";
 import { useT } from "../../i18n";
 
 export type AdvancedSection =
   | "general"
-  | "access"
   | "env"
   | "custom_args"
   | "runtime_config"
   | "skills"
   | "mcp_config"
-  | "composio_mcp";
+  | "apps";
 
 type SectionLabelKey =
   | "general"
-  | "access"
   | "environment"
   | "custom_args"
   | "runtime_config"
-  | "qoder_agent"
   | "skills"
   | "mcp_config"
-  | "composio_mcp";
+  | "apps";
 
 type SectionDef = { id: AdvancedSection; labelKey: SectionLabelKey };
 
 const SETTINGS_SECTIONS: SectionDef[] = [
   { id: "general", labelKey: "general" },
-  { id: "access", labelKey: "access" },
   { id: "env", labelKey: "environment" },
   { id: "custom_args", labelKey: "custom_args" },
   { id: "runtime_config", labelKey: "runtime_config" },
@@ -69,7 +63,7 @@ const SETTINGS_SECTIONS: SectionDef[] = [
 const CAPABILITY_SECTIONS: SectionDef[] = [
   { id: "skills", labelKey: "skills" },
   { id: "mcp_config", labelKey: "mcp_config" },
-  { id: "composio_mcp", labelKey: "composio_mcp" },
+  { id: "apps", labelKey: "apps" },
 ];
 
 const ADVANCED_SECTIONS = new Set<string>(
@@ -113,8 +107,8 @@ export function AgentAdvancedSettings({
   lifecycle,
 }: AgentAdvancedSettingsProps) {
   const { t } = useT("agents");
-  const composioMCPAppsEnabled = useFeatureEnabled(
-    COMPOSIO_MCP_APPS_FLAG,
+  const appsEnabled = useFeatureEnabled(
+    CONNECTED_APPS_FLAG,
     false,
   );
   const [dirty, setDirty] = useState(false);
@@ -123,12 +117,10 @@ export function AgentAdvancedSettings({
     undefined,
   );
 
-  const qoderRuntime = runtime?.provider === "qoder_cloud";
 
   const settingsSections = useMemo(
     () =>
       SETTINGS_SECTIONS.filter((item) => {
-        if (qoderRuntime) return item.id !== "env" && item.id !== "custom_args";
         // Env is the only section backed by a secret-bearing endpoint.
         // GET/PUT /api/agents/{id}/env admits the agent owner or a workspace
         // owner/admin (MUL-5438) — the same rule `canEdit` encodes — so
@@ -137,27 +129,21 @@ export function AgentAdvancedSettings({
         if (item.id === "env") return canEdit;
         if (item.id === "runtime_config") return runtime?.provider === "openclaw";
         return true;
-      }).map((item) =>
-        qoderRuntime && item.id === "runtime_config"
-          ? { ...item, labelKey: "qoder_agent" as const }
-          : item,
-      ),
-    [canEdit, qoderRuntime, runtime?.provider],
+      }),
+    [canEdit, runtime?.provider],
   );
 
   const capabilitySections = useMemo(() => {
-    if (qoderRuntime) return [];
     const showMcp = runtime ? providerSupportsMcpConfig(runtime.provider) : true;
-    const showComposioMcp = composioMCPAppsEnabled && canEdit;
+    const showApps = appsEnabled && canEdit;
     return CAPABILITY_SECTIONS.filter((item) => {
       if (item.id === "mcp_config") return showMcp;
-      if (item.id === "composio_mcp") return showComposioMcp;
+      if (item.id === "apps") return showApps;
       return true;
     });
   }, [
     canEdit,
-    composioMCPAppsEnabled,
-    qoderRuntime,
+    appsEnabled,
     runtime,
   ]);
 
@@ -280,16 +266,6 @@ export function AgentAdvancedSettings({
                       }
                     />
                   )}
-                  {active.id === "access" && (
-                    <AgentAccessSettings
-                      agent={agent}
-                      members={members}
-                      currentUserId={currentUserId}
-                      canEdit={canEdit}
-                      onDirtyChange={setDirty}
-                      onUpdate={onUpdate}
-                    />
-                  )}
                   {active.id === "env" && (
                     <EnvTab agent={agent} onDirtyChange={setDirty} />
                   )}
@@ -302,21 +278,13 @@ export function AgentAdvancedSettings({
                     />
                   )}
                   {active.id === "runtime_config" &&
-                    (qoderRuntime ? (
-                      <QoderAgentTab
-                        canEdit={canEdit}
-                        key={agent.id}
-                        agent={agent}
-                        onSave={save}
-                        onDirtyChange={setDirty}
-                      />
-                    ) : (
+                    (
                       <RuntimeConfigTab
                         agent={agent}
                         onSave={save}
                         onDirtyChange={setDirty}
                       />
-                    ))}
+                    )}
                   {active.id === "skills" && (
                     <SkillsTab
                       agent={agent}
@@ -335,7 +303,7 @@ export function AgentAdvancedSettings({
                       onDirtyChange={setDirty}
                     />
                   )}
-                  {active.id === "composio_mcp" && <AgentAppsTab agent={agent} />}
+                  {active.id === "apps" && <AgentAppsTab agent={agent} />}
                 </div>
               </div>
             </section>

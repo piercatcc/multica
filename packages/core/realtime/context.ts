@@ -11,7 +11,6 @@ export type WSStatus = WSConnectionStatus | "offline";
 
 export interface WSContextValue {
   /** WebSocket URL of the live doc co-editing service. */
-  collabUrl: string;
   subscribe: (event: WSEventType, handler: EventHandler) => () => void;
   onReconnect: (callback: () => void) => () => void;
   subscribeStatus: (listener: () => void) => () => void;

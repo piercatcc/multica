@@ -52,11 +52,10 @@ func TestMembershipRemovalPeerNotificationsKeepArrivalOrder(t *testing.T) {
 			if target.stopped.Load() || len(target.send) != 0 {
 				t.Fatal("target received an unverified removal")
 			}
-			// A rejoin can arrive while revocation still holds the old DB
-			// snapshot. Peer invalidations must retain the reader's order.
-			added := []byte(`{"type":"member:added"}`)
-			hub.BroadcastToWorkspace(testWorkspaceID, added)
-			for _, want := range [][]byte{removed, added} {
+			// Peer notifications retain their order while revocation is pending.
+			updated := []byte(`{"type":"workspace:updated"}`)
+			hub.BroadcastToWorkspace(testWorkspaceID, updated)
+			for _, want := range [][]byte{removed, updated} {
 				select {
 				case got := <-peer.send:
 					if string(got) != string(want) {

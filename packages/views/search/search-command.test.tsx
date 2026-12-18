@@ -2,7 +2,7 @@ import { act, type ReactNode } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
-import { DEFAULT_APPEARANCE, useAppearanceStore, useInstalledThemesStore } from "@multica/core/appearance";
+import { DEFAULT_APPEARANCE, useAppearanceStore } from "@multica/core/appearance";
 import { buildIssueStatusCatalog } from "@multica/core/issue-statuses/queries";
 import {
   useCommandBarContextStore,
@@ -12,7 +12,6 @@ import {
   type CommandBarContext,
 } from "@multica/core/command-bar";
 import { takeInboxBarAction } from "@multica/core/inbox/auto-archive";
-import { inboxUnreadSummaryOptions } from "@multica/core/inbox/queries";
 import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-store";
 import { issueViewEverywhereOptions } from "@multica/core/issue-views/queries";
 import { projectListOptions } from "@multica/core/projects/queries";
@@ -187,8 +186,8 @@ vi.mock("@multica/core/auth", async (importOriginal) => {
   };
 });
 
-const composio = vi.hoisted(() => ({ available: true }));
-vi.mock("../common/use-composio-available", () => ({ useComposioAvailable: () => composio.available }));
+const appAvailability = vi.hoisted(() => ({ available: true }));
+vi.mock("../common/use-connected-apps-available", () => ({ useConnectedAppsAvailable: () => appAvailability.available }));
 
 vi.mock("@multica/core/hooks", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@multica/core/hooks")>()),
@@ -386,7 +385,7 @@ const rowText = (text: string) =>
 
 describe("SearchCommand", () => {
   beforeEach(() => {
-    composio.available = true;
+    appAvailability.available = true;
     queryData.clear();
     requestedKeys.clear();
     apiFns.clear();
@@ -406,7 +405,6 @@ describe("SearchCommand", () => {
     mockSetTheme.mockReset();
     mockTheme.current = "system";
     useAppearanceStore.setState(DEFAULT_APPEARANCE);
-    useInstalledThemesStore.setState({ themes: [], folders: {}, fromStore: {} });
     mockCommentCollapseAll.mockReset();
     mockCommentExpandAll.mockReset();
     mockResolvedCollapseAll.mockReset();
@@ -477,7 +475,6 @@ describe("SearchCommand", () => {
         "command:inbox-mark-all-read",
         "command:inbox-archive-all-read",
         "command:theme",
-        "command:feedback",
       ]);
     });
 
@@ -532,7 +529,7 @@ describe("SearchCommand", () => {
     });
 
     it("leaves Apps out when the server has no connected apps", async () => {
-      composio.available = false;
+      appAvailability.available = false;
       const user = userEvent.setup();
       renderSearch();
       await user.type(input(), enLayout.nav.apps);
@@ -668,26 +665,6 @@ describe("SearchCommand", () => {
       expect(useSearchStore.getState().open).toBe(false);
     });
 
-    it("finds installed themes by id and truncates a long name", async () => {
-      const user = userEvent.setup();
-      const name = "A very long community theme name, forty!";
-      useInstalledThemesStore.setState({
-        themes: [{ apiVersion: 1, id: "solarized", name, css: "" }],
-        folders: {},
-        fromStore: {},
-      });
-      renderSearch();
-      await user.type(input(), "theme");
-      await user.click(await rowText("Change theme..."));
-      await user.type(screen.getByPlaceholderText("Filter..."), "solar");
-
-      expect(renderedHeadings()).toEqual(["Theme"]);
-      expect(renderedValues()).toEqual(["color-theme:solarized"]);
-      expect(await rowText(name)).toHaveClass("min-w-0", "flex-1", "truncate");
-
-      await user.keyboard("{Enter}");
-      expect(useAppearanceStore.getState().theme).toBe("solarized");
-    });
 
     it("marks Default when the chosen theme is no longer installed", async () => {
       const user = userEvent.setup();
@@ -845,23 +822,13 @@ describe("SearchCommand", () => {
       expect(api("searchDocs")).toHaveBeenCalledWith(expect.objectContaining({ q: "rotation", limit: 10 }));
     });
 
-    it("lists workspace members and navigates to the member page", async () => {
-      const user = userEvent.setup();
-      seed(memberListOptions("ws-test"), [
-        makeMember(ME, "Me Myself", "me@example.com"),
-        makeMember("user-1", "Alice Zhang", "alice@example.com"),
-        makeMember("user-2", "Bob Liu", "bob@example.com"),
-      ]);
+    it("does not offer member profiles from search", async () => {
+      seed(memberListOptions("ws-test"), [makeMember("user-1", "Alice Zhang", "alice@example.com")]);
       renderSearch();
-      await user.type(input(), "alice");
-
-      await waitFor(() => expect(renderedValues()[0]).toBe("best:member:user-1"));
-      expect(screen.queryByText("Bob Liu")).not.toBeInTheDocument();
-      fireEvent.keyDown(input(), { key: "Enter" });
-
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/members/user-1");
+      await userEvent.setup().type(input(), "alice");
+      expect(renderedValues()).not.toContain("best:member:user-1");
+      expect(screen.queryByRole("group", { name: "Members" })).toBeNull();
     });
-
     it("renders recent issues joined from the query cache with type labels", () => {
       mockRecentItems.current = [
         { id: "issue-1", visitedAt: 1000 },
@@ -908,51 +875,15 @@ describe("SearchCommand", () => {
     });
   });
 
-  describe("workspace switching", () => {
-    beforeEach(() => {
-      seed(workspaceListOptions(), [
-        { id: "ws-zeta", name: "Zeta Labs", slug: "zeta", avatar_url: null, created_at: "2025-01-01T00:00:00Z" },
-        { id: "ws-test", name: "Test Workspace", slug: "ws-test", avatar_url: null, created_at: "2025-06-01T00:00:00Z" },
-        { id: "ws-acme", name: "Acme Corp", slug: "acme-hq", avatar_url: null, created_at: "2026-01-01T00:00:00Z" },
-      ]);
-      seed(inboxUnreadSummaryOptions(), [
-        { workspace_id: "ws-acme", count: 2 },
-        { workspace_id: "ws-test", count: 5 },
-      ]);
-    });
-
-    const workspaceRows = () =>
-      within(screen.getByRole("group", { name: "Workspaces" })).getAllByRole("option");
-
-    it("hides the Workspaces group on an empty query", () => {
-      renderSearch();
-      expect(screen.queryByText("Workspaces")).not.toBeInTheDocument();
-    });
-
-    it('lists every other workspace for "workspace", oldest first, with unread dots', async () => {
-      const user = userEvent.setup();
-      renderSearch();
-      await user.type(input(), "workspace");
-
-      await waitFor(() =>
-        expect(workspaceRows().map((row) => row.textContent)).toEqual([
-          expect.stringContaining("Zeta Labs"),
-          expect.stringContaining("Acme Corp"),
-        ]),
-      );
-      const [zeta, acme] = workspaceRows();
-      expect(within(zeta!).queryByTestId("workspace-unread-dot")).toBeNull();
-      expect(within(acme!).getByTestId("workspace-unread-dot")).toBeInTheDocument();
-    });
-
-    it("switches to a workspace by slug", async () => {
-      const user = userEvent.setup();
-      renderSearch();
-      await user.type(input(), "acme");
-      fireEvent.click(await rowText("Acme Corp"));
-
-      expect(mockPush).toHaveBeenCalledWith("/acme-hq/issues");
-    });
+  it("does not offer workspace switching in the command menu", async () => {
+    seed(workspaceListOptions(), [
+      { id: "ws-test", name: "Test Workspace", slug: "ws-test", created_at: "2025-01-01" },
+      { id: "other", name: "Other workspace", slug: "other", created_at: "2025-01-02" },
+    ]);
+    renderSearch();
+    await userEvent.setup().type(input(), "workspace");
+    expect(screen.queryByRole("group", { name: "Workspaces" })).toBeNull();
+    expect(renderedValues()).not.toContain("workspace:other");
   });
 
   describe("views", () => {
@@ -1128,7 +1059,7 @@ describe("SearchCommand", () => {
       expect(screen.queryByRole("navigation", { name: "Current menu" })).not.toBeInTheDocument();
     });
 
-    it("searches a person whose name starts with A instead of assigning", async () => {
+    it("typing a name starting with A does not assign the issue", async () => {
       const user = userEvent.setup();
       seed(memberListOptions("ws-test"), [
         makeMember(ME, "Me Myself", "me@example.com"),
@@ -1137,10 +1068,7 @@ describe("SearchCommand", () => {
       renderSearch();
       await user.type(input(), "alice");
 
-      await waitFor(() => expect(renderedValues()[0]).toBe("best:member:user-1"));
-      fireEvent.keyDown(input(), { key: "Enter" });
-
-      expect(mockPush).toHaveBeenCalledWith("/ws-test/members/user-1");
+      expect(screen.queryByRole("group", { name: "Members" })).toBeNull();
       expect(api("updateIssue")).not.toHaveBeenCalled();
       expect(mockOpenModal).not.toHaveBeenCalled();
     });
@@ -1267,7 +1195,7 @@ describe("SearchCommand", () => {
       expect(requestedKeys).not.toContain(JSON.stringify(issueTasksOptions("issue-1").queryKey));
     });
 
-    it("offers a guest no Assign action on a person's best match (MUL-9883)", async () => {
+    it("keeps member search and assignment out of historical guest sessions", async () => {
       seed(memberListOptions("ws-test"), [
         { ...makeMember(ME, "Me Myself", "me@example.com"), role: "guest" },
         makeMember("user-1", "Alice Zhang", "alice@example.com"),
@@ -1276,7 +1204,7 @@ describe("SearchCommand", () => {
       renderSearch();
       await user.type(input(), "alice");
 
-      await waitFor(() => expect(renderedValues()[0]).toBe("best:member:user-1"));
+      expect(renderedValues()).not.toContain("best:member:user-1");
       expect(renderedValues()).not.toContain("best-action:assign");
     });
 

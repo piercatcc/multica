@@ -73,7 +73,6 @@ describe("buildRuntimeChoiceGroups", () => {
     expect(result.remotes.map((d) => d.harnesses[0]?.runtime.id)).toEqual([
       "server-claude",
     ]);
-    expect(result.qoderRuntime?.id).toBe("qoder");
     expect(result.cloud).toEqual([]);
   });
 
@@ -91,19 +90,6 @@ describe("buildRuntimeChoiceGroups", () => {
     expect(result.hiddenRemoteCount).toBe(1);
   });
 
-  it("prefers the online Qoder runtime over a stale one", () => {
-    const cloud = {
-      runtime_mode: "cloud" as const,
-      provider: "qoder_cloud",
-      owner_id: "admin",
-      visibility: "public" as const,
-    };
-    const result = groups([
-      makeRuntime({ ...cloud, id: "qoder-old", daemon_id: "qoder", status: "offline" }),
-      makeRuntime({ ...cloud, id: "qoder-new", daemon_id: "qoder" }),
-    ]);
-    expect(result.qoderRuntime?.id).toBe("qoder-new");
-  });
 });
 
 describe("harness helpers", () => {

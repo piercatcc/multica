@@ -1,7 +1,6 @@
 /**
  * Toggle (collapsible disclosure) node schemas and `<details>/<summary>`
- * Markdown codec, without the React NodeView, so the collaboration server can
- * parse and serialize documents in Node.
+ * Markdown codec, independent of the React NodeView.
  *
  * Canonical Markdown syntax (standard HTML5 `<details>`, natively supported by
  * GitHub, CommonMark, and rehype-sanitize):
@@ -14,7 +13,7 @@
  *   </details>
  *
  * Expand/collapse while reading or editing is kept as local UI state in the
- * NodeView so clicking a toggle never dirties the document or produces Yjs
+ * NodeView so clicking a toggle never dirties the document or produces editor
  * diffs. `defaultOpen` preserves an explicit `<details open>` attribute across
  * round-trips.
  */

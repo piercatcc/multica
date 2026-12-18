@@ -1,13 +1,6 @@
 import { contextBridge, ipcRenderer } from "electron";
 import { electronAPI } from "@electron-toolkit/preload";
 import type { RuntimeConfigResult } from "../shared/runtime-config";
-import type { FreezeBreadcrumb } from "../shared/freeze-breadcrumb";
-import type {
-  ManualUpdateCheckResult,
-  UpdatePromptState,
-  UpdaterDownloadState,
-  UpdaterPreferences,
-} from "../shared/updater-types";
 import {
   RENDERER_ROUTE_CONTEXT_CHANNEL,
   type RendererRouteContextInput,
@@ -23,12 +16,7 @@ import {
 } from "../shared/issue-window";
 import {
   AUTH_SESSION_STATE_CHANNEL,
-  type DesktopAuthCallbackRejection,
 } from "../shared/auth-session";
-import {
-  DEV_TOOLBAR_VISIBLE_CHANGED_CHANNEL,
-  DEV_TOOLBAR_VISIBLE_GET_CHANNEL,
-} from "../shared/dev-toolbar";
 import {
   CONTEXT_MENU_COMMAND_CHANNEL,
   CONTEXT_MENU_REQUEST_CHANNEL,
@@ -36,15 +24,6 @@ import {
   type ContextMenuCommand,
   type ContextMenuRequest,
 } from "../shared/context-menu";
-import {
-  THEME_FOLDER_CHANGED_CHANNEL,
-  THEME_FOLDER_OPEN_CHANNEL,
-  THEME_FOLDER_READ_CHANNEL,
-  THEME_FOLDER_WRITE_CHANNEL,
-  type ThemeFolderFile,
-  type ThemeFolderSnapshot,
-  type ThemeFolderWriteResult,
-} from "../shared/theme-folder";
 import type {
   CodexHookSetting,
   DaemonStatus,
@@ -55,37 +34,11 @@ import type {
   StorageRevealResult,
 } from "../shared/daemon-types";
 import {
-  VOICE_HISTORY_AUDIO_CHANNEL,
-  VOICE_HISTORY_CHANGED_CHANNEL,
-  VOICE_HISTORY_LIST_CHANNEL,
-  VOICE_HISTORY_RETENTION_CHANNEL,
-  VOICE_HISTORY_CLEAR_CHANNEL,
-  VOICE_HISTORY_REMOVE_CHANNEL,
-  VOICE_HISTORY_SAVE_CHANNEL,
-  VOICE_HISTORY_UPDATE_CHANNEL,
-  VOICE_MODEL_CANCEL_CHANNEL,
-  VOICE_MODEL_DELETE_CHANNEL,
-  VOICE_MODEL_DOWNLOAD_CHANNEL,
-  VOICE_MODELS_CHANGED_CHANNEL,
-  VOICE_MODELS_LIST_CHANNEL,
-  VOICE_PREPARE_CHANNEL,
-  VOICE_TRANSCRIBE_CHANNEL,
-  type VoiceHistoryAudio,
-  type VoiceHistoryEntry,
-  type VoiceHistorySaveRequest,
-  type VoiceHistoryUpdate,
-  type VoiceModelRequest,
-  type VoiceModelsSnapshot,
-  type VoiceTranscribeRequest,
-  type VoiceTranscribeResult,
-} from "../shared/voice";
-import {
   APP_CONNECT_CALLBACK_CHANNEL,
   type AppConnectDeepLink,
 } from "../shared/app-connect-deep-link";
 import {
   MAIN_RENDERER_CHANNEL_STATE_CHANNEL,
-  NEW_WINDOW_SHORTCUT_CHANNEL,
   parseTabSelectionShortcutKey,
   TAB_SELECTION_SHORTCUT_CHANNEL,
   WORKSPACE_OPEN_PATH_CHANNEL,
@@ -93,11 +46,7 @@ import {
   type TabSelectionShortcutKey,
 } from "../shared/main-renderer-messages";
 import {
-  FOCUS_WORKSPACE_WINDOW_CHANNEL,
-  OPEN_WORKSPACE_WINDOW_CHANNEL,
-  OTHER_WINDOW_WORKSPACES_CHANNEL,
   WINDOW_WORKSPACE_REPORT_CHANNEL,
-  type WorkspacePathOptions,
   type WorkspacePathRequest,
 } from "../shared/workspace-window";
 import {
@@ -212,34 +161,11 @@ const desktopAPI = {
   /** Identifies whether this renderer owns the main tabbed window or a
    *  dedicated issue window, parsed from validated launch arguments. */
   windowContext,
-  /** Read any freeze/crash breadcrumb left by a previous session, so the
-   *  renderer can flush it to telemetry on boot. Returns null when there's
-   *  nothing pending (the normal case). Reading does not consume it — call
-   *  `ackFreeze` once the event is on the wire. */
-  getLastFreeze: (): FreezeBreadcrumb | null => {
-    try {
-      return ipcRenderer.sendSync("freeze:get-last") as FreezeBreadcrumb | null;
-    } catch {
-      return null;
-    }
-  },
-  /** Retire the breadcrumb with this exact timestamp after its event has been
-   *  handed to analytics. Anything left unacknowledged is retried next boot. */
-  ackFreeze: (ts: number) => ipcRenderer.send("freeze:ack", ts),
   /** Report only the resolved user id (never a token) so main can close
    *  dedicated issue windows that belong to an old account. */
   reportAuthSession: (userId: string | null) =>
     ipcRenderer.send(AUTH_SESSION_STATE_CHANNEL, userId),
-  /** Listen for auth token delivered via deep link */
-  onAuthToken: (callback: (token: string) => void) =>
-    subscribeToMainRendererChannel("auth:token", callback),
-  /** Listen for auth deep links main refused, to explain why sign-in stalled */
-  onAuthCallbackRejected: (
-    callback: (reason: DesktopAuthCallbackRejection) => void,
-  ) => subscribeToMainRendererChannel("auth:callback-rejected", callback),
-  /** Listen for invitation IDs delivered via deep link */
-  onInviteOpen: (callback: (invitationId: string) => void) =>
-    subscribeToMainRendererChannel("invite:open", callback),
+  loginLocal: (): Promise<unknown> => ipcRenderer.invoke("auth:local"),
   onIssueOpen: (callback: (url: string) => void) =>
     subscribeToMainRendererChannel("issue:open", callback),
   onAppConnectCallback: (callback: (payload: AppConnectDeepLink) => void) => {
@@ -259,10 +185,7 @@ const desktopAPI = {
   },
   /** Open a URL in the default browser */
   openExternal: (url: string) => ipcRenderer.invoke("shell:openExternal", url),
-  /** Initiate browser-based Desktop sign-in with a main-owned one-time nonce. */
-  startBrowserLogin: (): Promise<
-    { ok: true } | { ok: false; reason: "no_runtime_config" }
-  > => ipcRenderer.invoke("auth:start-browser-login"),
+
   /** Download a file by URL through Electron's native download system.
    *  Shows a save dialog and saves to disk. Unlike openExternal, this
    *  avoids browser rendering of HTML files on Linux.
@@ -364,60 +287,6 @@ const desktopAPI = {
   /** Validate that a path is an existing readable+writable directory. */
   validateLocalDirectory: (path: string) =>
     ipcRenderer.invoke("local-directory:validate", path),
-  /** Read every theme in the themes folder, and start watching it. */
-  readThemeFolder: (): Promise<ThemeFolderSnapshot> =>
-    ipcRenderer.invoke(THEME_FOLDER_READ_CHANNEL),
-  /** Called once a change in the themes folder settles. Returns an unsubscribe fn. */
-  onThemeFolderChange: (callback: () => void) => {
-    const handler = () => callback();
-    ipcRenderer.on(THEME_FOLDER_CHANGED_CHANNEL, handler);
-    return () => {
-      ipcRenderer.removeListener(THEME_FOLDER_CHANGED_CHANNEL, handler);
-    };
-  },
-  /** Open the themes folder, or one theme's folder in it, in the file manager. */
-  openThemeFolder: (name?: string): Promise<{ ok: boolean; error?: string }> =>
-    ipcRenderer.invoke(THEME_FOLDER_OPEN_CHANNEL, name),
-  /** Create a theme folder from files; never replaces an existing one. */
-  writeThemeFolder: (name: string, files: ThemeFolderFile[]): Promise<ThemeFolderWriteResult> =>
-    ipcRenderer.invoke(THEME_FOLDER_WRITE_CHANNEL, name, files),
-  /** On-device voice input: speech models and transcription in main. */
-  voice: {
-    listModels: (): Promise<VoiceModelsSnapshot> => ipcRenderer.invoke(VOICE_MODELS_LIST_CHANNEL),
-    onModelsChanged: (callback: (snapshot: VoiceModelsSnapshot) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, snapshot: VoiceModelsSnapshot) =>
-        callback(snapshot);
-      ipcRenderer.on(VOICE_MODELS_CHANGED_CHANNEL, handler);
-      return () => {
-        ipcRenderer.removeListener(VOICE_MODELS_CHANGED_CHANNEL, handler);
-      };
-    },
-    downloadModel: (id: string): Promise<void> => ipcRenderer.invoke(VOICE_MODEL_DOWNLOAD_CHANNEL, id),
-    cancelDownload: (id: string): Promise<void> => ipcRenderer.invoke(VOICE_MODEL_CANCEL_CHANNEL, id),
-    deleteModel: (id: string): Promise<void> => ipcRenderer.invoke(VOICE_MODEL_DELETE_CHANNEL, id),
-    prepare: (request: VoiceModelRequest) => ipcRenderer.send(VOICE_PREPARE_CHANNEL, request),
-    transcribe: (request: VoiceTranscribeRequest): Promise<VoiceTranscribeResult> =>
-      ipcRenderer.invoke(VOICE_TRANSCRIBE_CHANNEL, request),
-    history: {
-      list: (): Promise<VoiceHistoryEntry[]> => ipcRenderer.invoke(VOICE_HISTORY_LIST_CHANNEL),
-      onChanged: (callback: () => void) => {
-        const handler = () => callback();
-        ipcRenderer.on(VOICE_HISTORY_CHANGED_CHANNEL, handler);
-        return () => {
-          ipcRenderer.removeListener(VOICE_HISTORY_CHANGED_CHANNEL, handler);
-        };
-      },
-      save: (request: VoiceHistorySaveRequest): Promise<VoiceHistoryEntry | null> =>
-        ipcRenderer.invoke(VOICE_HISTORY_SAVE_CHANNEL, request),
-      update: (id: string, patch: VoiceHistoryUpdate): Promise<void> =>
-        ipcRenderer.invoke(VOICE_HISTORY_UPDATE_CHANNEL, id, patch),
-      audio: (id: string): Promise<VoiceHistoryAudio | null> => ipcRenderer.invoke(VOICE_HISTORY_AUDIO_CHANNEL, id),
-      remove: (id: string): Promise<void> => ipcRenderer.invoke(VOICE_HISTORY_REMOVE_CHANNEL, id),
-      setRetention: (keepDays: number | null): Promise<void> =>
-        ipcRenderer.invoke(VOICE_HISTORY_RETENTION_CHANNEL, keepDays),
-      clear: (): Promise<void> => ipcRenderer.invoke(VOICE_HISTORY_CLEAR_CHANNEL),
-    },
-  },
   /** Listen for Cmd/Ctrl+W tab-close requests from the main process.
    *  The renderer should close the active tab; if it was the last tab,
    *  call `closeWindow()` to dismiss the window. Returns an unsubscribe fn. */
@@ -453,41 +322,6 @@ const desktopAPI = {
   /** Tell main which workspace this main window shows (null while none). */
   reportWindowWorkspace: (workspaceSlug: string | null) =>
     ipcRenderer.send(WINDOW_WORKSPACE_REPORT_CHANNEL, workspaceSlug),
-  /** Workspaces shown by the other main windows. Sync so routing decisions
-   *  inside click handlers can consult it. */
-  getOtherWindowWorkspaces: (): string[] => {
-    try {
-      const slugs: unknown = ipcRenderer.sendSync(OTHER_WINDOW_WORKSPACES_CHANNEL);
-      return Array.isArray(slugs)
-        ? slugs.filter((slug): slug is string => typeof slug === "string")
-        : [];
-    } catch {
-      return [];
-    }
-  },
-  /** Hand a workspace (and optionally a path inside it) to the other main
-   *  window that shows it. Returns false when no other window does. */
-  focusWorkspaceWindow: (
-    workspaceSlug: string,
-    path?: string,
-    options?: WorkspacePathOptions,
-  ): boolean => {
-    try {
-      return (
-        ipcRenderer.sendSync(FOCUS_WORKSPACE_WINDOW_CHANNEL, {
-          workspaceSlug,
-          ...(path === undefined ? {} : { path }),
-          navigate: options?.navigate === true,
-        }) === true
-      );
-    } catch {
-      return false;
-    }
-  },
-  /** Open a workspace in its own main window, or focus the one showing it. */
-  openWorkspaceWindow: (workspaceSlug: string) =>
-    ipcRenderer.invoke(OPEN_WORKSPACE_WINDOW_CHANNEL, workspaceSlug),
-  /** Listen for workspace paths routed here from another window. */
   onOpenWorkspacePath: (callback: (request: WorkspacePathRequest) => void) =>
     subscribeToMainRendererChannel<unknown>(
       WORKSPACE_OPEN_PATH_CHANNEL,
@@ -498,9 +332,6 @@ const desktopAPI = {
         }
       },
     ),
-  /** Listen for Cmd/Ctrl+Shift+N new-window requests. */
-  onNewWindowShortcut: (callback: () => void) =>
-    subscribeToMainRendererChannel(NEW_WINDOW_SHORTCUT_CHANNEL, () => callback()),
   /** Listen for native application menu commands routed from main. */
   onAppMenuCommand: (callback: (command: AppMenuCommand) => void) =>
     subscribeToMainRendererChannel(APP_MENU_COMMAND_CHANNEL, (raw: unknown) => {
@@ -510,25 +341,6 @@ const desktopAPI = {
   /** Report currently active local-daemon tasks shown in this window's workspace for the tray menu. */
   reportTrayActiveTasks: (tasks: TrayActiveTaskSummary[]) => {
     ipcRenderer.send(TRAY_ACTIVE_TASKS_REPORT_CHANNEL, tasks);
-  },
-  /** Whether View → Show Dev Toolbar is checked. Always false unless the
-   *  dev build was started with VITE_DEV_TOOLBAR. */
-  getDevToolbarVisible: (): boolean => {
-    try {
-      return ipcRenderer.sendSync(DEV_TOOLBAR_VISIBLE_GET_CHANNEL) === true;
-    } catch {
-      return false;
-    }
-  },
-  /** Listen for View → Show Dev Toolbar being toggled. Returns an unsubscribe fn. */
-  onDevToolbarVisibleChange: (callback: (visible: boolean) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, visible: unknown) => {
-      if (typeof visible === "boolean") callback(visible);
-    };
-    ipcRenderer.on(DEV_TOOLBAR_VISIBLE_CHANGED_CHANNEL, handler);
-    return () => {
-      ipcRenderer.removeListener(DEV_TOOLBAR_VISIBLE_CHANGED_CHANNEL, handler);
-    };
   },
 };
 
@@ -601,54 +413,10 @@ const daemonAPI = {
     ipcRenderer.invoke("daemon:reveal-storage-path", targetPath),
 };
 
-const updaterAPI = {
-  getDownloadState: (): Promise<UpdaterDownloadState> => ipcRenderer.invoke("updater:get-download-state"),
-  getPromptState: (): Promise<UpdatePromptState> => ipcRenderer.invoke("updater:get-prompt-state"),
-  onPromptState: (callback: (state: UpdatePromptState) => void) => {
-    const handler = (_: unknown, state: UpdatePromptState) => callback(state);
-    ipcRenderer.on("updater:prompt-state", handler);
-    return () => ipcRenderer.removeListener("updater:prompt-state", handler);
-  },
-  dismissPrompt: (version: string): Promise<void> =>
-    ipcRenderer.invoke("updater:dismiss-prompt", version),
-  onDownloadState: (callback: (state: UpdaterDownloadState) => void) => {
-    const handler = (_: unknown, state: UpdaterDownloadState) => callback(state);
-    ipcRenderer.on("updater:download-state", handler);
-    return () => ipcRenderer.removeListener("updater:download-state", handler);
-  },
-  onUpdateAvailable: (callback: (info: { version: string; releaseNotes?: string }) => void) => {
-    const handler = (_: unknown, info: { version: string; releaseNotes?: string }) => callback(info);
-    ipcRenderer.on("updater:update-available", handler);
-    return () => ipcRenderer.removeListener("updater:update-available", handler);
-  },
-  onDownloadProgress: (callback: (progress: { percent: number }) => void) => {
-    const handler = (_: unknown, progress: { percent: number }) => callback(progress);
-    ipcRenderer.on("updater:download-progress", handler);
-    return () => ipcRenderer.removeListener("updater:download-progress", handler);
-  },
-  onUpdateDownloaded: (
-    callback: (info: { version: string; releaseNotes?: string }) => void,
-  ) => {
-    const handler = (_: unknown, info: { version: string; releaseNotes?: string }) =>
-      callback(info);
-    ipcRenderer.on("updater:update-downloaded", handler);
-    return () => ipcRenderer.removeListener("updater:update-downloaded", handler);
-  },
-  downloadUpdate: () => ipcRenderer.invoke("updater:download"),
-  installUpdate: () => ipcRenderer.invoke("updater:install"),
-  getPreferences: (): Promise<UpdaterPreferences> =>
-    ipcRenderer.invoke("updater:get-preferences"),
-  setAutomaticUpdates: (enabled: boolean): Promise<UpdaterPreferences> =>
-    ipcRenderer.invoke("updater:set-automatic-updates", enabled),
-  checkForUpdates: (): Promise<ManualUpdateCheckResult> =>
-    ipcRenderer.invoke("updater:check"),
-};
-
 if (process.contextIsolated) {
   contextBridge.exposeInMainWorld("electron", electronAPI);
   contextBridge.exposeInMainWorld("desktopAPI", desktopAPI);
   contextBridge.exposeInMainWorld("daemonAPI", daemonAPI);
-  contextBridge.exposeInMainWorld("updater", updaterAPI);
 } else {
   // @ts-expect-error - fallback for non-isolated context
   window.electron = electronAPI;
@@ -656,6 +424,4 @@ if (process.contextIsolated) {
   window.desktopAPI = desktopAPI;
   // @ts-expect-error - fallback for non-isolated context
   window.daemonAPI = daemonAPI;
-  // @ts-expect-error - fallback for non-isolated context
-  window.updater = updaterAPI;
 }

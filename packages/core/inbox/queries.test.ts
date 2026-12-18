@@ -6,10 +6,8 @@ import {
   archivedInboxPagesOptions,
   deduplicateArchivedInboxItems,
   deduplicateInboxItems,
-  hasOtherWorkspaceUnread,
   inboxKeys,
   unreadCountForWorkspace,
-  unreadWorkspaceIds,
 } from "./queries";
 
 function item(overrides: Partial<InboxItem>): InboxItem {
@@ -235,80 +233,6 @@ describe("archived inbox options", () => {
       expect(placeholder(previous, { queryKey: options("other-ws", todo).queryKey })).toBeUndefined();
       expect(placeholder(undefined, undefined)).toBeUndefined();
     }
-  });
-});
-
-describe("hasOtherWorkspaceUnread", () => {
-  const summary = (entries: InboxWorkspaceUnread[]) => entries;
-
-  it("is true when a workspace other than the active one has unread", () => {
-    expect(
-      hasOtherWorkspaceUnread(
-        summary([{ workspace_id: "ws-2", count: 3 }]),
-        "ws-1",
-      ),
-    ).toBe(true);
-  });
-
-  it("excludes the active workspace's own unread", () => {
-    expect(
-      hasOtherWorkspaceUnread(
-        summary([{ workspace_id: "ws-1", count: 5 }]),
-        "ws-1",
-      ),
-    ).toBe(false);
-  });
-
-  it("ignores other workspaces whose count is zero", () => {
-    expect(
-      hasOtherWorkspaceUnread(
-        summary([{ workspace_id: "ws-2", count: 0 }]),
-        "ws-1",
-      ),
-    ).toBe(false);
-  });
-
-  it("is true when at least one non-active workspace has unread", () => {
-    expect(
-      hasOtherWorkspaceUnread(
-        summary([
-          { workspace_id: "ws-1", count: 4 },
-          { workspace_id: "ws-2", count: 1 },
-        ]),
-        "ws-1",
-      ),
-    ).toBe(true);
-  });
-
-  it("is false for an empty summary", () => {
-    expect(hasOtherWorkspaceUnread([], "ws-1")).toBe(false);
-  });
-
-  it("counts every workspace as 'other' when there is no active workspace", () => {
-    expect(
-      hasOtherWorkspaceUnread(
-        summary([{ workspace_id: "ws-1", count: 2 }]),
-        null,
-      ),
-    ).toBe(true);
-  });
-});
-
-describe("unreadWorkspaceIds", () => {
-  it("collects only workspaces with a non-zero count", () => {
-    const ids = unreadWorkspaceIds([
-      { workspace_id: "ws-1", count: 0 },
-      { workspace_id: "ws-2", count: 3 },
-      { workspace_id: "ws-3", count: 1 },
-    ]);
-    expect(ids.has("ws-1")).toBe(false);
-    expect(ids.has("ws-2")).toBe(true);
-    expect(ids.has("ws-3")).toBe(true);
-    expect(ids.size).toBe(2);
-  });
-
-  it("returns an empty set for an empty summary", () => {
-    expect(unreadWorkspaceIds([]).size).toBe(0);
   });
 });
 

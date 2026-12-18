@@ -6,7 +6,6 @@ import {
   Archive,
   CheckCheck,
   FolderPlus,
-  MessageCircleQuestion,
   MessageSquare,
   Palette,
   SquarePen,
@@ -139,13 +138,6 @@ export function useGlobalCommands(contexts: readonly CommandBarContext[]): Palet
         icon: Palette,
         keywords: ["theme", "appearance", "dark", "light", "system", "mode", "color", "colour", "主题", "深色", "浅色", "配色"],
         page: { type: "theme" },
-      },
-      {
-        id: "feedback",
-        label: t(($) => $.commands.send_feedback),
-        icon: MessageCircleQuestion,
-        keywords: ["feedback", "bug", "report", "support", "反馈"],
-        run: () => useModalStore.getState().open("feedback"),
       },
     ];
     return guest ? commands.filter((command) => !MEMBER_ONLY_COMMAND_IDS.has(command.id)) : commands;

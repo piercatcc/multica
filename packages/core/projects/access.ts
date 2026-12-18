@@ -1,9 +1,4 @@
-import { onlineManager, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api } from "../api";
-import { projectKeys, projectMembersOptions } from "./queries";
-import { issueKeys } from "../issues/queries";
-import { refreshFeaturesOnLockedError } from "../billing/paid-features";
-import type { Project, ProjectVisibility } from "../types";
+import type { Project } from "../types";
 
 // Mirrors the server (canManageProjectAccess in project_member.go). The caller
 // already sees the project, which on a private one means being a member: a
@@ -42,48 +37,4 @@ export function canChangeProjectLead(
 ): boolean {
   if (role === "guest") return false;
   return project.visibility !== "private" || canManageProjectAccess(project, userId, role, managerId);
-}
-
-// The manager of a private project, for a caller whose role does not already
-// settle whether they manage it. Owners, admins and workspace-visible
-// projects cost no request, and neither does a caller whose role is not
-// known yet. A guest manages nothing and may not list project members.
-export function useProjectAccessManagerId(
-  wsId: string,
-  project: Pick<Project, "id" | "visibility">,
-  userId: string | null | undefined,
-  role: string | null | undefined,
-): string | null {
-  const needed =
-    project.visibility === "private" && !!userId && !!role && role !== "owner" && role !== "admin" && role !== "guest";
-  const { data } = useQuery({ ...projectMembersOptions(wsId, project.id), enabled: needed });
-  return needed ? data?.manager_id ?? null : null;
-}
-
-type AccessChange =
-  | { type: "visibility"; visibility: ProjectVisibility; memberIds: string[] }
-  | { type: "add"; userId: string }
-  | { type: "remove"; userId: string };
-
-export function useProjectAccessMutation(wsId: string, projectId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    networkMode: "always",
-    retry: false,
-    mutationFn: async (change: AccessChange) => {
-      if (!onlineManager.isOnline()) throw new Error("You're offline. Reconnect and try again.");
-      if (change.type === "visibility") {
-        await api.updateProject(projectId, { visibility: change.visibility, member_ids: change.memberIds });
-      } else if (change.type === "add") {
-        await api.addProjectMembers(projectId, [change.userId]);
-      } else {
-        await api.removeProjectMember(projectId, change.userId);
-      }
-    },
-    onError: (err) => refreshFeaturesOnLockedError(qc, wsId, err),
-    onSettled: async () => {
-      await qc.invalidateQueries({ queryKey: projectKeys.all(wsId) });
-      await qc.invalidateQueries({ queryKey: issueKeys.all(wsId) });
-    },
-  });
 }

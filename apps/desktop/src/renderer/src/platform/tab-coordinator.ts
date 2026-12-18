@@ -173,7 +173,7 @@ function currentRouterUrl(r: DataRouter): string {
 
 /**
  * Drive the router to the active session's URL (or park it at "/" when no
- * workspace/session is active — the zero-workspace overlay state). Always
+ * session is active). Always
  * `replace`: the router history is a projection, not a record.
  */
 function reconcile(): void {

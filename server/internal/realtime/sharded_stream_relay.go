@@ -255,12 +255,8 @@ func (r *ShardedStreamRelay) BroadcastToWorkspace(workspaceID string, message []
 	r.BroadcastToScope(ScopeWorkspace, workspaceID, message)
 }
 
-func (r *ShardedStreamRelay) SendToUser(userID string, message []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
-	_ = r.PublishWithID(ScopeUser, userID, exclude, message, ulid.Make().String())
+func (r *ShardedStreamRelay) SendToUser(userID string, message []byte) {
+	_ = r.PublishWithID(ScopeUser, userID, "", message, ulid.Make().String())
 }
 
 func (r *ShardedStreamRelay) Broadcast(message []byte) {

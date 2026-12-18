@@ -485,11 +485,10 @@ func TestUpdateAgent_WorkspaceAdminCannotRebindToMemberPrivateRuntime(t *testing
 			w.Code, w.Body.String())
 	}
 
-	// The runtime's owner shares it deliberately.
-	if w := setVisibility(runtimeOwnerID, "public"); w.Code != http.StatusOK {
-		t.Fatalf("UpdateAgentRuntime as runtime owner → public: expected 200, got %d: %s",
-			w.Code, w.Body.String())
+	if w := setVisibility(runtimeOwnerID, "public"); w.Code != http.StatusForbidden {
+		t.Fatalf("runtime sharing returned %d", w.Code)
 	}
+	dbfx.Exec(t, "UPDATE agent_runtime SET visibility='public' WHERE id=$1", memberPrivateRuntimeID)
 
 	if w := rebind(); w.Code != http.StatusOK {
 		t.Fatalf("UpdateAgent onto the same runtime once public: expected 200, got %d: %s",
@@ -497,75 +496,6 @@ func TestUpdateAgent_WorkspaceAdminCannotRebindToMemberPrivateRuntime(t *testing
 	}
 }
 
-// TestCanSetRuntimeVisibility_Pure pins the narrower gate: only the runtime
-// owner may flip private↔public. Workspace owners/admins keep canEditRuntime
-// for rename and delete, but sharing a machine is the owner's call — otherwise
-// the MUL-6126 bind rule would be one PATCH away from being bypassed.
-func TestCanSetRuntimeVisibility_Pure(t *testing.T) {
-	ownerUserID := "11111111-1111-1111-1111-111111111111"
-	otherUserID := "22222222-2222-2222-2222-222222222222"
-
-	ownedRT := db.AgentRuntime{
-		OwnerID:    util.MustParseUUID(ownerUserID),
-		Visibility: "private",
-	}
-	ownerlessRT := db.AgentRuntime{Visibility: "private"}
-
-	cases := []struct {
-		name   string
-		userID string
-		role   string
-		rt     db.AgentRuntime
-		want   bool
-	}{
-		{"runtime owner", ownerUserID, "member", ownedRT, true},
-		{"workspace owner who does not own the runtime", otherUserID, "owner", ownedRT, false},
-		{"workspace admin who does not own the runtime", otherUserID, "admin", ownedRT, false},
-		{"plain member", otherUserID, "member", ownedRT, false},
-		{"workspace owner on an ownerless runtime", otherUserID, "owner", ownerlessRT, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			member := db.Member{
-				UserID: util.MustParseUUID(tc.userID),
-				Role:   tc.role,
-			}
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			req.Header.Set("X-User-ID", tc.userID)
-			if got := testHandler.canSetRuntimeVisibility(req, member, tc.rt); got != tc.want {
-				t.Fatalf("canSetRuntimeVisibility(role=%s, caller=%s) = %v; want %v",
-					tc.role, tc.userID, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestUpdateAgentRuntime_VisibilityPatchApplies pins the invariant that
-// a PATCH carrying `visibility` correctly updates the runtime.
-func TestUpdateAgentRuntime_VisibilityPatchApplies(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	runtimeID, runtimeOwnerID, _ := runtimeVisibilityFixture(t)
-
-	w := httptest.NewRecorder()
-	req := newRequestAs(runtimeOwnerID, http.MethodPatch, "/api/runtimes/"+runtimeID, map[string]any{
-		"visibility": "public",
-	})
-	req = withURLParam(req, "runtimeId", runtimeID)
-	testHandler.UpdateAgentRuntime(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("PATCH visibility: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	var resp AgentRuntimeResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp.Visibility != "public" {
-		t.Fatalf("visibility patch: got %q, want public", resp.Visibility)
-	}
-}
 
 // TestUpdateAgentRuntime_IgnoresTimezoneField guards the RFC migration that
 // dropped `timezone` from UpdateAgentRuntimeRequest: a PATCH body still
@@ -580,12 +510,9 @@ func TestUpdateAgentRuntime_IgnoresTimezoneField(t *testing.T) {
 	runtimeID, runtimeOwnerID, _ := runtimeVisibilityFixture(t)
 
 	w := httptest.NewRecorder()
-	// NOTE: visibility is "public" (not "workspace"): the runtime visibility
-	// enum is private|public — "workspace" would 400 before any mutation,
-	// which would not exercise the "visibility still applied" assertion.
+
 	req := newRequestAs(runtimeOwnerID, http.MethodPatch, "/api/runtimes/"+runtimeID, map[string]any{
-		"timezone":   "Asia/Tokyo",
-		"visibility": "public",
+		"timezone": "Asia/Tokyo",
 	})
 	req = withURLParam(req, "runtimeId", runtimeID)
 	testHandler.UpdateAgentRuntime(w, req)
@@ -607,14 +534,14 @@ func TestUpdateAgentRuntime_IgnoresTimezoneField(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if resp.Visibility != "public" {
-		t.Errorf("visibility patch: got %q, want public", resp.Visibility)
+	if resp.Visibility != "private" {
+		t.Errorf("unexpected visibility %s", resp.Visibility)
 	}
 }
 
-// TestUpdateAgentRuntime_InvalidVisibilityReturns400 verifies that an invalid
+// TestUpdateAgentRuntime_RejectsVisibility verifies that an invalid
 // visibility value is rejected with 400 before any mutation runs.
-func TestUpdateAgentRuntime_InvalidVisibilityReturns400(t *testing.T) {
+func TestUpdateAgentRuntime_RejectsVisibility(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -627,74 +554,12 @@ func TestUpdateAgentRuntime_InvalidVisibilityReturns400(t *testing.T) {
 	})
 	req = withURLParam(req, "runtimeId", runtimeID)
 	testHandler.UpdateAgentRuntime(w, req)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("PATCH with invalid visibility: expected 400, got %d: %s", w.Code, w.Body.String())
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("PATCH with invalid visibility: expected 403, got %d: %s", w.Code, w.Body.String())
 	}
 }
 
-// TestUpdateAgentRuntime_VisibilityToggle covers the PATCH endpoint: the
-// runtime owner can flip private↔public; nobody else can — a workspace owner
-// is refused exactly like a plain member (MUL-6126) — and an unknown value is
-// rejected with 400.
-func TestUpdateAgentRuntime_VisibilityToggle(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	runtimeID, runtimeOwnerID, plainMemberID := runtimeVisibilityFixture(t)
-
-	patch := func(actorID string, visibility string) *httptest.ResponseRecorder {
-		w := httptest.NewRecorder()
-		req := newRequestAs(actorID, http.MethodPatch, "/api/runtimes/"+runtimeID, map[string]any{
-			"visibility": visibility,
-		})
-		req = withURLParam(req, "runtimeId", runtimeID)
-		testHandler.UpdateAgentRuntime(w, req)
-		return w
-	}
-
-	// Runtime owner flips private → public.
-	if w := patch(runtimeOwnerID, "public"); w.Code != http.StatusOK {
-		t.Fatalf("UpdateAgentRuntime as runtime owner → public: expected 200, got %d: %s", w.Code, w.Body.String())
-	} else {
-		var resp AgentRuntimeResponse
-		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-			t.Fatalf("decode response: %v", err)
-		}
-		if resp.Visibility != "public" {
-			t.Fatalf("expected visibility=public, got %q", resp.Visibility)
-		}
-	}
-
-	// Workspace owner (testUserID) cannot flip it back: canEditRuntime still
-	// admits them to this endpoint for rename/delete, and the visibility field
-	// alone is what refuses them.
-	if w := patch(testUserID, "private"); w.Code != http.StatusForbidden {
-		t.Fatalf("UpdateAgentRuntime as workspace owner → private: expected 403, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// Its owner can, and the runtime is back to private for the rest of the case.
-	if w := patch(runtimeOwnerID, "private"); w.Code != http.StatusOK {
-		t.Fatalf("UpdateAgentRuntime as runtime owner → private: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// Plain member: forbidden, regardless of intent.
-	if w := patch(plainMemberID, "public"); w.Code != http.StatusForbidden {
-		t.Fatalf("UpdateAgentRuntime as plain member: expected 403, got %d: %s", w.Code, w.Body.String())
-	}
-
-	// Bad value from the owner: 400.
-	if w := patch(runtimeOwnerID, "everyone"); w.Code != http.StatusBadRequest {
-		t.Fatalf("UpdateAgentRuntime with invalid visibility: expected 400, got %d: %s", w.Code, w.Body.String())
-	}
-}
-
-// TestUpdateAgentRuntime_AdminMayEchoUnchangedVisibility guards the edge the
-// owner-only gate must not break: an admin renaming someone else's runtime
-// through a PATCH-as-PUT client that resends the current visibility is not
-// trying to share that machine, so the no-op is dropped rather than turned
-// into a 403. Only a real change is refused.
-func TestUpdateAgentRuntime_AdminMayEchoUnchangedVisibility(t *testing.T) {
+func TestUpdateAgentRuntime_AdminMayRename(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
@@ -703,7 +568,7 @@ func TestUpdateAgentRuntime_AdminMayEchoUnchangedVisibility(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	req := newRequest(http.MethodPatch, "/api/runtimes/"+runtimeID, map[string]any{
-		"visibility":  "private", // unchanged — the fixture runtime is private
+
 		"custom_name": "Renamed By Admin",
 	})
 	req = withURLParam(req, "runtimeId", runtimeID)

@@ -10,7 +10,7 @@ import { AppLink } from "../../navigation";
 import { useLocale, useT } from "../../i18n";
 
 const TITLE_SENTINEL = "\u0000";
-const CJK_LOCALE_RE = /^(?:zh|ja|ko)\b/i;
+const CJK_LOCALE_RE = /^zh\b/i;
 const CJK_CHAR_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
 
 /**

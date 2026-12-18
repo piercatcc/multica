@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -16,168 +15,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
-
-func TestCreateWorkspace_RejectsReservedSlug(t *testing.T) {
-	// Drive the test off the actual reservedSlugs map so the test can never
-	// drift from the source of truth. New entries are covered automatically.
-	reserved := make([]string, 0, len(reservedSlugs))
-	for slug := range reservedSlugs {
-		reserved = append(reserved, slug)
-	}
-	sort.Strings(reserved) // deterministic test order
-
-	for _, slug := range reserved {
-		t.Run(slug, func(t *testing.T) {
-			req := newRequest("POST", "/api/workspaces", map[string]any{
-				"name": fmt.Sprintf("Test %s", slug),
-				"slug": slug,
-			})
-			w := testutil.Call(t, testHandler.CreateWorkspace, req)
-
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("slug %q: expected 400, got %d: %s", slug, w.Code, w.Body.String())
-			}
-		})
-	}
-}
-
-// TestCreateWorkspace_DoesNotMarkOnboarded guards the onboarding
-// contract: creating a workspace MUST leave user.onboarded_at NULL so
-// the route guard in apps/web/app/[workspaceSlug]/layout.tsx (and the
-// desktop App.tsx overlay decision) can redirect the un-onboarded user
-// back to /onboarding to finish Step 3. The previous behavior atomically
-// set onboarded_at inside CreateWorkspace; this test makes the new
-// invariant explicit and regression-protected.
-//
-// CompleteOnboarding (Step 3 exit) and AcceptInvitation are the only
-// remaining handlers that flip onboarded_at.
-func TestCreateWorkspace_DoesNotMarkOnboarded(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	ctx := context.Background()
-	const slug = "handler-tests-onboarded-null"
-	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-	// Ensure the test user starts un-onboarded so the assertion is meaningful.
-	_, _ = testPool.Exec(ctx, `UPDATE "user" SET onboarded_at = NULL WHERE id = $1`, testUserID)
-
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE slug = $1`, slug)
-		_, _ = testPool.Exec(context.Background(), `UPDATE "user" SET onboarded_at = NULL WHERE id = $1`, testUserID)
-	})
-
-	req := newRequest("POST", "/api/workspaces", map[string]any{
-		"name": "Onboarding Invariant Probe",
-		"slug": slug,
-	})
-	testutil.Call(t, testHandler.CreateWorkspace, req).Want(http.StatusCreated)
-
-	var onboardedAt *string
-	dbfx.QueryRow(t, `SELECT onboarded_at FROM "user" WHERE id = $1`, testUserID).Scan(&onboardedAt)
-	if onboardedAt != nil {
-		t.Fatalf("CreateWorkspace marked user as onboarded; expected NULL, got %q. The workspace layout hard gate relies on this staying NULL until Step 3 CompleteOnboarding fires.", *onboardedAt)
-	}
-}
-
-// TestCreateWorkspace_DisabledByConfig guards the self-host gate added by
-// #3433: when DisableWorkspaceCreation is true on the handler config, every
-// caller — even an already-authenticated user — must receive 403 and the
-// workspace row must not be written.
-func TestCreateWorkspace_DisabledByConfig(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	const slug = "handler-tests-disabled-create"
-	ctx := context.Background()
-	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-	dbfx.Cleanup(t, `DELETE FROM workspace WHERE slug = $1`, slug)
-
-	prev := testHandler.cfg
-	testHandler.cfg = Config{
-		AllowSignup:              prev.AllowSignup,
-		DisableWorkspaceCreation: true,
-	}
-	t.Cleanup(func() { testHandler.cfg = prev })
-
-	req := newRequest("POST", "/api/workspaces", map[string]any{
-		"name": "Disabled Create",
-		"slug": slug,
-	})
-	testutil.Call(t, testHandler.CreateWorkspace, req).Want(http.StatusForbidden)
-
-	var count int
-	dbfx.QueryRow(t, `SELECT count(*) FROM workspace WHERE slug = $1`, slug).Scan(&count)
-	if count != 0 {
-		t.Fatalf("expected no workspace row to be written when gate fires, found %d", count)
-	}
-}
-
-// TestCreateWorkspace_AllowedEmails guards the self-host allowlist added by
-// #9400: when WorkspaceCreationAllowedEmails is set, only matching accounts
-// (case-insensitive) may create workspaces; everyone else gets 403 and no row
-// is written. DisableWorkspaceCreation still wins over the allowlist.
-func TestCreateWorkspace_AllowedEmails(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	cases := []struct {
-		name     string
-		cfg      Config
-		wantCode int
-	}{
-		{
-			name:     "caller not in allowlist",
-			cfg:      Config{WorkspaceCreationAllowedEmails: []string{"someone-else@example.com"}},
-			wantCode: http.StatusForbidden,
-		},
-		{
-			name:     "caller in allowlist (case-insensitive)",
-			cfg:      Config{WorkspaceCreationAllowedEmails: []string{"other@example.com", strings.ToUpper(handlerTestEmail)}},
-			wantCode: http.StatusCreated,
-		},
-		{
-			name: "global disable overrides allowlist",
-			cfg: Config{
-				DisableWorkspaceCreation:       true,
-				WorkspaceCreationAllowedEmails: []string{handlerTestEmail},
-			},
-			wantCode: http.StatusForbidden,
-		},
-	}
-
-	for i, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			slug := fmt.Sprintf("handler-tests-create-allowlist-%d", i)
-			_, _ = testPool.Exec(context.Background(), `DELETE FROM workspace WHERE slug = $1`, slug)
-			dbfx.Cleanup(t, `DELETE FROM workspace WHERE slug = $1`, slug)
-
-			prev := testHandler.cfg
-			cfg := tc.cfg
-			cfg.AllowSignup = prev.AllowSignup
-			testHandler.cfg = cfg
-			t.Cleanup(func() { testHandler.cfg = prev })
-
-			req := newRequest("POST", "/api/workspaces", map[string]any{
-				"name": "Allowlist Create",
-				"slug": slug,
-			})
-			testutil.Call(t, testHandler.CreateWorkspace, req).Want(tc.wantCode)
-
-			var count int
-			dbfx.QueryRow(t, `SELECT count(*) FROM workspace WHERE slug = $1`, slug).Scan(&count)
-			wantCount := 0
-			if tc.wantCode == http.StatusCreated {
-				wantCount = 1
-			}
-			if count != wantCount {
-				t.Fatalf("expected %d workspace rows, found %d", wantCount, count)
-			}
-		})
-	}
-}
 
 // TestDeleteWorkspace_RequiresOwner exercises the in-handler authorization
 // added to DeleteWorkspace by calling the handler directly (bypassing the
@@ -1011,27 +848,27 @@ func assertRevoked(t *testing.T, fx revocationFixture) {
 	}
 }
 
-// TestDeleteMember_RevokesTargetRuntimes verifies that when an admin removes
+// TestLeaveWorkspace_RevokesTargetRuntimes verifies that when an admin removes
 // another member from a workspace, every runtime owned by the removed member
 // has its agents archived, its in-flight tasks cancelled, its row flipped
 // offline, and its daemon_token rows deleted — all atomically with the member
 // row deletion.
-func TestDeleteMember_RevokesTargetRuntimes(t *testing.T) {
+func TestLeaveWorkspace_RevokesTargetRuntimes(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-kick", "daemon-revoke-kick")
 
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx)
 }
 
-// TestDeleteMember_PrunesChannelUserBindings verifies the application-layer
+// TestLeaveWorkspace_PrunesChannelUserBindings verifies the application-layer
 // replacement for the channel_user_binding member-FK cascade (MUL-3515 §4):
 // removing a member prunes that member's channel bindings, in the same tx as
 // the member-row delete, while leaving a remaining member's binding intact.
-func TestDeleteMember_PrunesChannelUserBindings(t *testing.T) {
+func TestLeaveWorkspace_PrunesChannelUserBindings(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-binding", "daemon-revoke-binding")
 
 	const appID = "cli_revoke_binding"
@@ -1074,7 +911,7 @@ VALUES ($1, $2, $3, 'feishu', $4)
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	var removedExists bool
 	dbfx.QueryRow(t,
@@ -1091,11 +928,11 @@ VALUES ($1, $2, $3, 'feishu', $4)
 	}
 }
 
-// TestDeleteMember_PrunesAutopilotSubscribers verifies the application-layer
+// TestLeaveWorkspace_PrunesAutopilotSubscribers verifies the application-layer
 // cleanup for the FK-free autopilot_subscriber table. DeleteMember and
 // LeaveWorkspace both use revokeAndRemoveMember, so this pins their shared
 // transaction while also proving the delete is scoped to the departed user.
-func TestDeleteMember_PrunesAutopilotSubscribers(t *testing.T) {
+func TestLeaveWorkspace_PrunesAutopilotSubscribers(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-autopilot-subscriber", "daemon-revoke-autopilot-subscriber")
 
 	autopilotID := dbfx.Insert(t, "autopilot", testutil.Cols{
@@ -1157,7 +994,7 @@ VALUES ($1, 'member', $2)
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	var removedCount int
 	dbfx.QueryRow(t, `
@@ -1187,10 +1024,10 @@ WHERE autopilot_id = $1 AND user_id = $2
 	}
 }
 
-// TestDeleteMember_PrunesAutopilotCollaborators: a removed member who is
+// TestLeaveWorkspace_PrunesAutopilotCollaborators: a removed member who is
 // invited back must not regain write access to autopilots they were granted
 // before. The delete is scoped to that user and to this workspace.
-func TestDeleteMember_PrunesAutopilotCollaborators(t *testing.T) {
+func TestLeaveWorkspace_PrunesAutopilotCollaborators(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-autopilot-collaborator", "daemon-revoke-autopilot-collaborator")
 
 	insertAutopilot := func(workspaceID string) string {
@@ -1223,7 +1060,7 @@ VALUES ($1, 'member', $3, $4), ($1, 'member', $4, $4), ($2, 'member', $3, $4)
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	granted := func(autopilotID, userID string) bool {
 		t.Helper()
@@ -1247,10 +1084,10 @@ VALUES ($1, 'member', $3, $4), ($1, 'member', $4, $4), ($2, 'member', $3, $4)
 	}
 }
 
-// TestDeleteMember_PrunesSquadMemberships: a removed member must leave the
+// TestLeaveWorkspace_PrunesSquadMemberships: a removed member must leave the
 // squads they belonged to, so squad rosters stop listing them and a re-invited
 // user does not silently rejoin. Scoped to that user and to this workspace.
-func TestDeleteMember_PrunesSquadMemberships(t *testing.T) {
+func TestLeaveWorkspace_PrunesSquadMemberships(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-squad-member", "daemon-revoke-squad-member")
 
 	insertSquad := func(workspaceID string) string {
@@ -1280,7 +1117,7 @@ VALUES ($1, 'member', $3), ($1, 'member', $4), ($1, 'agent', $5), ($2, 'member',
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	inSquad := func(squadID, memberType, memberID string) bool {
 		t.Helper()
@@ -1320,12 +1157,12 @@ func TestLeaveWorkspace_RevokesOwnRuntimes(t *testing.T) {
 	req.Header.Set("X-User-ID", fx.TargetUserID)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParam(req, "id", fx.WorkspaceID)
-	testutil.Call(t, testHandler.LeaveWorkspace, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, req).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx)
 }
 
-// TestDeleteMember_CancelsTasksFromAgentReassignment covers a subtle
+// TestLeaveWorkspace_CancelsTasksFromAgentReassignment covers a subtle
 // case: an agent's runtime_id can be changed via UpdateAgent, but
 // agent_task_queue.runtime_id keeps the value from when the task was
 // queued. So after a leaving member is removed, an agent currently bound
@@ -1334,7 +1171,7 @@ func TestLeaveWorkspace_RevokesOwnRuntimes(t *testing.T) {
 // runtime_id and would not be caught by a runtime-only sweep. Because
 // ClaimAgentTask does not gate on agent.archived_at, those orphaned
 // queued tasks would remain claimable.
-func TestDeleteMember_CancelsTasksFromAgentReassignment(t *testing.T) {
+func TestLeaveWorkspace_CancelsTasksFromAgentReassignment(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-reassign", "daemon-revoke-reassign")
 
 	// Create a SECOND runtime in the workspace owned by the requester
@@ -1356,7 +1193,7 @@ func TestDeleteMember_CancelsTasksFromAgentReassignment(t *testing.T) {
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx)
 
@@ -1378,11 +1215,11 @@ func TestDeleteMember_CancelsTasksFromAgentReassignment(t *testing.T) {
 	}
 }
 
-// TestDeleteMember_CancelsDeferredTasks covers the second caller of
+// TestLeaveWorkspace_CancelsDeferredTasks covers the second caller of
 // CancelAgentTasksByRuntimeOrAgent. Member revocation must cancel a scheduled
 // fallback just like queued/running work; otherwise it could become claimable
 // after its owner and runtime access have been removed.
-func TestDeleteMember_CancelsDeferredTasks(t *testing.T) {
+func TestLeaveWorkspace_CancelsDeferredTasks(t *testing.T) {
 	fx := setupRevocationFixture(t, "handler-tests-revoke-deferred", "daemon-revoke-deferred")
 
 	deferredTaskID := dbfx.Task(t, fx.AgentID, testutil.Cols{
@@ -1394,7 +1231,7 @@ func TestDeleteMember_CancelsDeferredTasks(t *testing.T) {
 	req := newRequest("DELETE", "/api/workspaces/"+fx.WorkspaceID+"/members/"+fx.MemberID, nil)
 	req.Header.Set("X-Workspace-ID", fx.WorkspaceID)
 	req = withURLParams(req, "id", fx.WorkspaceID, "memberId", fx.MemberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, fx.TargetUserID)).Want(http.StatusNoContent)
 
 	assertRevoked(t, fx)
 
@@ -1409,11 +1246,11 @@ func TestDeleteMember_CancelsDeferredTasks(t *testing.T) {
 	}
 }
 
-// TestDeleteMember_NoRuntimes_DeletesMember covers the empty-revocation
+// TestLeaveWorkspace_NoRuntimes_DeletesMember covers the empty-revocation
 // path: a member with no owned runtimes should still have their member row
 // deleted by the same atomic transaction, with no spurious archive/cancel
 // writes.
-func TestDeleteMember_NoRuntimes_DeletesMember(t *testing.T) {
+func TestLeaveWorkspace_NoRuntimes_DeletesMember(t *testing.T) {
 	ctx := context.Background()
 	const slug = "handler-tests-revoke-no-runtimes"
 	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
@@ -1447,7 +1284,7 @@ INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')
 	req := newRequest("DELETE", "/api/workspaces/"+wsID+"/members/"+memberID, nil)
 	req.Header.Set("X-Workspace-ID", wsID)
 	req = withURLParams(req, "id", wsID, "memberId", memberID)
-	testutil.Call(t, testHandler.DeleteMember, req).Want(http.StatusNoContent)
+	testutil.Call(t, testHandler.revokeFixtureMembership, asUser(req, targetUserID)).Want(http.StatusNoContent)
 
 	var memberExists bool
 	dbfx.QueryRow(t, `SELECT EXISTS (SELECT 1 FROM member WHERE id = $1)`, memberID).Scan(&memberExists)
@@ -1579,105 +1416,6 @@ func TestNormalizeIssuePrefix(t *testing.T) {
 	}
 }
 
-// TestCreateWorkspace_ChineseNameDerivesPrefixFromSlug is the end-to-end
-// regression for MUL-6050: a workspace whose name has no ASCII letters used
-// to be created with prefix "WS" — deterministically, for every Chinese team
-// on the instance. It must now take its prefix from the slug, which the same
-// form already forced the user to choose in ASCII.
-func TestCreateWorkspace_ChineseNameDerivesPrefixFromSlug(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	ctx := context.Background()
-	const slug = "handler-tests-frontend-team"
-	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-	dbfx.Cleanup(t, `DELETE FROM workspace WHERE slug = $1`, slug)
-
-	req := newRequest("POST", "/api/workspaces", map[string]any{
-		"name": "前端团队",
-		"slug": slug,
-	})
-	w := testutil.Call(t, testHandler.CreateWorkspace, req).Want(http.StatusCreated)
-
-	var resp WorkspaceResponse
-	w.JSON(&resp)
-	if resp.IssuePrefix != "HAND" {
-		t.Fatalf("issue_prefix = %q, want %q (derived from the slug, not the name)", resp.IssuePrefix, "HAND")
-	}
-	if resp.IssuePrefix == "WS" {
-		t.Fatal("issue_prefix fell back to WS — the MUL-6050 regression is back")
-	}
-}
-
-// TestCreateWorkspace_HonorsExplicitIssuePrefix covers the create screen's new
-// editable prefix field: whatever the user typed is what gets persisted.
-func TestCreateWorkspace_HonorsExplicitIssuePrefix(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	ctx := context.Background()
-	const slug = "handler-tests-explicit-prefix"
-	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-	dbfx.Cleanup(t, `DELETE FROM workspace WHERE slug = $1`, slug)
-
-	req := newRequest("POST", "/api/workspaces", map[string]any{
-		"name":         "前端团队",
-		"slug":         slug,
-		"issue_prefix": "fe",
-	})
-	w := testutil.Call(t, testHandler.CreateWorkspace, req).Want(http.StatusCreated)
-
-	var resp WorkspaceResponse
-	w.JSON(&resp)
-	if resp.IssuePrefix != "FE" {
-		t.Fatalf("issue_prefix = %q, want %q", resp.IssuePrefix, "FE")
-	}
-}
-
-// TestCreateWorkspace_RejectsInvalidIssuePrefix closes the API-side hole the
-// settings UI already guarded: before MUL-6050 the create and update handlers
-// only trimmed and uppercased the caller-supplied prefix, so a direct API call
-// could persist CJK text or a 100-character string as an issue prefix.
-func TestCreateWorkspace_RejectsInvalidIssuePrefix(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-
-	invalid := map[string]string{
-		"non-ascii":  "前端",
-		"too-long":   "ABCDEFGHIJK",
-		"hyphenated": "AB-CD",
-		"spaced":     "AB CD",
-	}
-
-	for label, prefix := range invalid {
-		t.Run(label, func(t *testing.T) {
-			slug := "handler-tests-bad-prefix-" + label
-			ctx := context.Background()
-			_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-			dbfx.Cleanup(t, `DELETE FROM workspace WHERE slug = $1`, slug)
-
-			req := newRequest("POST", "/api/workspaces", map[string]any{
-				"name":         "Prefix Validation Probe",
-				"slug":         slug,
-				"issue_prefix": prefix,
-			})
-			w := testutil.Call(t, testHandler.CreateWorkspace, req)
-			if w.Code != http.StatusBadRequest {
-				t.Fatalf("issue_prefix %q: expected 400, got %d: %s", prefix, w.Code, w.Body.String())
-			}
-
-			var count int
-			dbfx.QueryRow(t, `SELECT count(*) FROM workspace WHERE slug = $1`, slug).Scan(&count)
-			if count != 0 {
-				t.Fatalf("expected no workspace row for a rejected prefix, found %d", count)
-			}
-		})
-	}
-}
-
 // TestUpdateWorkspace_RejectsInvalidIssuePrefix is the PATCH half of the same
 // hole: settings normalizes client-side, but the endpoint took anything.
 func TestUpdateWorkspace_RejectsInvalidIssuePrefix(t *testing.T) {
@@ -1721,7 +1459,7 @@ func TestListWorkspacesTaskCredentialSeesOnlyBoundWorkspace(t *testing.T) {
 	}
 
 	// The CLI lists workspaces without a workspace selector.
-	asAgent := middleware.Auth(testHandler.Queries, nil,nil)(http.HandlerFunc(testHandler.ListWorkspaces))
+	asAgent := middleware.Auth(testHandler.Queries, nil, nil)(http.HandlerFunc(testHandler.ListWorkspaces))
 	req := testutil.WithHeaders(testutil.JSONRequest(http.MethodGet, "/api/workspaces", nil), "Authorization", "Bearer "+token)
 	var agent []WorkspaceResponse
 	testutil.Call(t, asAgent.ServeHTTP, req).Want(http.StatusOK).JSON(&agent)

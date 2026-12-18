@@ -103,25 +103,3 @@ func TestAccountStatesSharesDeletionThroughRedis(t *testing.T) {
 		t.Fatalf("node B after deletion IsDeleted = %v, %v; want deleted", deleted, err)
 	}
 }
-
-func TestVerificationCodeDigestsArePurposeKeyed(t *testing.T) {
-	t.Setenv(VerificationCodeSecretEnv, "account-deletion-test-secret")
-	const email, code = "user@example.com", "123456"
-	login := HashVerificationCodeFor(VerificationPurposeLogin, email, code)
-	deletion := HashVerificationCodeFor(VerificationPurposeAccountDeletion, email, code)
-	if login != HashVerificationCode(email, code) {
-		t.Fatal("sign-in digests must keep the original key")
-	}
-	if login == deletion {
-		t.Fatal("a deletion digest must differ from the sign-in digest of the same code")
-	}
-	if !VerifyVerificationCodeHashFor(VerificationPurposeAccountDeletion, email, code, deletion) {
-		t.Fatal("deletion code should verify under its own purpose")
-	}
-	if VerifyVerificationCodeHashFor(VerificationPurposeAccountDeletion, email, code, login) {
-		t.Fatal("a sign-in digest must not verify as a deletion code")
-	}
-	if VerifyVerificationCodeHash(email, code, deletion) {
-		t.Fatal("a deletion digest must not verify as a sign-in code")
-	}
-}

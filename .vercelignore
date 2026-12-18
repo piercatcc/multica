@@ -1,5 +1,5 @@
 # Deploy the frontend apps from the monorepo root.
-# Keep apps/web, apps/docs, shared packages, and root workspace metadata.
+# Keep apps/web, shared packages, and root workspace metadata.
 # Exclude unrelated workspaces and local artifacts that can make
 # `vercel deploy` upload far more than the app needs.
 
@@ -16,13 +16,10 @@ _features
 .vscode
 
 /.dockerignore
-/.goreleaser.yml
 /Dockerfile
 /Dockerfile.web
 /Makefile
 /*.md
-# apps/docs embeds this file with <include> (content/docs/self-hosting-ai.mdx).
-!/SELF_HOSTING_AI.md
 /docker-compose*.yml
 /playwright.config.ts
 /skills-lock.json
@@ -36,13 +33,6 @@ _features
 # Vercel checks directory entries without a trailing slash before descending.
 !/apps/web
 !/apps/web/**
-!/apps/docs
-!/apps/docs/**
-# Root pnpm patchedDependencies needs these files even for frontend-only installs.
-!/apps/mobile
-/apps/mobile/*
-!/apps/mobile/patches
-!/apps/mobile/patches/**
 /scripts/
 
 *.log

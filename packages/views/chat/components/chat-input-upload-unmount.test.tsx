@@ -48,7 +48,7 @@ beforeEach(() => {
   };
   const client = new ApiClient("");
   setApiInstance(client);
-  registerAuthStore(createAuthStore({ api: client, storage, cookieAuth: true }));
+  registerAuthStore(createAuthStore({ api: client, storage }));
   registerChatStore(createChatStore({ storage }));
   useChatStore.setState({ activeSessionId: "session", selectedAgentId: "agent" });
   vi.spyOn(client, "uploadFile").mockImplementation(() => new Promise((resolve) => {

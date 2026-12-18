@@ -7,15 +7,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -51,8 +48,17 @@ func createRestrictedSkillAs(t *testing.T, userID string, visibleTo ...string) S
 	}
 	var skill SkillWithFilesResponse
 	createSkillAs(t, userID, map[string]any{
-		"content": "restricted body", "visibility": "members", "visible_to": visibleTo,
+		"content": "restricted body",
 	}).Want(http.StatusCreated).JSON(&skill)
+	ids := []string{}
+	for _, id := range visibleTo {
+		if id != userID {
+			ids = append(ids, id)
+		}
+	}
+	dbfx.Exec(t, "UPDATE skill SET visibility='members',visible_to=$1::uuid[] WHERE id=$2", ids, skill.ID)
+	skill.Visibility = "members"
+	skill.VisibleTo = ids
 	return skill
 }
 
@@ -159,199 +165,6 @@ func TestSkillVisibilityMatrix(t *testing.T) {
 	testutil.Call(t, testHandler.GetSkill, withURLParam(newRequestAs(outsider, http.MethodGet, "/api/skills/"+missing, nil), "id", missing)).Want(http.StatusNotFound)
 }
 
-func TestUpdateSkillVisibilityValidation(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	member := skillAccessMember(t, "member")
-	other := skillAccessMember(t, "other")
-	guest := skillAccessMemberWithRole(t, "guest", "guest")
-
-	var skill SkillWithFilesResponse
-	createSkillAs(t, testUserID, map[string]any{"content": "body"}).Want(http.StatusCreated).JSON(&skill)
-
-	for _, tc := range []struct {
-		name string
-		body map[string]any
-	}{
-		{"visible_to on a workspace skill", map[string]any{"visible_to": []string{member}}},
-		{"unknown visibility", map[string]any{"visibility": "private"}},
-		{"invalid id", map[string]any{"visibility": "members", "visible_to": []string{"not-a-uuid"}}},
-		{"not a member", map[string]any{"visibility": "members", "visible_to": []string{uuid.NewString()}}},
-		{"guest", map[string]any{"visibility": "members", "visible_to": []string{guest}}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			updateSkillAs(t, testUserID, skill.ID, tc.body).Want(http.StatusBadRequest)
-			if visibility, _ := storedSkillAccess(t, skill.ID); visibility != "workspace" {
-				t.Fatalf("rejected update changed visibility to %s", visibility)
-			}
-		})
-	}
-
-	// A member who cannot manage the skill gets the ordinary 403.
-	wantPlainForbidden(t, updateSkillAs(t, member, skill.ID, map[string]any{"visibility": "members"}))
-
-	var updated SkillWithFilesResponse
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{
-		"visibility": "members", "visible_to": []string{other, testUserID, member, other},
-	}).Want(http.StatusOK).JSON(&updated)
-	if want := sortedSkillUserIDs(member, other); !slices.Equal(updated.VisibleTo, want) {
-		t.Fatalf("visible_to = %v, want %v (deduped, sorted, creator dropped)", updated.VisibleTo, want)
-	}
-
-	// visible_to alone replaces the list of a members skill; members alone
-	// keeps it.
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visible_to": []string{member}}).Want(http.StatusOK)
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visibility": "members"}).Want(http.StatusOK)
-	if visibility, visibleTo := storedSkillAccess(t, skill.ID); visibility != "members" || !slices.Equal(visibleTo, []string{member}) {
-		t.Fatalf("access = %s %v, want members [%s]", visibility, visibleTo, member)
-	}
-
-	// Workspace clears the list, and content edits never touch access.
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visibility": "workspace"}).Want(http.StatusOK)
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"content": "new body"}).Want(http.StatusOK)
-	if visibility, visibleTo := storedSkillAccess(t, skill.ID); visibility != "workspace" || len(visibleTo) != 0 {
-		t.Fatalf("access = %s %v, want workspace []", visibility, visibleTo)
-	}
-}
-
-// Each addition to skill_access_members runs through the feature matrix:
-// creating a members skill, switching one to members and adding someone.
-func TestSkillAccessMembersAdditionsUnderEachAction(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	member := skillAccessMember(t, "feature-a")
-	other := skillAccessMember(t, "feature-b")
-
-	additions := []struct {
-		operation string
-		// setup runs before the decision is installed and returns the skill
-		// the addition acts on, if any.
-		setup func(t *testing.T) string
-		act   func(t *testing.T, skillID string) *testutil.Response
-	}{
-		{"create", func(t *testing.T) string { return "" }, func(t *testing.T, _ string) *testutil.Response {
-			return createSkillAs(t, testUserID, map[string]any{"visibility": "members", "visible_to": []string{member}})
-		}},
-		{"restrict", func(t *testing.T) string {
-			var skill SkillWithFilesResponse
-			createSkillAs(t, testUserID, map[string]any{}).Want(http.StatusCreated).JSON(&skill)
-			return skill.ID
-		}, func(t *testing.T, skillID string) *testutil.Response {
-			return updateSkillAs(t, testUserID, skillID, map[string]any{"visibility": "members"})
-		}},
-		{"add_members", func(t *testing.T) string {
-			return createRestrictedSkillAs(t, testUserID, member).ID
-		}, func(t *testing.T, skillID string) *testutil.Response {
-			return updateSkillAs(t, testUserID, skillID, map[string]any{"visible_to": []string{member, other}})
-		}},
-	}
-	for _, addition := range additions {
-		for _, tc := range featureCases {
-			t.Run(addition.operation+"/"+tc.name, func(t *testing.T) {
-				usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, nil)
-				skillID := addition.setup(t)
-				usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, tc.decision)
-				resp := addition.act(t, skillID)
-				if tc.locked {
-					wantFeatureLockedFor(t, resp, entitlement.FeatureSkillAccessMembers)
-					wantAttempts(t, entitlement.FeatureSkillAccessMembers, featureAttemptCounts{enforced: 1, lastOperation: addition.operation})
-					if skillID != "" {
-						if visibility, visibleTo := storedSkillAccess(t, skillID); addition.operation == "restrict" && visibility != "workspace" ||
-							addition.operation == "add_members" && !slices.Equal(visibleTo, []string{member}) {
-							t.Fatalf("rejected addition changed access to %s %v", visibility, visibleTo)
-						}
-					}
-					return
-				}
-				resp.WantOneOf(http.StatusOK, http.StatusCreated)
-				want := featureAttemptCounts{}
-				if tc.observed > 0 {
-					want = featureAttemptCounts{observed: 1, lastOperation: addition.operation}
-				}
-				wantAttempts(t, entitlement.FeatureSkillAccessMembers, want)
-			})
-		}
-	}
-}
-
-// Reductions and edits that leave access unchanged are never restricted or
-// recorded, even under enforce.
-func TestSkillAccessMembersReductionsAreNeverRestricted(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	member := skillAccessMember(t, "reduce-a")
-	other := skillAccessMember(t, "reduce-b")
-	skill := createRestrictedSkillAs(t, testUserID, member, other)
-
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, enforced())
-	for _, body := range []map[string]any{
-		{"visibility": "members", "visible_to": []string{other, member}},
-		{"visible_to": []string{member}},
-		{"description": "edited"},
-		{"visibility": "workspace"},
-	} {
-		updateSkillAs(t, testUserID, skill.ID, body).Want(http.StatusOK)
-	}
-	req := withURLParam(newRequest(http.MethodDelete, "/api/skills/"+skill.ID, nil), "id", skill.ID)
-	testutil.Call(t, testHandler.DeleteSkill, req).Want(http.StatusNoContent)
-	wantNoAttempts(t, entitlement.FeatureSkillAccessMembers)
-}
-
-func skillMemberAccessConfigFlag(t *testing.T) bool {
-	t.Helper()
-	var config struct {
-		FeatureFlags map[string]bool `json:"feature_flags"`
-	}
-	testutil.Call(t, testHandler.GetConfig, newRequest(http.MethodGet, "/api/config", nil)).Want(http.StatusOK).JSON(&config)
-	on, ok := config.FeatureFlags[SkillMemberAccessConfigKey]
-	if !ok {
-		t.Fatalf("config is missing %s", SkillMemberAccessConfigKey)
-	}
-	return on
-}
-
-// On Cloud before the commercial launch, additions are refused with
-// skill_access_disabled while reductions keep working.
-func TestSkillAccessReleaseSwitch(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	member := skillAccessMember(t, "release")
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, nil)
-	if !skillMemberAccessConfigFlag(t) {
-		t.Fatal("self-host config skill_member_access = false, want true")
-	}
-	skill := createRestrictedSkillAs(t, testUserID, member)
-
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, &entitlement.FeatureDecision{Action: entitlement.ActionOff})
-	useCloudURL(t, "https://cloud.example.test")
-	withFeatureFlag(t, testHandler, featureflags.BillingWorkspaceSubscriptions, false)
-	if skillMemberAccessConfigFlag(t) {
-		t.Fatal("Cloud config skill_member_access before launch = true, want false")
-	}
-	wantDisabled := func(resp *testutil.Response) {
-		t.Helper()
-		if resp.Code != http.StatusForbidden || !strings.Contains(resp.Text(), "skill_access_disabled") {
-			t.Fatalf("addition before launch = %d %s, want 403 skill_access_disabled", resp.Code, resp.Text())
-		}
-	}
-	wantDisabled(createSkillAs(t, testUserID, map[string]any{"visibility": "members"}))
-	other := skillAccessMember(t, "release-other")
-	wantDisabled(updateSkillAs(t, testUserID, skill.ID, map[string]any{"visible_to": []string{member, other}}))
-	createSkillAs(t, testUserID, map[string]any{"visibility": "workspace"}).Want(http.StatusCreated)
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visible_to": []string{}}).Want(http.StatusOK)
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visibility": "workspace"}).Want(http.StatusOK)
-
-	withFeatureFlag(t, testHandler, featureflags.BillingWorkspaceSubscriptions, true)
-	if !skillMemberAccessConfigFlag(t) {
-		t.Fatal("Cloud config skill_member_access after launch = false, want true")
-	}
-	updateSkillAs(t, testUserID, skill.ID, map[string]any{"visibility": "members"}).Want(http.StatusOK)
-}
-
 // An agent's skills are shown as the viewer may see them: a skill the
 // viewer cannot open keeps only its name, marked restricted. A manager who
 // cannot see a binding cannot create it, but can keep, toggle and remove it.
@@ -364,8 +177,7 @@ func TestAgentSkillsShowRestrictedSkillsByName(t *testing.T) {
 	hidden := createRestrictedSkillAs(t, creator)
 	var open SkillWithFilesResponse
 	createSkillAs(t, creator, map[string]any{"content": "open"}).Want(http.StatusCreated).JSON(&open)
-	var unbound SkillWithFilesResponse
-	createSkillAs(t, creator, map[string]any{"content": "unbound", "visibility": "members"}).Want(http.StatusCreated).JSON(&unbound)
+	unbound := createRestrictedSkillAs(t, creator)
 
 	agentID := dbfx.Agent(t, "skill-access-agent-"+uuid.NewString()[:8], handlerTestRuntimeID(t), testutil.Cols{"owner_id": manager})
 	dbfx.Exec(t, `INSERT INTO agent_skill (agent_id, skill_id, enabled) VALUES ($1, $2, false), ($1, $3, true)`, agentID, hidden.ID, open.ID)
@@ -599,23 +411,5 @@ func TestImportSkillWithAccess(t *testing.T) {
 	})
 	fields := map[string][]string{"visibility": {"members"}, "visible_to": {member}}
 
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, enforced())
-	wantFeatureLockedFor(t, skillArchiveImportWithAccess(t, name, "fail", fields), entitlement.FeatureSkillAccessMembers)
-
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, nil)
-	var created SkillImportResult
-	skillArchiveImportWithAccess(t, name, "fail", fields).Want(http.StatusCreated).JSON(&created)
-	if created.Skill == nil || created.Skill.Visibility != "members" || !slices.Equal(created.Skill.VisibleTo, []string{member}) {
-		t.Fatalf("import result = %+v, want members [%s]", created.Skill, member)
-	}
-
-	// An overwrite keeps the existing access whatever it asks for,
-	// and is not an addition even under enforce.
-	usePaidFeatureOn(t, testHandler, entitlement.FeatureSkillAccessMembers, enforced())
-	var overwritten SkillImportResult
-	skillArchiveImportWithAccess(t, name, "overwrite", map[string][]string{"visibility": {"members"}, "visible_to": {member}}).Want(http.StatusOK).JSON(&overwritten)
-	if visibility, visibleTo := storedSkillAccess(t, created.Skill.ID); overwritten.Status != "updated" || visibility != "members" || !slices.Equal(visibleTo, []string{member}) {
-		t.Fatalf("overwrite = %s, access %s %v, want updated with members [%s]", overwritten.Status, visibility, visibleTo, member)
-	}
-	wantNoAttempts(t, entitlement.FeatureSkillAccessMembers)
+	skillArchiveImportWithAccess(t, name, "fail", fields).Want(http.StatusBadRequest)
 }

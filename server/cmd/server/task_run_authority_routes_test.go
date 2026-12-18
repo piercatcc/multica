@@ -193,7 +193,7 @@ func TestTaskRunCannotPromoteItsTrigger(t *testing.T) {
 	path := "/api/workspaces/" + f.db.WorkspaceID + "/members/" + f.memberBRow + "/"
 	for _, role := range []string{"admin", "owner"} {
 		rec := f.call(t, f.byMember, http.MethodPatch, path, map[string]any{"role": role})
-		f.want(t, "promote to "+role, rec, http.StatusForbidden)
+		f.want(t, "promote to "+role, rec, http.StatusNotFound)
 	}
 	var role string
 	f.db.QueryRow(t, `SELECT role FROM member WHERE id = $1`, f.memberBRow).Scan(&role)
@@ -230,8 +230,7 @@ func TestEveryMembershipRouteRefusesTaskTokens(t *testing.T) {
 
 	// Reads of the member list stay open: agents resolve assignees from it.
 	readable := map[string]string{
-		"GET /api/workspaces/{id}/members":     "member directory agents read to resolve people",
-		"GET /api/workspaces/{id}/invitations": "pending invitations are visible to every member",
+		"GET /api/workspaces/{id}/members": "member directory agents read to resolve people",
 	}
 	workspaceRoute := func(pattern string) bool {
 		for _, prefix := range []string{"/members", "/invitations", "/share-links", "/leave"} {
@@ -291,16 +290,10 @@ func TestEveryAccountRouteRefusesRunsTheOwnerDidNotStart(t *testing.T) {
 	db := f.db
 
 	selfRoutes := map[string]bool{
-		"PUT /api/workspaces/{id}/pin":           true,
-		"PUT /api/issue-view-preferences":        true,
-		"GET /api/issue-view-preferences":        true,
-		"POST /api/issue-views/":                 true,
-		"POST /api/workspaces/":                  true,
-		"PATCH /api/me":                          true,
-		"POST /api/me/whats-new/seen":            true,
-		"PATCH /api/me/onboarding":               true,
-		"POST /api/me/onboarding/complete":       true,
-		"POST /api/me/onboarding/cloud-waitlist": true,
+		"PUT /api/issue-view-preferences": true,
+		"GET /api/issue-view-preferences": true,
+		"POST /api/issue-views/":          true,
+		"PATCH /api/me":                   true,
 	}
 	routes := f.walk(t, func(method, pattern string) bool {
 		for _, prefix := range []string{"/api/pins", "/api/notification-preferences", "/api/chat/pinned-agents"} {
@@ -434,22 +427,22 @@ func TestTaskRunJudgesOwnershipByEveryoneBehindIt(t *testing.T) {
 		t.Fatalf("refused calls left the owner's runtime %s", visibility)
 	}
 	f.want(t, "owner-triggered control sharing the owner's runtime",
-		f.call(t, f.byOwner, http.MethodPatch, runtime, map[string]any{"visibility": "public"}), http.StatusOK)
+		f.call(t, f.byOwner, http.MethodPatch, runtime, map[string]any{"visibility": "public"}), http.StatusForbidden)
 }
 
-// Chat-platform bots, chat-account bindings and personal Composio connections
+// Chat-platform bots, chat-account bindings and personal app connections
 // act for whoever is signed in. Every such route refuses a
 // run, even one the owner started on their own runtime with their own agent.
 func TestEveryIntegrationRouteRefusesTaskTokens(t *testing.T) {
 	f := newRunAuthorityFixture(t)
-	platforms := []string{"lark", "slack", "wecom", "dingtalk", "weixin", "telegram"}
+	platforms := []string{"lark", "weixin"}
 	routes := f.walk(t, func(method, pattern string) bool {
 		for _, platform := range platforms {
 			if strings.HasPrefix(pattern, "/api/workspaces/{id}/"+platform+"/") || pattern == "/api/"+platform+"/binding/redeem" {
 				return true
 			}
 		}
-		return strings.HasPrefix(pattern, "/api/integrations/composio/")
+		return strings.HasPrefix(pattern, "/api/apps/personal/")
 	})
 	params := map[string]string{"id": f.db.WorkspaceID}
 	for _, name := range []string{"installationId", "sessionId", "loginId", "conversationId"} {
@@ -532,14 +525,12 @@ func TestEveryAgentConfigurationRouteRefusesMachineCredentials(t *testing.T) {
 		"GET /api/workspaces/{id}/runtime-profiles/{profileId}": "profiles members pick for their own agents",
 		"GET /api/workspaces/{id}/github/installations":         "connection state shown to every member",
 		"GET /api/workspaces/{id}/vcs/connections":              "connection state shown to every member",
-		"GET /api/workspaces/{id}/qoder":                        "connection state shown to every member",
-		"GET /api/workspaces/{id}/qoder/agents":                 "agents members pick through the saved connection",
 	}
 	configRoute := func(pattern string) bool {
 		if pattern == "/api/workspaces/{id}/" {
 			return true
 		}
-		for _, prefix := range []string{"/mcp-servers", "/runtime-profiles", "/github/", "/vcs/", "/qoder"} {
+		for _, prefix := range []string{"/mcp-servers", "/runtime-profiles", "/github/", "/vcs/"} {
 			if strings.HasPrefix(pattern, "/api/workspaces/{id}"+prefix) {
 				return true
 			}
@@ -623,5 +614,5 @@ func TestMachineCredentialsCannotChangeWhatAnAgentRuns(t *testing.T) {
 	f.want(t, "owner-triggered run editing its own agent's description",
 		f.call(t, f.byOwner, http.MethodPut, agent, map[string]any{"description": "edited by its run"}), http.StatusOK)
 	f.want(t, "the owner in person changing the agent's access",
-		f.call(t, testToken, http.MethodPut, agent, map[string]any{"permission_mode": "private"}), http.StatusOK)
+		f.call(t, testToken, http.MethodPut, agent, map[string]any{"permission_mode": "private"}), http.StatusForbidden)
 }

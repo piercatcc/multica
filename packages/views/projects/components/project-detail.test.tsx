@@ -502,10 +502,10 @@ describe("ProjectDetail for a guest", () => {
     qc.setQueryData(projectKeys.detail("workspace-1", PROJECT.id), { ...PROJECT, description: "Ship the launch." });
   });
 
-  it("keeps sharing, pinning and following, and drops every change to the project", async () => {
+  it("keeps link copying and pinning, and drops every change to the project", async () => {
     renderProjectDetail();
     expect(screen.getByRole("button", { name: "Copy link" })).toBeInTheDocument();
-    expect(await screen.findByRole("button", { name: "Subscribe to all issues" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Subscribe to all issues" })).toBeNull();
     for (const name of ["Rename project", "Archive project", "Delete project"]) {
       expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
     }
@@ -530,7 +530,7 @@ describe("ProjectDetail for a guest", () => {
   it("does not ask for the members of a private project it was shared", async () => {
     qc.setQueryData(projectKeys.detail("workspace-1", PROJECT.id), { ...PROJECT, visibility: "private" });
     renderProjectDetail();
-    expect(await screen.findByRole("button", { name: "Subscribe to all issues" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Subscribe to all issues" })).toBeNull();
     expect(mocks.getProjectMembers).not.toHaveBeenCalled();
   });
 
@@ -579,31 +579,6 @@ describe("ProjectDetail sharing", () => {
 });
 
 describe("ProjectDetail subscription", () => {
-  it("subscribes to every issue in the project and can unsubscribe again", async () => {
-    const user = userEvent.setup();
-    renderProjectDetail();
-
-    await user.click(await screen.findByRole("button", { name: "Subscribe to all issues" }));
-    expect(mocks.setProjectSubscription).toHaveBeenCalledWith("project-1", true);
-    expect(mocks.toastSuccess).toHaveBeenCalled();
-
-    await user.click(await screen.findByRole("button", { name: "Unsubscribe from project" }));
-    expect(mocks.setProjectSubscription).toHaveBeenLastCalledWith("project-1", false);
-    expect(await screen.findByRole("button", { name: "Subscribe to all issues" })).toBeInTheDocument();
-  });
-
-  it("keeps the current state and reports a failed update", async () => {
-    mocks.setProjectSubscription.mockRejectedValueOnce(new Error("boom"));
-    const user = userEvent.setup();
-    renderProjectDetail();
-
-    await user.click(await screen.findByRole("button", { name: "Subscribe to all issues" }));
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalled());
-    expect(screen.getByRole("button", { name: "Subscribe to all issues" })).toBeInTheDocument();
-  });
-});
-
-describe("ProjectDetail copy link with title", () => {
   it("copies the project title as a Markdown link and an HTML anchor", async () => {
     const user = userEvent.setup();
     renderProjectDetail();

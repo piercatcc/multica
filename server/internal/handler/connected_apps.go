@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
-	"github.com/multica-ai/multica/server/internal/entitlement"
-	"github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/logger"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -80,10 +77,7 @@ type AppCatalogEntry struct {
 	CategoryID       string `json:"category_id,omitempty"`
 	Curated          bool   `json:"curated"`
 	RecommendedScope string `json:"recommended_scope,omitempty"`
-	// ConnectMethod is "oauth" or "key" (the member enters an API key or
-	// token); empty for apps that are not Composio toolkits.
-	ConnectMethod string `json:"connect_method,omitempty"`
-	// Provider identifies non-Composio backends ("multica_remote", "multica_cli").
+	// Provider distinguishes remote MCP servers from native CLI apps.
 	Provider string `json:"provider,omitempty"`
 	// Allowed is false only in the admin's full view (?view=all) for apps
 	// the workspace catalog leaves out.
@@ -174,7 +168,7 @@ type AppRequestResponse struct {
 }
 
 func (h *Handler) appsReady(w http.ResponseWriter, r *http.Request) bool {
-	if h.Composio == nil || h.ConnectedApps == nil || !h.composioMCPAppsEnabled(r.Context()) {
+	if h.ConnectedApps == nil || !h.connectedAppsEnabled(r.Context()) {
 		writeFeatureDisabled(w, "apps_not_configured", "connected apps are not configured")
 		return false
 	}
@@ -199,27 +193,6 @@ func (h *Handler) appsMember(w http.ResponseWriter, r *http.Request) (db.Member,
 	return member, parseUUID(workspaceID), roleAllowed(member.Role, "owner", "admin"), true
 }
 
-func connectionFromTeam(row db.WorkspaceComposioConnection) AppConnectionResponse {
-	return AppConnectionResponse{
-		ID:          uuidToString(row.ID),
-		ToolkitSlug: row.ToolkitSlug,
-		Status:      row.Status,
-		ConnectedBy: uuidToPtr(row.ConnectedBy),
-		ConnectedAt: timestampToString(row.ConnectedAt),
-		LastUsedAt:  timestampToPtr(row.LastUsedAt),
-	}
-}
-
-func connectionFromPersonal(row db.UserComposioConnection) AppConnectionResponse {
-	return AppConnectionResponse{
-		ID:          uuidToString(row.ID),
-		ToolkitSlug: row.ToolkitSlug,
-		Status:      row.Status,
-		ConnectedAt: timestampToString(row.ConnectedAt),
-		LastUsedAt:  timestampToPtr(row.LastUsedAt),
-	}
-}
-
 func agentAppResponse(row db.AgentApp) AgentAppResponse {
 	return AgentAppResponse{
 		AgentID:      uuidToString(row.AgentID),
@@ -229,8 +202,7 @@ func agentAppResponse(row db.AgentApp) AgentAppResponse {
 	}
 }
 
-// GetAppsOverview (GET /api/apps) returns the workspace's team accounts, the
-// caller's personal accounts, and which agents use which apps.
+// GetAppsOverview lists the caller’s personal connections and agent grants.
 func (h *Handler) GetAppsOverview(w http.ResponseWriter, r *http.Request) {
 	if !h.appsReady(w, r) {
 		return
@@ -240,21 +212,6 @@ func (h *Handler) GetAppsOverview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	team, err := h.Queries.ListWorkspaceComposioConnections(ctx, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list team accounts")
-		return
-	}
-	personal, err := h.Queries.ListUserComposioConnectionsAnyStatus(ctx, db.ListUserComposioConnectionsAnyStatusParams{UserID: member.UserID, WorkspaceID: workspaceID})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list personal accounts")
-		return
-	}
-	remoteTeam, err := h.remoteConnections(r, connectedapps.ScopeTeam, workspaceID, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list team accounts")
-		return
-	}
 	remotePersonal, err := h.remoteConnections(r, connectedapps.ScopePersonal, workspaceID, member.UserID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list personal accounts")
@@ -270,32 +227,14 @@ func (h *Handler) GetAppsOverview(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to list agent apps")
 		return
 	}
-	teamRequests, err := h.Queries.ListTeamAccountRequestSummaries(ctx, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list team account requests")
-		return
-	}
-	teamRows := make([]AppConnectionResponse, 0, len(team)+len(remoteTeam))
-	for _, row := range team {
-		teamRows = append(teamRows, connectionFromTeam(row))
-	}
-	for _, row := range remoteTeam {
-		teamRows = append(teamRows, connectionFromRemote(row))
-	}
-	personalRows := make([]AppConnectionResponse, 0, len(personal)+len(remotePersonal)+len(larkPersonal))
-	for _, row := range personal {
-		personalRows = append(personalRows, connectionFromPersonal(row))
-	}
+	personalRows := make([]AppConnectionResponse, 0, len(remotePersonal)+len(larkPersonal))
 	for _, row := range remotePersonal {
 		personalRows = append(personalRows, connectionFromRemote(row))
 	}
 	for _, row := range larkPersonal {
 		personalRows = append(personalRows, connectionFromLark(row))
 	}
-	slugs := make([]string, 0, len(teamRows)+len(personalRows))
-	for _, row := range teamRows {
-		slugs = append(slugs, row.ToolkitSlug)
-	}
+	slugs := make([]string, 0, len(personalRows))
 	for _, row := range personalRows {
 		slugs = append(slugs, row.ToolkitSlug)
 	}
@@ -317,36 +256,19 @@ func (h *Handler) GetAppsOverview(w http.ResponseWriter, r *http.Request) {
 		CatalogMode:     catalog.Mode,
 		AllowedToolkits: append([]string{}, catalog.Allowed...),
 		CanManage:       isAdmin,
-		Team:            make([]AppConnectionResponse, 0, len(teamRows)),
+		Team:            []AppConnectionResponse{},
 		Personal:        make([]AppConnectionResponse, 0, len(personalRows)),
 		AgentApps:       make([]AgentAppResponse, 0, len(agentApps)),
-		TeamRequests:    make([]AppTeamRequestResponse, 0, len(teamRequests)),
-	}
-	activeTeam := map[string]bool{}
-	for _, connection := range teamRows {
-		connection.ActionsBlocked = blocked[uuidToString(pgtype.UUID{})+":"+connection.ToolkitSlug]
-		resp.Team = append(resp.Team, connection)
-		if connection.Status == "active" {
-			activeTeam[connectedapps.NormalizeSlug(connection.ToolkitSlug)] = true
-		}
-	}
-	for _, row := range teamRequests {
-		if activeTeam[row.ToolkitSlug] {
-			continue
-		}
-		resp.TeamRequests = append(resp.TeamRequests, AppTeamRequestResponse{
-			ToolkitSlug:     row.ToolkitSlug,
-			RequestedBy:     uniqueStrings(uuidStringsOrEmpty(row.RequestedBy)),
-			AskedBy:         uniqueStrings(uuidStringsOrEmpty(row.AskedBy)),
-			AgentIDs:        uniqueStrings(uuidStringsOrEmpty(row.AgentIds)),
-			LastRequestedAt: timestampToString(row.LastRequestedAt),
-		})
+		TeamRequests:    []AppTeamRequestResponse{},
 	}
 	for _, connection := range personalRows {
 		connection.ActionsBlocked = blocked[uuidToString(member.UserID)+":"+connection.ToolkitSlug]
 		resp.Personal = append(resp.Personal, connection)
 	}
 	for _, row := range agentApps {
+		if row.AccountScope != connectedapps.ScopePersonal || !h.ConnectedApps.Supports(row.ToolkitSlug) {
+			continue
+		}
 		resp.AgentApps = append(resp.AgentApps, agentAppResponse(row))
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -377,16 +299,10 @@ func (h *Handler) ListAppCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	viewAll := isAdmin && r.URL.Query().Get("view") == "all"
-	toolkits, err := h.Composio.ListToolkits(r.Context())
-	if err != nil {
-		slog.Warn("apps catalog failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusBadGateway, "failed to load apps")
-		return
-	}
 	catalog := h.ConnectedApps.Catalog(r.Context(), workspaceID)
 	remoteApps := h.ConnectedApps.RemoteApps()
 	cliApps := h.ConnectedApps.CLIApps()
-	out := make([]AppCatalogEntry, 0, len(remoteApps)+len(cliApps)+len(toolkits))
+	out := make([]AppCatalogEntry, 0, len(remoteApps)+len(cliApps))
 	for _, app := range remoteApps {
 		allowed := catalog.Allows(app.Slug)
 		if !allowed && !viewAll {
@@ -409,28 +325,6 @@ func (h *Handler) ListAppCatalog(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, entry)
 	}
-	for _, tk := range toolkits {
-		slug := connectedapps.NormalizeSlug(tk.Slug)
-		if _, remote := h.ConnectedApps.RemoteApp(slug); remote {
-			continue
-		}
-		if h.ConnectedApps.IsCLIApp(slug) {
-			continue
-		}
-		allowed := catalog.Allows(slug)
-		if !allowed && !viewAll {
-			continue
-		}
-		entry := AppCatalogEntry{
-			Slug: slug, Name: tk.Name, Logo: tk.LogoURL, Category: tk.Category, CategoryID: tk.CategoryID,
-			ConnectMethod: tk.ConnectMethod, Allowed: allowed,
-		}
-		if app, ok := connectedapps.Curated(slug); ok {
-			entry.Curated, entry.RecommendedScope = true, app.Scope
-		}
-		out = append(out, entry)
-	}
-	// Curated apps first, each group keeping Composio's usage order.
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Curated && !out[j].Curated })
 	writeJSON(w, http.StatusOK, map[string]any{"catalog_mode": catalog.Mode, "apps": out})
 }
@@ -465,65 +359,12 @@ func (h *Handler) decodeAppSlug(w http.ResponseWriter, r *http.Request, workspac
 }
 
 func writeConnectError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, composio.ErrToolkitNotSupported) {
+	if errors.Is(err, connectedapps.ErrToolkitNotSupported) {
 		writeError(w, http.StatusBadRequest, "app not supported")
 		return
 	}
 	slog.Warn("apps connect failed", append(logger.RequestAttrs(r), "error", err)...)
 	writeError(w, http.StatusBadGateway, "failed to start connect")
-}
-
-// ConnectTeamApp (POST /api/apps/team/connect) starts connecting the
-// workspace's team account for an app. Admins only.
-func (h *Handler) ConnectTeamApp(w http.ResponseWriter, r *http.Request) {
-	if !h.appsReady(w, r) {
-		return
-	}
-	member, workspaceID, isAdmin, ok := h.appsMember(w, r)
-	if !ok {
-		return
-	}
-	if !isAdmin {
-		writeError(w, http.StatusForbidden, "only workspace admins can connect team accounts")
-		return
-	}
-	req, ok := h.decodeAppSlug(w, r, workspaceID)
-	if !ok {
-		return
-	}
-	// Reauthorizing the app's existing team account is always allowed. A new
-	// one is an addition; an observed one is recorded by the callback once
-	// the account is written (TeamAppConnectGate), so only rejections are
-	// recorded here.
-	if feature := h.paidFeature(r.Context(), workspaceID, entitlement.FeatureTeamAppAccounts); feature.active {
-		reconnect, err := h.teamAppHasAccount(r.Context(), workspaceID, req.ToolkitSlug)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to list team accounts")
-			return
-		}
-		if !reconnect {
-			if _, ok := feature.addition(r.Context(), teamAppOpConnect); !ok {
-				writeFeatureLocked(w, entitlement.FeatureTeamAppAccounts)
-				return
-			}
-		}
-	}
-	if h.ConnectedApps.IsCLIApp(req.ToolkitSlug) {
-		writeError(w, http.StatusBadRequest, connectedapps.ErrLarkScopeUnsupported.Error())
-		return
-	}
-	var url string
-	var err error
-	if _, remote := h.ConnectedApps.RemoteApp(req.ToolkitSlug); remote {
-		url, err = h.ConnectedApps.BeginRemoteConnect(r.Context(), req.ToolkitSlug, connectedapps.ScopeTeam, workspaceID, workspaceID, member.UserID, req.ReturnTo, req.Desktop)
-	} else {
-		url, err = h.Composio.BeginTeamConnect(r.Context(), workspaceID, member.UserID, req.ToolkitSlug, req.ReturnTo, req.Desktop)
-	}
-	if err != nil {
-		writeConnectError(w, r, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, ComposioConnectInitResponse{RedirectURL: url})
 }
 
 // ConnectPersonalApp (POST /api/apps/personal/connect) starts connecting the
@@ -544,217 +385,12 @@ func (h *Handler) ConnectPersonalApp(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "Feishu / Lark connects through the /api/apps/lark/* device flow")
 		return
 	}
-	var url string
-	var err error
-	if _, remote := h.ConnectedApps.RemoteApp(req.ToolkitSlug); remote {
-		url, err = h.ConnectedApps.BeginRemoteConnect(r.Context(), req.ToolkitSlug, connectedapps.ScopePersonal, workspaceID, member.UserID, member.UserID, req.ReturnTo, req.Desktop)
-	} else {
-		url, err = h.Composio.BeginConnectReturning(r.Context(), member.UserID, workspaceID, req.ToolkitSlug, req.ReturnTo, req.Desktop)
-	}
+	url, err := h.ConnectedApps.BeginRemoteConnect(r.Context(), req.ToolkitSlug, connectedapps.ScopePersonal, workspaceID, member.UserID, member.UserID, req.ReturnTo, req.Desktop)
 	if err != nil {
 		writeConnectError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, ComposioConnectInitResponse{RedirectURL: url})
-}
-
-// DisconnectTeamApp (DELETE /api/apps/team/connections/{id}) revokes a team
-// account and cancels the requests waiting on it. Admins only.
-func (h *Handler) DisconnectTeamApp(w http.ResponseWriter, r *http.Request) {
-	if !h.appsReady(w, r) {
-		return
-	}
-	_, workspaceID, isAdmin, ok := h.appsMember(w, r)
-	if !ok {
-		return
-	}
-	if !isAdmin {
-		writeError(w, http.StatusForbidden, "only workspace admins can disconnect team accounts")
-		return
-	}
-	id, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "id"), "connection id")
-	if !ok {
-		return
-	}
-	slug := ""
-	row, err := h.Composio.DisconnectTeam(r.Context(), workspaceID, id)
-	if errors.Is(err, composio.ErrConnectionNotFound) {
-		var remoteRow db.RemoteAppConnection
-		remoteRow, err = h.ConnectedApps.DisconnectRemote(r.Context(), id, connectedapps.ScopeTeam, workspaceID)
-		slug = remoteRow.AppSlug
-	} else {
-		slug = row.ToolkitSlug
-	}
-	if errors.Is(err, composio.ErrConnectionNotFound) {
-		writeError(w, http.StatusNotFound, "connection not found")
-		return
-	}
-	if err != nil {
-		slog.Warn("apps team disconnect failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusBadGateway, "failed to disconnect")
-		return
-	}
-	h.ConnectedApps.CancelTeamRequests(r.Context(), workspaceID, slug)
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// GetTeamAppImpact (GET /api/apps/team/impact?toolkit_slug=) is what
-// disconnecting a team account would stop: the live agents that act as it.
-// Admins only.
-func (h *Handler) GetTeamAppImpact(w http.ResponseWriter, r *http.Request) {
-	if !h.appsReady(w, r) {
-		return
-	}
-	_, workspaceID, isAdmin, ok := h.appsMember(w, r)
-	if !ok {
-		return
-	}
-	if !isAdmin {
-		writeError(w, http.StatusForbidden, "insufficient permissions")
-		return
-	}
-	slug := connectedapps.NormalizeSlug(r.URL.Query().Get("toolkit_slug"))
-	ctx := r.Context()
-	apps, err := h.Queries.ListAgentAppsInWorkspace(ctx, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list agent apps")
-		return
-	}
-	agentIDs := []pgtype.UUID{}
-	agents := []map[string]string{}
-	for _, app := range apps {
-		if app.ToolkitSlug != slug || app.AccountScope != connectedapps.ScopeTeam {
-			continue
-		}
-		agent, err := h.Queries.GetAgent(ctx, app.AgentID)
-		if errors.Is(err, pgx.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to load agents")
-			return
-		}
-		if agent.ArchivedAt.Valid {
-			continue
-		}
-		agentIDs = append(agentIDs, app.AgentID)
-		agents = append(agents, map[string]string{"id": uuidToString(app.AgentID), "name": agent.Name})
-	}
-	var tasks, autopilots int64
-	if len(agentIDs) > 0 {
-		tasks, _ = h.Queries.CountActiveTasksForAgents(ctx, agentIDs)
-		autopilots, _ = h.Queries.CountActiveAutopilotsForAgents(ctx, db.CountActiveAutopilotsForAgentsParams{WorkspaceID: workspaceID, AgentIds: agentIDs})
-	}
-	pending, _ := h.Queries.CountPendingTeamAppActionRequests(ctx, db.CountPendingTeamAppActionRequestsParams{WorkspaceID: workspaceID, ToolkitSlug: slug})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"agents":            agents,
-		"active_tasks":      tasks,
-		"active_autopilots": autopilots,
-		"pending_requests":  pending,
-	})
-}
-
-// RequestTeamApp (POST /api/apps/team/requests) asks the workspace's admins
-// to connect a team account for an app. Asking again refreshes the ask
-// without notifying the admins again.
-func (h *Handler) RequestTeamApp(w http.ResponseWriter, r *http.Request) {
-	if !h.appsReady(w, r) {
-		return
-	}
-	member, workspaceID, _, ok := h.appsMember(w, r)
-	if !ok {
-		return
-	}
-	var req struct {
-		ToolkitSlug string `json:"toolkit_slug"`
-		AgentID     string `json:"agent_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	slug := connectedapps.NormalizeSlug(req.ToolkitSlug)
-	if slug == "" {
-		writeError(w, http.StatusBadRequest, "toolkit_slug is required")
-		return
-	}
-	ctx := r.Context()
-	if !h.ConnectedApps.Catalog(ctx, workspaceID).Allows(slug) {
-		writeError(w, http.StatusForbidden, "this workspace does not allow this app")
-		return
-	}
-	var agentID pgtype.UUID
-	if req.AgentID != "" {
-		id, ok := parseUUIDOrBadRequest(w, req.AgentID, "agent_id")
-		if !ok {
-			return
-		}
-		agent, err := h.Queries.GetAgent(ctx, id)
-		if err != nil || agent.WorkspaceID != workspaceID || agent.ArchivedAt.Valid {
-			writeError(w, http.StatusBadRequest, "agent not found")
-			return
-		}
-		agentID = agent.ID
-	}
-	team, err := h.Queries.ListWorkspaceComposioConnections(ctx, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list team accounts")
-		return
-	}
-	for _, row := range team {
-		if row.Status == "active" && connectedapps.NormalizeSlug(row.ToolkitSlug) == slug {
-			writeError(w, http.StatusConflict, "the workspace already has a team account for this app")
-			return
-		}
-	}
-	remoteTeam, err := h.remoteConnections(r, connectedapps.ScopeTeam, workspaceID, workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list team accounts")
-		return
-	}
-	for _, row := range remoteTeam {
-		if row.Status == "active" && row.AppSlug == slug {
-			writeError(w, http.StatusConflict, "the workspace already has a team account for this app")
-			return
-		}
-	}
-	if _, err := h.ConnectedApps.AskTeamAccount(ctx, workspaceID, member.UserID, slug, agentID); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save the request")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-// DismissTeamAppRequests (DELETE /api/apps/team/requests?toolkit_slug=).
-// An admin declines everything waiting for an app's team account: agents
-// resume without it and members who asked are told. A member withdraws
-// their own ask.
-func (h *Handler) DismissTeamAppRequests(w http.ResponseWriter, r *http.Request) {
-	if !h.appsReady(w, r) {
-		return
-	}
-	member, workspaceID, isAdmin, ok := h.appsMember(w, r)
-	if !ok {
-		return
-	}
-	slug := connectedapps.NormalizeSlug(r.URL.Query().Get("toolkit_slug"))
-	if slug == "" {
-		writeError(w, http.StatusBadRequest, "toolkit_slug is required")
-		return
-	}
-	if !isAdmin {
-		if err := h.ConnectedApps.WithdrawTeamAsk(r.Context(), workspaceID, member.UserID, slug); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to withdraw the request")
-			return
-		}
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if err := h.ConnectedApps.DeclineTeamConnectRequests(r.Context(), workspaceID, member.UserID, slug); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to decline the requests")
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	writeJSON(w, http.StatusOK, AppConnectInitResponse{RedirectURL: url})
 }
 
 // maxAllowedToolkits bounds a custom catalog.
@@ -816,8 +452,7 @@ func (h *Handler) UpdateAppSettings(w http.ResponseWriter, r *http.Request) {
 // (owner NULL) or the caller's personal account.
 func ruleScope(r *http.Request, member db.Member) (string, pgtype.UUID, bool) {
 	switch r.URL.Query().Get("scope") {
-	case connectedapps.ScopeTeam:
-		return connectedapps.ScopeTeam, pgtype.UUID{}, true
+
 	case connectedapps.ScopePersonal:
 		return connectedapps.ScopePersonal, member.UserID, true
 	}
@@ -856,7 +491,7 @@ func (h *Handler) GetAppRules(w http.ResponseWriter, r *http.Request) {
 	}
 	_, owner, ok := ruleScope(r, member)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "scope must be team or personal")
+		writeError(w, http.StatusBadRequest, "only personal accounts are supported")
 		return
 	}
 	slug := connectedapps.NormalizeSlug(r.URL.Query().Get("toolkit_slug"))
@@ -875,19 +510,16 @@ func (h *Handler) UpdateAppRules(w http.ResponseWriter, r *http.Request) {
 	if !h.appsReady(w, r) {
 		return
 	}
-	member, workspaceID, isAdmin, ok := h.appsMember(w, r)
+	member, workspaceID, _, ok := h.appsMember(w, r)
 	if !ok {
 		return
 	}
-	scope, owner, ok := ruleScope(r, member)
+	_, owner, ok := ruleScope(r, member)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "scope must be team or personal")
+		writeError(w, http.StatusBadRequest, "only personal accounts are supported")
 		return
 	}
-	if scope == connectedapps.ScopeTeam && !isAdmin {
-		writeError(w, http.StatusForbidden, "only workspace admins can change team account rules")
-		return
-	}
+
 	slug := connectedapps.NormalizeSlug(r.URL.Query().Get("toolkit_slug"))
 	if slug == "" {
 		writeError(w, http.StatusBadRequest, "toolkit_slug is required")
@@ -906,27 +538,7 @@ func (h *Handler) UpdateAppRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// Custom team rules are part of team_app_accounts; personal rules are not.
-	var admission featureAdmission
-	if scope == connectedapps.ScopeTeam {
-		if feature := h.paidFeature(r.Context(), workspaceID, entitlement.FeatureTeamAppAccounts); feature.active {
-			rows, err := h.Queries.ListAppActionRules(r.Context(), db.ListAppActionRulesParams{WorkspaceID: workspaceID, ToolkitSlug: slug, OwnerUserID: owner})
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to list rules")
-				return
-			}
-			current := make(map[string]string, len(rows))
-			for _, row := range rows {
-				current[row.ActionClass] = row.Policy
-			}
-			if teamRulesAdd(slug, current, req.Rules) {
-				if admission, ok = feature.addition(r.Context(), teamAppOpChangeRules); !ok {
-					writeFeatureLocked(w, entitlement.FeatureTeamAppAccounts)
-					return
-				}
-			}
-		}
-	}
+
 	tx, err := h.TxStarter.Begin(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to save rules")
@@ -947,7 +559,7 @@ func (h *Handler) UpdateAppRules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to save rules")
 		return
 	}
-	admission.admitted(r.Context())
+
 	rules, err := h.rulesResponse(r.Context(), workspaceID, slug, owner)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list rules")
@@ -963,13 +575,13 @@ func (h *Handler) ListAppActivity(w http.ResponseWriter, r *http.Request) {
 	if !h.appsReady(w, r) {
 		return
 	}
-	member, workspaceID, isAdmin, ok := h.appsMember(w, r)
+	member, workspaceID, _, ok := h.appsMember(w, r)
 	if !ok {
 		return
 	}
-	scope, owner, ok := ruleScope(r, member)
+	_, owner, ok := ruleScope(r, member)
 	if !ok {
-		writeError(w, http.StatusBadRequest, "scope must be team or personal")
+		writeError(w, http.StatusBadRequest, "only personal accounts are supported")
 		return
 	}
 	slug := connectedapps.NormalizeSlug(r.URL.Query().Get("toolkit_slug"))
@@ -977,17 +589,7 @@ func (h *Handler) ListAppActivity(w http.ResponseWriter, r *http.Request) {
 	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v <= 200 {
 		limit = int32(v)
 	}
-	var rows []db.AppToolCall
-	var err error
-	if scope == connectedapps.ScopeTeam {
-		if !isAdmin {
-			writeError(w, http.StatusForbidden, "insufficient permissions")
-			return
-		}
-		rows, err = h.Queries.ListTeamAppToolCalls(r.Context(), db.ListTeamAppToolCallsParams{WorkspaceID: workspaceID, ToolkitSlug: slug, Limit: limit})
-	} else {
-		rows, err = h.Queries.ListPersonalAppToolCalls(r.Context(), db.ListPersonalAppToolCallsParams{WorkspaceID: workspaceID, ToolkitSlug: slug, AccountOwnerUserID: owner, Limit: limit})
-	}
+	rows, err := h.Queries.ListPersonalAppToolCalls(r.Context(), db.ListPersonalAppToolCallsParams{WorkspaceID: workspaceID, ToolkitSlug: slug, AccountOwnerUserID: owner, Limit: limit})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list activity")
 		return
@@ -1027,26 +629,7 @@ func (h *Handler) ListAppTools(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"tools": []AppToolResponse{}})
 		return
 	}
-	tools, err := h.Composio.ListToolkitTools(r.Context(), slug)
-	if err != nil {
-		slog.Warn("apps tools failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusBadGateway, "failed to load tools")
-		return
-	}
-	overrides := h.ConnectedApps.ClassOverrides(r.Context(), workspaceID, slug)
-	out := make([]AppToolResponse, 0, len(tools))
-	for _, t := range tools {
-		auto := connectedapps.Classify(slug, t.Slug, t.Tags)
-		class, overridden := overrides[strings.ToUpper(t.Slug)]
-		if !overridden {
-			class = auto
-		}
-		out = append(out, AppToolResponse{
-			Slug: t.Slug, Name: t.Name, Description: t.Description,
-			AutoClass: auto, Class: class, Overridden: overridden,
-		})
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"tools": out})
+	writeError(w, http.StatusBadRequest, "app not supported")
 }
 
 // UpdateAppToolClass (PUT /api/apps/tools/class) corrects how one tool is
@@ -1152,7 +735,9 @@ func (h *Handler) ListAgentApps(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]AgentAppResponse, 0, len(rows))
 	for _, row := range rows {
-		out = append(out, agentAppResponse(row))
+		if row.AccountScope == connectedapps.ScopePersonal && h.ConnectedApps.Supports(row.ToolkitSlug) {
+			out = append(out, agentAppResponse(row))
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"apps": out})
 }
@@ -1201,7 +786,6 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 	seen := map[string]bool{}
 	type want struct{ slug, scope, level string }
 	var wants []want
-	teamAddition := ""
 	for _, app := range req.Apps {
 		if app.Level == "" {
 			app.Level = connectedapps.DefaultLevel(agent.PermissionMode)
@@ -1211,14 +795,15 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "invalid app")
 			return
 		}
-		if h.ConnectedApps.IsCLIApp(slug) && app.AccountScope == connectedapps.ScopeTeam {
-			writeError(w, http.StatusBadRequest, connectedapps.ErrLarkScopeUnsupported.Error())
+		if app.AccountScope != connectedapps.ScopePersonal {
+			writeError(w, http.StatusBadRequest, "only personal accounts are supported")
 			return
 		}
+
 		seen[slug] = true
 		prev, had := current[slug]
 		changed := !had || prev.AccountScope != app.AccountScope || prev.Level != app.Level
-		if changed && !catalog.Allows(slug) {
+		if changed && (!catalog.Allows(slug) || !h.ConnectedApps.Supports(slug)) {
 			writeError(w, http.StatusForbidden, "this workspace does not allow this app")
 			return
 		}
@@ -1226,9 +811,6 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 		if changed && touchesTeam && !isAdmin {
 			writeError(w, http.StatusForbidden, "only workspace admins can give agents a team account")
 			return
-		}
-		if op := agentTeamAppAdds(prev, had, app.AccountScope, app.Level); op != "" && teamAddition == "" {
-			teamAddition = op
 		}
 		keep = append(keep, slug)
 		wants = append(wants, want{slug, app.AccountScope, app.Level})
@@ -1239,12 +821,6 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusForbidden, "only workspace admins can remove a team account from an agent")
 				return
 			}
-		}
-	}
-	var admission featureAdmission
-	if teamAddition != "" {
-		if admission, ok = h.requireFeatureAddition(w, r, workspaceID, entitlement.FeatureTeamAppAccounts, teamAddition); !ok {
-			return
 		}
 	}
 	tx, err := h.TxStarter.Begin(ctx)
@@ -1275,7 +851,6 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to save agent apps")
 		return
 	}
-	admission.admitted(ctx)
 	if seen[connectedapps.LarkAppSlug] && agent.RuntimeID.Valid {
 		h.nudgeLarkCLIWarmupForRuntime(r, member, agent.WorkspaceID, agent.RuntimeID)
 	}
@@ -1283,7 +858,7 @@ func (h *Handler) UpdateAgentApps(w http.ResponseWriter, r *http.Request) {
 }
 
 // syncAgentAppsFromAllowlist mirrors a write through the legacy
-// composio_toolkit_allowlist field into agent_app: new slugs join as personal
+// app_toolkit_allowlist field into agent_app: new slugs join as personal
 // apps at the default level, missing slugs leave, existing ones keep their
 // scope and level.
 func syncAgentAppsFromAllowlist(ctx context.Context, q *db.Queries, agent db.Agent, slugs []string, actorID pgtype.UUID) error {
@@ -1484,8 +1059,7 @@ func writeDecisionError(w http.ResponseWriter, err error) {
 	}
 }
 
-// ApproveAppRequest (POST /api/app-requests/{id}/approve). The approver may
-// send edited arguments; Multica runs the call and resumes the agent.
+// ApproveAppRequest confirms a personal connection request.
 func (h *Handler) ApproveAppRequest(w http.ResponseWriter, r *http.Request) {
 	if !h.appsReady(w, r) {
 		return
@@ -1498,16 +1072,7 @@ func (h *Handler) ApproveAppRequest(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var req struct {
-		Arguments map[string]any `json:"arguments"`
-	}
-	if r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid request body")
-			return
-		}
-	}
-	row, err := h.ConnectedApps.Approve(r.Context(), workspaceID, member.UserID, id, req.Arguments)
+	row, err := h.ConnectedApps.Approve(r.Context(), workspaceID, member.UserID, id)
 	if err != nil {
 		writeDecisionError(w, err)
 		return
@@ -1548,7 +1113,7 @@ func (h *Handler) RejectAppRequest(w http.ResponseWriter, r *http.Request) {
 // AppsGateway (POST /api/apps/mcp) is the MCP endpoint runs reach their apps
 // through. It authenticates with the run's bearer token, not a session.
 func (h *Handler) AppsGateway(w http.ResponseWriter, r *http.Request) {
-	if h.ConnectedApps == nil || !h.composioMCPAppsEnabled(r.Context()) {
+	if h.ConnectedApps == nil || !h.connectedAppsEnabled(r.Context()) {
 		http.Error(w, "connected apps are not configured", http.StatusServiceUnavailable)
 		return
 	}
@@ -1619,4 +1184,9 @@ func (h *Handler) ResumeAfterDecision(ctx context.Context, req db.AppActionReque
 		CreatedAt:     timestampToString(sent.Message.CreatedAt),
 	})
 	return nil
+}
+
+type appRuleInput struct {
+	ActionClass string `json:"action_class"`
+	Policy      string `json:"policy"`
 }

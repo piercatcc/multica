@@ -158,29 +158,6 @@ export function inboxUnreadSummaryEnabled(
 }
 
 /**
- * Whether any workspace OTHER than `currentWsId` has unread inbox items.
- * Drives the workspace-switcher dot: the active workspace's own unread is
- * already surfaced by the Inbox nav count, so it is excluded here to avoid a
- * duplicate signal.
- */
-export function hasOtherWorkspaceUnread(
-  summary: InboxWorkspaceUnread[],
-  currentWsId: string | null | undefined,
-): boolean {
-  return summary.some((s) => s.workspace_id !== currentWsId && s.count > 0);
-}
-
-/**
- * Set of workspace ids that have unread inbox items. Lets the workspace
- * switcher dropdown mark WHICH workspace a pending message lives in (the
- * aggregate switcher dot only says "somewhere else"). Workspaces with a zero
- * count are excluded.
- */
-export function unreadWorkspaceIds(summary: InboxWorkspaceUnread[]): Set<string> {
-  return new Set(summary.filter((s) => s.count > 0).map((s) => s.workspace_id));
-}
-
-/**
  * Unread inbox count for one workspace within the cross-workspace summary.
  * A workspace with nothing unread is absent from the response entirely, so a
  * missing entry means zero rather than "not loaded yet".
@@ -197,11 +174,7 @@ export function unreadCountForWorkspace(
  * Unread inbox count for the given workspace — the number the sidebar nav
  * badge and the desktop dock badge render.
  *
- * Read from the cross-workspace summary, NOT from the inbox list. The summary
- * is one small server-computed row per workspace and the sidebar already
- * fetches it for the workspace-switcher dot, so the badge costs no request of
- * its own; deriving it from `listInbox()` instead downloaded the entire
- * unbounded inbox on every app start just to render a number (MUL-6967).
+ * Read the server count directly to avoid fetching the full inbox on startup.
  *
  * The summary endpoint applies the same newest-per-issue rule
  * `deduplicateInboxItems` applies client-side, so this number matches the

@@ -3,23 +3,10 @@ import {
   AgentTaskSchema,
   IssueSchema,
   AppConfigSchema,
-  WecomInstallationSchema,
-  ListWecomInstallationsResponseSchema,
-  RedeemWecomBindingTokenResponseSchema,
-  EMPTY_WECOM_INSTALLATION,
-  EMPTY_LIST_WECOM_INSTALLATIONS_RESPONSE,
-  EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE,
-  TelegramInstallationSchema,
-  ListTelegramInstallationsResponseSchema,
-  RedeemTelegramBindingTokenResponseSchema,
-  EMPTY_TELEGRAM_INSTALLATION,
-  EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE,
-  EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
   AgentTaskListSchema,
   ReassignTaskResponseSchema,
   AgentActivityBucketListSchema,
   TaskMessageListSchema,
-  AutopilotQuotaUsageSchema,
   AutopilotRunSchema,
   FALLBACK_AUTOPILOT_RUN,
   CommentTriggerPreviewSchema,
@@ -34,13 +21,11 @@ import {
   ChatSessionListSchema,
   ChatSessionSchema,
   PrioritizeQueuedChatTaskResponseSchema,
-  CreateFeedbackResponseSchema,
   DuplicateIssueErrorBodySchema,
   EMPTY_CHAT_DRAFT_RESTORES,
   EMPTY_CHAT_PENDING_TASK,
   EMPTY_CHAT_SESSION,
   EMPTY_PRIORITIZE_QUEUED_CHAT_TASK_RESPONSE,
-  EMPTY_CREATE_FEEDBACK_RESPONSE,
   EMPTY_INBOX_ITEMS,
   EMPTY_INBOX_UNREAD_SUMMARY,
   EMPTY_SNOOZED_INBOX,
@@ -1097,37 +1082,6 @@ describe("PrioritizeQueuedChatTaskResponseSchema", () => {
   });
 });
 
-describe("CreateFeedbackResponseSchema", () => {
-  const ENDPOINT = { endpoint: "POST /api/feedback" };
-
-  it("parses a well-formed response and preserves extra fields", () => {
-    const parsed = parseWithFallback(
-      { id: "feedback-1", created_at: "2026-06-26T00:00:00Z", future_field: true },
-      CreateFeedbackResponseSchema,
-      EMPTY_CREATE_FEEDBACK_RESPONSE,
-      ENDPOINT,
-    );
-    expect(parsed).toMatchObject({
-      id: "feedback-1",
-      created_at: "2026-06-26T00:00:00Z",
-      future_field: true,
-    });
-  });
-
-  it("returns the empty fallback for malformed feedback responses", () => {
-    expect(
-      parseWithFallback(
-        { id: 123, created_at: "2026-06-26T00:00:00Z" },
-        CreateFeedbackResponseSchema,
-        EMPTY_CREATE_FEEDBACK_RESPONSE,
-        ENDPOINT,
-      ),
-    ).toBe(EMPTY_CREATE_FEEDBACK_RESPONSE);
-    expect(
-      parseWithFallback(null, CreateFeedbackResponseSchema, EMPTY_CREATE_FEEDBACK_RESPONSE, ENDPOINT),
-    ).toBe(EMPTY_CREATE_FEEDBACK_RESPONSE);
-  });
-});
 
 // The duplicate-issue branch in create-issue.tsx feeds ApiError.body
 // (typed as `unknown`) through this schema. Any future server drift that
@@ -1218,59 +1172,6 @@ describe("UserSchema timezone drift", () => {
       { endpoint: "GET /api/me" },
     );
     expect(parsed).toBe(EMPTY_USER);
-  });
-});
-
-describe("UserSchema whats_new_seen_version drift", () => {
-  const base = {
-    id: "11111111-1111-1111-1111-111111111111",
-    name: "Ada",
-    email: "ada@example.com",
-  };
-
-  it("leaves the field undefined when an older server omits it", () => {
-    const parsed = UserSchema.parse(base);
-    expect(parsed.whats_new_seen_version).toBeUndefined();
-  });
-
-  it("keeps null and string values distinct from absence", () => {
-    expect(UserSchema.parse({ ...base, whats_new_seen_version: null }).whats_new_seen_version).toBe(null);
-    expect(UserSchema.parse({ ...base, whats_new_seen_version: "0.7.2" }).whats_new_seen_version).toBe("0.7.2");
-  });
-
-  it("degrades a wrong-type value to undefined without discarding the user", () => {
-    const parsed = parseWithFallback(
-      { ...base, whats_new_seen_version: 7 },
-      UserSchema,
-      EMPTY_USER,
-      { endpoint: "GET /api/me" },
-    );
-    expect(parsed.email).toBe("ada@example.com");
-    expect(parsed.whats_new_seen_version).toBeUndefined();
-  });
-});
-
-describe("UserSchema star prompt drift", () => {
-  const base = {
-    id: "11111111-1111-1111-1111-111111111111",
-    name: "Ada",
-    email: "ada@example.com",
-  };
-
-  it("leaves the showing count undefined when an older server omits it", () => {
-    expect(UserSchema.parse(base).star_prompt_shown_count).toBeUndefined();
-  });
-
-  it("degrades wrong-type values to undefined without discarding the user", () => {
-    const parsed = parseWithFallback(
-      { ...base, star_prompt_shown_count: "2", star_prompt_starred_at: 1 },
-      UserSchema,
-      EMPTY_USER,
-      { endpoint: "GET /api/me" },
-    );
-    expect(parsed.email).toBe("ada@example.com");
-    expect(parsed.star_prompt_shown_count).toBeUndefined();
-    expect(parsed.star_prompt_starred_at).toBeUndefined();
   });
 });
 
@@ -1610,12 +1511,12 @@ describe("AppConfigSchema cdn_signed drift", () => {
   it("parses frontend feature flag decisions", () => {
     const parsed = AppConfigSchema.parse({
       feature_flags: {
-        composio_mcp_apps: true,
+        connected_apps: true,
         malformed_future_flag: "yes",
       },
     });
     expect(parsed.feature_flags).toEqual({
-      composio_mcp_apps: true,
+      connected_apps: true,
       malformed_future_flag: false,
     });
   });
@@ -2049,38 +1950,6 @@ describe("AutopilotRunSchema", () => {
   });
 });
 
-describe("AutopilotQuotaUsageSchema", () => {
-  const baseUsage = {
-    action: "enforce",
-    used: 12,
-    reserved: 2,
-    limit: 100,
-    period_start: "2026-08-01T00:00:00Z",
-    period_end: "2026-09-01T00:00:00Z",
-    reset_at: "2026-09-01T00:00:00Z",
-  };
-
-  it("preserves durable blocked counts by execution source", () => {
-    const parsed = AutopilotQuotaUsageSchema.parse({
-      ...baseUsage,
-      blocked_counts: { schedule: 3, webhook: 7 },
-    });
-    expect(parsed.blocked_counts).toEqual({ schedule: 3, webhook: 7 });
-  });
-
-  it("defaults blocked_counts to null for an older server", () => {
-    expect(AutopilotQuotaUsageSchema.parse(baseUsage).blocked_counts).toBeNull();
-  });
-
-  it("isolates a malformed blocked_counts field", () => {
-    const parsed = AutopilotQuotaUsageSchema.parse({
-      ...baseUsage,
-      blocked_counts: { webhook: "many" },
-    });
-    expect(parsed.used).toBe(12);
-    expect(parsed.blocked_counts).toBeNull();
-  });
-});
 
 // The comment composer branches on preview.blocked to warn before sending
 // (MUL-4525 §2), so the additive field must parse and degrade gracefully.
@@ -2410,133 +2279,6 @@ describe("SidebarProjectPrefsDocSchema", () => {
     expect(parsed.order).toEqual([]);
     expect(Object.values(parsed.projects).every((v) => v === undefined)).toBe(true);
     expect(Object.values(parsed.issues).every((v) => v === undefined)).toBe(true);
-  });
-});
-
-// WeCom smart-bot installation schemas. These gate UI affordances (the Connect
-// dialog, the "ask your operator" state, the revoked-vs-active badge), so a
-// malformed response must degrade to the safe state rather than a broken one.
-describe("WeCom installation schemas", () => {
-  it("accepts the bot display name while remaining compatible with older servers", () => {
-    expect(WecomInstallationSchema.parse({ id: "i1", bot_name: "Support Bot" }).bot_name).toBe("Support Bot");
-    expect(WecomInstallationSchema.parse({ id: "i1" }).bot_name).toBeUndefined();
-    expect(WecomInstallationSchema.safeParse({ id: "i1", bot_name: 42 }).success).toBe(false);
-  });
-  it("parses a well-formed installation", () => {
-    const parsed = WecomInstallationSchema.parse({
-      id: "i1",
-      workspace_id: "w1",
-      agent_id: "a1",
-      bot_id: "aibot_xyz",
-      installer_user_id: "u1",
-      status: "active",
-    });
-    expect(parsed.bot_id).toBe("aibot_xyz");
-    expect(parsed.status).toBe("active");
-  });
-
-  it("defaults a missing status to 'revoked', never 'active'", () => {
-    // A broken read must not render a bot as connected when it may not be.
-    const parsed = WecomInstallationSchema.parse({ id: "i1" });
-    expect(parsed.status).toBe("revoked");
-    expect(parsed.bot_id).toBe("");
-  });
-
-  it("keeps unknown forward-compat fields (loose) instead of failing the parse", () => {
-    const parsed = WecomInstallationSchema.parse({ id: "i1", future_field: "keep" });
-    expect((parsed as unknown as { future_field?: string }).future_field).toBe("keep");
-  });
-
-  it("defaults 'configured' to false so a malformed list renders the operator state", () => {
-    const parsed = ListWecomInstallationsResponseSchema.parse({});
-    expect(parsed.configured).toBe(false);
-    expect(parsed.installations).toEqual([]);
-  });
-
-  it("falls back to the empty list when the response is not an object", () => {
-    const parsed = parseWithFallback(
-      "not json",
-      ListWecomInstallationsResponseSchema,
-      EMPTY_LIST_WECOM_INSTALLATIONS_RESPONSE,
-      { endpoint: "GET /api/workspaces/:id/wecom/installations" },
-    );
-    expect(parsed).toEqual(EMPTY_LIST_WECOM_INSTALLATIONS_RESPONSE);
-    expect(parsed.configured).toBe(false);
-  });
-
-  it("falls back on a malformed installation and redeem response", () => {
-    const inst = parseWithFallback(42, WecomInstallationSchema, EMPTY_WECOM_INSTALLATION, {
-      endpoint: "POST /api/workspaces/:id/wecom/install/byo",
-    });
-    expect(inst).toEqual(EMPTY_WECOM_INSTALLATION);
-
-    const redeem = parseWithFallback(
-      null,
-      RedeemWecomBindingTokenResponseSchema,
-      EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE,
-      { endpoint: "POST /api/wecom/binding/redeem" },
-    );
-    expect(redeem).toEqual(EMPTY_REDEEM_WECOM_BINDING_TOKEN_RESPONSE);
-  });
-});
-
-// Telegram drives the same connect/disabled/revoked UI decisions as WeCom.
-// Keep its wire-contract fallbacks explicit so malformed or older responses
-// cannot render a bot as connected or report a binding success.
-describe("Telegram installation schemas", () => {
-  it("parses a well-formed installation", () => {
-    const parsed = TelegramInstallationSchema.parse({
-      id: "i1",
-      workspace_id: "w1",
-      agent_id: "a1",
-      bot_id: "12345",
-      bot_username: "multica_test_bot",
-      installer_user_id: "u1",
-      status: "active",
-    });
-    expect(parsed.bot_username).toBe("multica_test_bot");
-    expect(parsed.status).toBe("active");
-  });
-
-  it("defaults incomplete data to the disconnected state", () => {
-    const parsed = TelegramInstallationSchema.parse({ id: "i1" });
-    expect(parsed.status).toBe("revoked");
-    expect(parsed.bot_id).toBe("");
-    expect(parsed.bot_username).toBe("");
-
-    const list = ListTelegramInstallationsResponseSchema.parse({});
-    expect(list).toEqual({ installations: [], configured: false });
-  });
-
-  it("keeps unknown forward-compatible installation fields", () => {
-    const parsed = TelegramInstallationSchema.parse({ id: "i1", future_field: "keep" });
-    expect((parsed as unknown as { future_field?: string }).future_field).toBe("keep");
-  });
-
-  it("falls back safely for malformed list, install, and redeem responses", () => {
-    expect(
-      parseWithFallback(
-        "not json",
-        ListTelegramInstallationsResponseSchema,
-        EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE,
-        { endpoint: "GET /api/workspaces/:id/telegram/installations" },
-      ),
-    ).toEqual(EMPTY_LIST_TELEGRAM_INSTALLATIONS_RESPONSE);
-
-    expect(
-      parseWithFallback(42, TelegramInstallationSchema, EMPTY_TELEGRAM_INSTALLATION, {
-        endpoint: "POST /api/workspaces/:id/telegram/install",
-      }),
-    ).toEqual(EMPTY_TELEGRAM_INSTALLATION);
-
-    expect(
-      parseWithFallback(
-        null,
-        RedeemTelegramBindingTokenResponseSchema,
-        EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE,
-        { endpoint: "POST /api/telegram/binding/redeem" },
-      ),
-    ).toEqual(EMPTY_REDEEM_TELEGRAM_BINDING_TOKEN_RESPONSE);
   });
 });
 

@@ -212,8 +212,11 @@ func (h *Handler) UpdateAgentEnv(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	merged, audit := mergeAgentEnv(existing, req.CustomEnv)
-	if len(merged) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{customEnv: len(merged)}) {
-		return
+	if len(merged) > 0 {
+		if provider, ok := h.resolveAgentProvider(r, agent.WorkspaceID, agent.RuntimeID); ok && provider == "qoder_cloud" {
+			writeError(w, http.StatusBadRequest, "retired runtime provider")
+			return
+		}
 	}
 
 	envBytes, err := json.Marshal(merged)

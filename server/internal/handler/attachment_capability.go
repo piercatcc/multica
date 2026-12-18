@@ -76,7 +76,7 @@ var (
 )
 
 // attachmentCapabilitySigningKey derives the capability key from the
-// deployment's JWT secret via SHA-256, mirroring composioStateSecret in
+// deployment's JWT secret via SHA-256, mirroring the app signing key in
 // server/cmd/server/router.go. Deriving rather than reusing means a
 // capability signature can never collide with a JWT signature; rotating
 // JWT_SECRET additionally invalidates outstanding capabilities, which is the

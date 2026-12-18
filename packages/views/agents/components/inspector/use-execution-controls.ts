@@ -26,21 +26,13 @@ export function useExecutionControls({
   currentUserId: string | null;
   update: (data: Record<string, unknown>) => Promise<void>;
 }) {
-  // A Qoder agent is bound to an agent in Qoder Cloud Agents, and the model lives there. Moving
-  // between Qoder and any other runtime would need a different configuration
-  // the server either rejects or the bridge refuses, so neither direction is
-  // offered.
-  const qoderRuntime = runtime?.provider === "qoder_cloud";
   const isOnline = runtime?.status === "online";
   const canReadRuntime =
     runtime != null && isRuntimeUsableForUser(runtime, currentUserId);
-  const canDiscoverRuntimeModels = isOnline && canReadRuntime && !qoderRuntime;
+  const canDiscoverRuntimeModels = isOnline && canReadRuntime;
   const runtimeOptions = useMemo(
-    () =>
-      qoderRuntime
-        ? runtimes
-        : runtimes.filter((r) => r.provider !== "qoder_cloud"),
-    [qoderRuntime, runtimes],
+    () => runtimes.filter((runtime) => runtime.provider !== "qoder_cloud"),
+    [runtimes],
   );
 
   // Same query the Thinking / Speed fields already use, so switching model
@@ -88,7 +80,6 @@ export function useExecutionControls({
   );
 
   return {
-    qoderRuntime,
     canDiscoverRuntimeModels,
     runtimeOptions,
     changeModel,

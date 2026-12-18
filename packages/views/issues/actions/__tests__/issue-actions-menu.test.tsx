@@ -724,7 +724,6 @@ describe("Quick actions (MUL-9093)", () => {
     created_at: "2026-01-01T00:00:00Z",
     updated_at: "2026-01-01T00:00:00Z",
     target_name: "Lambda",
-    target_public: true,
     target_missing: false,
     ...overrides,
   });

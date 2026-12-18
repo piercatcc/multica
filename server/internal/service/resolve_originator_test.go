@@ -48,9 +48,9 @@ func (s *stubOverlayBuilder) BuildTaskOverlay(_ context.Context, originatorUserI
 	return runtimeapps.MCPOverlayResult{MCPOverlay: s.resp, ConnectedApps: s.apps}, nil
 }
 
-func composioMCPAppsTestFlags(enabled bool) *featureflag.Service {
+func connectedAppsTestFlags(enabled bool) *featureflag.Service {
 	provider := featureflag.NewStaticProvider()
-	provider.Set(featureflags.ComposioMCPApps, featureflag.Rule{Default: enabled})
+	provider.Set(featureflags.ConnectedApps, featureflag.Rule{Default: enabled})
 	return featureflag.NewService(provider)
 }
 
@@ -65,8 +65,8 @@ func TestBuildRuntimeMCPOverlaySkipsBuilderWhenComposioFlagDisabled(t *testing.T
 		}},
 	}
 	svc := &TaskService{
-		Composio:     builder,
-		FeatureFlags: composioMCPAppsTestFlags(false),
+		AppOverlay:     builder,
+		FeatureFlags: connectedAppsTestFlags(false),
 	}
 	var userBytes [16]byte
 	userBytes[15] = 1
@@ -464,7 +464,7 @@ func TestEnqueueTaskForIssueStoresRuntimeMCPOverlayInQueuedRow(t *testing.T) {
 			ToolkitName: "Notion",
 		}},
 	}
-	svc := &TaskService{Queries: q, TxStarter: pool, Bus: events.New(), Composio: builder, FeatureFlags: composioMCPAppsTestFlags(true)}
+	svc := &TaskService{Queries: q, TxStarter: pool, Bus: events.New(), AppOverlay: builder, FeatureFlags: connectedAppsTestFlags(true)}
 	userID := util.MustParseUUID(userIDStr)
 	task, err := svc.EnqueueTaskForIssue(ctx, db.Issue{
 		ID:           util.MustParseUUID(issueIDStr),

@@ -110,11 +110,6 @@ const markUnreadMutate = vi.fn();
 const archiveMutate = vi.fn();
 const unarchiveMutate = vi.fn();
 const retrySourceContextMutateAsync = vi.fn();
-const showAutopilotQuotaRecoveryPrompt = vi.hoisted(() => vi.fn());
-
-vi.mock("../../modals/use-limit-recovery-prompt", () => ({
-  useLimitRecoveryPrompt: () => showAutopilotQuotaRecoveryPrompt,
-}));
 
 vi.mock("@multica/core/inbox/mutations", () => {
   const mutation = () => ({ mutate: vi.fn(), mutateAsync: vi.fn(() => Promise.resolve()) });
@@ -241,21 +236,6 @@ vi.mock("./inbox-context-menu", () => ({
   },
 }));
 vi.mock("./inbox-detail-label", () => ({ useTypeLabels: () => ({}) }));
-vi.mock("./autopilot-quota-notice", () => ({
-  AutopilotQuotaNotice: ({
-    onOpenRecovery,
-  }: {
-    onOpenRecovery: () => void;
-  }) => (
-    <button
-      type="button"
-      data-testid="autopilot-quota-recovery"
-      onClick={onOpenRecovery}
-    >
-      Recover
-    </button>
-  ),
-}));
 const archiveAllDialogProps = vi.hoisted(() => ({ count: -1, open: false }));
 vi.mock("./inbox-archive-all-dialog", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./inbox-archive-all-dialog")>();
@@ -324,7 +304,6 @@ function reset() {
   unarchiveMutate.mockClear();
   retrySourceContextMutateAsync.mockReset();
   retrySourceContextMutateAsync.mockResolvedValue({});
-  showAutopilotQuotaRecoveryPrompt.mockClear();
   modalState.modal = null;
   vi.mocked(toast.success).mockClear();
   vi.mocked(toast.error).mockClear();
@@ -1044,22 +1023,6 @@ describe("InboxPage", () => {
     expect(screen.queryByTestId("quick-create-resubmit")).toBeNull();
   });
 
-  it("opens quota-specific recovery from an autopilot quota notice", () => {
-    reset();
-    listData.active = [
-      item({
-        id: "autopilot-quota",
-        issue_id: null,
-        type: "autopilot_quota_exceeded",
-      }),
-    ];
-
-    render(<InboxPage />);
-    fireEvent.click(screen.getByTestId("row"));
-    fireEvent.click(screen.getByTestId("autopilot-quota-recovery"));
-
-    expect(showAutopilotQuotaRecoveryPrompt).toHaveBeenCalledTimes(1);
-  });
 
   it("marks the opened notification read", () => {
     reset();

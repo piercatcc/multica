@@ -84,7 +84,7 @@ func newRecordingSearchHandler(t *testing.T) (*Handler, *searchSQLRecorder) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	h := New(db.New(pool), pool, testHandler.Hub, testHandler.Bus, testHandler.EmailService,
+	h := New(db.New(pool), pool, testHandler.Hub, testHandler.Bus,
 		nil, nil, analytics.NoopClient{}, Config{})
 	return h, recorder
 }

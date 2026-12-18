@@ -44,7 +44,9 @@ FROM chat_submission_receipt WHERE chat_session_id=$1
 		t.Fatalf("workspace receipt fixture count=%d want=2", count)
 	}
 
-	submissionStatus(t, testServer.URL, testToken, workspace, "DELETE", "/api/workspaces/"+workspace, nil, http.StatusNoContent)
+	if code := deleteWorkspaceFixture(workspace); code != http.StatusNoContent {
+		t.Fatalf("workspace teardown returned %d", code)
+	}
 	submissionCounts(t, sessionID, 0, 0, 0)
 	if count := fx.Count(t, `SELECT count(*) FROM chat_submission_receipt WHERE workspace_id=$1`, workspace); count != 0 {
 		t.Fatalf("deleted workspace retained %d receipts", count)

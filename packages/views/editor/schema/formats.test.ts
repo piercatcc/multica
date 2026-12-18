@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Editor } from "@tiptap/core";
-import * as Y from "yjs";
-import { Awareness } from "y-protocols/awareness";
 import { createEditorExtensions } from "../extensions";
 import { preprocessMarkdown } from "../utils/preprocess";
 import {
@@ -98,7 +96,7 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function mountEditor(collaboration?: { document: Y.Doc }) {
+function mountEditor() {
   const element = document.createElement("div");
   document.body.appendChild(element);
   const editor = new Editor({
@@ -107,15 +105,6 @@ function mountEditor(collaboration?: { document: Y.Doc }) {
       placeholder: "",
       enableSlashCommands: false,
       onUploadFileRef: { current: undefined },
-      ...(collaboration
-        ? {
-            collaboration: {
-              document: collaboration.document,
-              provider: { awareness: new Awareness(collaboration.document) },
-              user: { name: "Ada", color: "#3b82f6" },
-            },
-          }
-        : {}),
     }),
   });
   editors.push(editor);
@@ -135,66 +124,19 @@ function openSolo(markdown: string) {
   return editor;
 }
 
-/** How it loads in a live session: the collaboration server builds the Yjs
- *  document from the stored Markdown and the browser binds to a copy of it. */
-function openLive(markdown: string) {
-  const server = createDocumentCodec({ cdnDomain: CDN }).createYDoc(markdown);
-  const client = new Y.Doc();
-  Y.applyUpdate(client, Y.encodeStateAsUpdate(server));
-  return { editor: mountEditor({ document: client }), server };
-}
-
 describe.each([
   ["every format", ALL_FORMATS],
   ["every format in a document long enough to parse in chunks", Array(8).fill(ALL_FORMATS).join("\n\n")],
-])("a live document with %s", (_name, markdown) => {
-  it("is the document the solo editor builds", () => {
-    const solo = openSolo(markdown);
-    const { editor: live } = openLive(markdown);
-    expect(live.getJSON()).toEqual(solo.getJSON());
-    expect(live.getHTML()).toBe(solo.getHTML());
-  });
-
+])("a document with %s", (_name, markdown) => {
   it("saves the Markdown the solo editor saves", () => {
     const solo = openSolo(markdown);
-    const { editor: live, server } = openLive(markdown);
     const codec = createDocumentCodec({ cdnDomain: CDN });
-    expect(codec.ydocToMarkdown(server)).toBe(solo.getMarkdown().trim());
-    expect(live.getMarkdown().trim()).toBe(solo.getMarkdown().trim());
+    expect(codec.serialize(codec.toNode(codec.parse(markdown)).toJSON())).toBe(solo.getMarkdown().trim());
   });
 
   it("is stable when the saved Markdown is loaded again", () => {
     const codec = createDocumentCodec({ cdnDomain: CDN });
-    const saved = codec.ydocToMarkdown(codec.createYDoc(markdown));
-    expect(codec.ydocToMarkdown(codec.createYDoc(saved))).toBe(saved);
-  });
-});
-
-describe("formats made in the browser", () => {
-  it("reach the other editor and the saved Markdown unchanged", () => {
-    const codec = createDocumentCodec({ cdnDomain: CDN });
-    const server = codec.createYDoc("Start");
-    const ada = new Y.Doc();
-    const bob = new Y.Doc();
-    for (const doc of [ada, bob]) Y.applyUpdate(doc, Y.encodeStateAsUpdate(server));
-    // Relay every update the way the collaboration server does.
-    const peers = [server, ada, bob];
-    for (const doc of peers) {
-      doc.on("update", (update: Uint8Array, origin: unknown) => {
-        if (origin === "relay") return;
-        for (const peer of peers) if (peer !== doc) Y.applyUpdate(peer, update, "relay");
-      });
-    }
-
-    const adaEditor = mountEditor({ document: ada });
-    const bobEditor = mountEditor({ document: bob });
-    adaEditor.commands.setContent(preprocessMarkdown(ALL_FORMATS, { cdnDomain: CDN }), {
-      contentType: "markdown",
-    });
-
-    expect(bobEditor.getJSON()).toEqual(adaEditor.getJSON());
-    expect(bobEditor.getHTML()).toBe(adaEditor.getHTML());
-    expect(codec.ydocToMarkdown(server)).toBe(adaEditor.getMarkdown().trim());
-    expect(codec.ydocToMarkdown(server)).toBe(openSolo(ALL_FORMATS).getMarkdown().trim());
+    const saved = codec.serialize(codec.toNode(codec.parse(markdown)).toJSON());
+    expect(codec.serialize(codec.toNode(codec.parse(saved)).toJSON())).toBe(saved);
   });
 });

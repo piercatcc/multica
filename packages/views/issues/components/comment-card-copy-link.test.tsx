@@ -90,7 +90,6 @@ function renderThread(
         onReply={vi.fn().mockResolvedValue(true)}
         onEdit={vi.fn().mockResolvedValue(undefined)}
         onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
         onCopyLink={onCopyLink}
       />
     </QueryClientProvider>,

@@ -65,15 +65,6 @@ var (
 		"other":        "other",
 	}
 
-	knownOnboardingPaths = map[string]string{
-		"full":            "full",
-		"runtime_skipped": "runtime_skipped",
-		"cloud_waitlist":  "cloud_waitlist",
-		"skip_existing":   "skip_existing",
-		"invite_accept":   "invite_accept",
-		"unknown":         "unknown",
-	}
-
 	knownAutopilotCadences = map[string]string{
 		"hourly":  "hourly",
 		"daily":   "daily",
@@ -128,18 +119,6 @@ var (
 		"other":             "other",
 	}
 
-	knownEmailRateLimitActions = map[string]string{
-		"workspace_invitation": "workspace_invitation",
-		"other":                "other",
-	}
-
-	knownEmailRateLimitGates = map[string]string{
-		"actor":     "actor",
-		"workspace": "workspace",
-		"recipient": "recipient",
-		"other":     "other",
-	}
-
 	knownGithubEventKinds = map[string]string{
 		"pull_request":              "pull_request",
 		"pull_request_review":       "pull_request_review",
@@ -183,13 +162,9 @@ var (
 	}
 
 	knownCloudOps = map[string]string{
-		"provision": "provision",
-		"terminate": "terminate",
-		"status":    "status",
-		"gateway":   "gateway",
-		"billing":   "billing",
-		"fleet":     "fleet",
-		"other":     "other",
+		"billing":          "billing",
+		"account_deletion": "account_deletion",
+		"other":            "other",
 	}
 
 	knownCloudStatuses = map[string]string{
@@ -211,28 +186,12 @@ var (
 		"other":         "other",
 	}
 
-	knownFeedbackKinds = map[string]string{
-		"bug":     "bug",
-		"feature": "feature",
-		"general": "general",
-		"praise":  "praise",
-		"other":   "other",
-	}
-
 	// Evidence kinds for multica_chat_output_local_path_total (MUL-4899). A
 	// closed allowlist is what keeps the offending path out of Prometheus: the
 	// caller passes a classification, never a fragment of the reply.
 	knownChatOutputLocalPathKinds = map[string]string{
 		"file_url":     "file_url",
 		"workdir_path": "workdir_path",
-	}
-
-	knownContactSalesSources = map[string]string{
-		"page":        "page",
-		"onboarding":  "onboarding",
-		"agents_page": "agents_page",
-		"unknown":     "unknown",
-		"other":       "other",
 	}
 )
 
@@ -332,10 +291,6 @@ func canonicaliseSignupChannel(value string) string {
 	return value
 }
 
-func NormalizeOnboardingPath(value string) string {
-	return normalizeFromAllowList(value, knownOnboardingPaths, "unknown")
-}
-
 func NormalizeAutopilotCadence(value string) string {
 	return normalizeFromAllowList(value, knownAutopilotCadences, "unknown")
 }
@@ -358,14 +313,6 @@ func NormalizeWebhookDeliveryStatus(value string) string {
 
 func NormalizeWebhookRateLimitGate(value string) string {
 	return normalizeFromAllowList(value, knownWebhookRateLimitGates, "other")
-}
-
-func NormalizeEmailRateLimitAction(value string) string {
-	return normalizeFromAllowList(value, knownEmailRateLimitActions, "other")
-}
-
-func NormalizeEmailRateLimitGate(value string) string {
-	return normalizeFromAllowList(value, knownEmailRateLimitGates, "other")
 }
 
 func NormalizeGithubEventKind(value string) string {
@@ -412,62 +359,6 @@ func NormalizeDaemonWSKind(value string) string {
 	return normalizeFromAllowList(value, knownDaemonWSKinds, "other")
 }
 
-func NormalizeFeedbackKind(value string) string {
-	return normalizeFromAllowList(value, knownFeedbackKinds, "other")
-}
-
-func NormalizeContactSalesSource(value string) string {
-	return normalizeFromAllowList(value, knownContactSalesSources, "other")
-}
-
 func NormalizeChatOutputLocalPathKind(value string) string {
 	return normalizeFromAllowList(value, knownChatOutputLocalPathKinds, "other")
-}
-
-var (
-	knownBillingTrialSources = map[string]string{
-		"new_workspace":      "new_workspace",
-		"existing_workspace": "existing_workspace",
-		"other":              "other",
-	}
-	knownBillingCheckoutKinds = map[string]string{
-		"subscription":    "subscription",
-		"autopilot_addon": "autopilot_addon",
-		"other":           "other",
-	}
-	knownBillingPlans = map[string]string{
-		"free":     "free",
-		"pro":      "pro",
-		"business": "business",
-		"none":     "none",
-		"other":    "other",
-	}
-	knownBillingIntervals = map[string]string{
-		"month": "month",
-		"year":  "year",
-		"none":  "none",
-		"other": "other",
-	}
-)
-
-func NormalizeBillingTrialSource(value string) string {
-	return normalizeFromAllowList(value, knownBillingTrialSources, "other")
-}
-
-func NormalizeBillingCheckoutKind(value string) string {
-	return normalizeFromAllowList(value, knownBillingCheckoutKinds, "other")
-}
-
-func NormalizeBillingPlan(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "none"
-	}
-	return normalizeFromAllowList(value, knownBillingPlans, "other")
-}
-
-func NormalizeBillingInterval(value string) string {
-	if strings.TrimSpace(value) == "" {
-		return "none"
-	}
-	return normalizeFromAllowList(value, knownBillingIntervals, "other")
 }

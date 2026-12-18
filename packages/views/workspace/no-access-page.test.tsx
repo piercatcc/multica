@@ -11,16 +11,12 @@ const TEST_RESOURCES = {
 };
 
 const navigate = vi.fn();
-const logout = vi.fn();
 const mockWorkspaces = vi.hoisted(() => [{ slug: "valid-team" }]);
 
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ push: navigate, replace: navigate }),
 }));
 
-vi.mock("../auth", () => ({
-  useLogout: () => logout,
-}));
 
 vi.mock("@multica/core/paths", async () => {
   const actual =
@@ -56,7 +52,6 @@ function renderPage() {
 describe("NoAccessPage", () => {
   beforeEach(() => {
     navigate.mockReset();
-    logout.mockReset();
   });
 
   it("renders generic message that doesn't leak existence", () => {
@@ -82,14 +77,4 @@ describe("NoAccessPage", () => {
     expect(value ?? "").toBe("");
   });
 
-  it("fully logs out on 'Sign in as a different user' instead of just navigating", () => {
-    renderPage();
-    fireEvent.click(
-      screen.getByRole("button", { name: /sign in as a different user/i }),
-    );
-    expect(logout).toHaveBeenCalledTimes(1);
-    // Should NOT just navigate to /login — that would leave the session
-    // cookie + auth state intact and AuthInitializer would re-auth.
-    expect(navigate).not.toHaveBeenCalledWith("/login");
-  });
 });

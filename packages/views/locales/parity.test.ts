@@ -88,7 +88,7 @@ describe("locale bundle parity", () => {
 });
 
 // Dead plural-key guard: a locale whose CLDR plural rules have no `one`
-// category (e.g. ja/ko/zh-Hans) resolves only `_other`, so any `_one` key in
+// category (e.g. zh-Hans) resolves only `_other`, so any `_one` key in
 // it is dead weight i18next never renders. Left unchecked these accumulate and
 // hide bugs — a missing `_other` silently falls back while the orphan `_one`
 // looks like coverage. i18next resolves plurals via Intl.PluralRules, so we
@@ -138,14 +138,12 @@ describe("missing plural-form guard", () => {
             .filter((key) => /_(zero|one|two|few|many|other)$/.test(key))
             .map((key) => key.replace(/_(zero|one|two|few|many|other)$/, "")),
         );
-        // EN may omit `_one` when the UI handles 1 separately. Russian still
-        // needs it for counts such as 21 and 31.
         const enKeys = new Set(flattenKeys(en[ns] ?? {}));
         return [...bases].flatMap((base) =>
           categories
             .filter(
               (category) =>
-                locale === "ru" || category !== "one" || enKeys.has(`${base}_one`),
+                category !== "one" || enKeys.has(`${base}_one`),
             )
             .filter((category) => !keys.has(`${base}_${category}`))
             .map((category) => `${ns}:${base}_${category}`),

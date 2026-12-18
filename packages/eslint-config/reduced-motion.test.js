@@ -75,11 +75,11 @@ async function hits(cwd, filePath, source, ruleId) {
 
 const COVERED = [
   ["packages/views", "issues/components/motion.ts"],
-  ["packages/views", "dev-toolbar/motion.tsx"],
+  ["packages/views", "issues/motion.tsx"],
   ["apps/web", "components/motion.tsx"],
   ["apps/web", "app/[workspaceSlug]/motion.tsx"],
   ["apps/desktop", "src/renderer/src/components/motion.tsx"],
-  ["apps/desktop", "src/renderer/src/components/desktop-dev-toolbar.tsx"],
+  ["apps/desktop", "src/renderer/src/components/desktop-layout.tsx"],
 ];
 
 for (const [cwd, file] of COVERED) {

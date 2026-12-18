@@ -14,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
@@ -542,42 +541,8 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// MUL-8472: a private project is created with its member list in the same
-	// transaction, so it is never briefly visible to the whole workspace.
-	private := false
-	var privateMemberIDs []pgtype.UUID
-	if req.Visibility != nil && *req.Visibility != "" && *req.Visibility != projectaccess.VisibilityWorkspace {
-		if *req.Visibility != projectaccess.VisibilityPrivate {
-			writeError(w, http.StatusBadRequest, "invalid visibility: must be one of workspace, private")
-			return
-		}
-		if !h.requireHumanProjectAccessActor(w, r, workspaceID) {
-			return
-		}
-		ids, ok := parseProjectMemberIDs(w, req.MemberIDs, "member_ids")
-		if !ok {
-			return
-		}
-		creator, ok := parseUUIDOrBadRequest(w, userID, "user id")
-		if !ok {
-			return
-		}
-		ids = append(ids, creator)
-		if leadType.Valid && leadType.String == "member" && leadID.Valid {
-			ids = append(ids, leadID)
-		}
-		private = true
-		privateMemberIDs = ids
-	}
-	var admission featureAdmission
-	if private {
-		if admission, ok = h.requireFeatureAddition(w, r, wsUUID, entitlement.FeaturePrivateProjects, privateProjectOpCreate); !ok {
-			return
-		}
-	}
-	// A new project shared with a guest is a guest addition (MUL-9420).
-	guestAdmission, ok := h.requireGuestProjectAddition(w, r, wsUUID, pgtype.UUID{}, privateMemberIDs)
-	if !ok {
+	if len(req.MemberIDs) > 0 || (req.Visibility != nil && *req.Visibility != projectaccess.VisibilityWorkspace) {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
 	}
 
@@ -603,7 +568,7 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Without resources, keep the simple non-tx path.
-	if len(req.Resources) == 0 && !private {
+	if len(req.Resources) == 0 {
 		project, err := h.Queries.CreateProject(r.Context(), createParams)
 		if err != nil {
 			h.writeProjectWriteError(w, r, err, "create")
@@ -628,30 +593,6 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.writeProjectWriteError(w, r, err, "create")
 		return
-	}
-	if private {
-		inserted, err := qtx.AddProjectMembers(r.Context(), db.AddProjectMembersParams{
-			ProjectID:   project.ID,
-			WorkspaceID: project.WorkspaceID,
-			UserIds:     privateMemberIDs,
-			AddedBy:     parseUUIDOrInvalid(userID),
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to add project members")
-			return
-		}
-		if !h.allProjectMembersExist(w, r, qtx, project, privateMemberIDs, inserted) {
-			return
-		}
-		project, err = qtx.UpdateProjectVisibility(r.Context(), db.UpdateProjectVisibilityParams{
-			ID:          project.ID,
-			WorkspaceID: project.WorkspaceID,
-			Visibility:  projectaccess.VisibilityPrivate,
-		})
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to set project visibility")
-			return
-		}
 	}
 
 	creator, _ := h.parseUserUUIDOrZero(userID)
@@ -688,8 +629,6 @@ func (h *Handler) CreateProject(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to commit project create")
 		return
 	}
-	admission.admitted(r.Context())
-	guestAdmission.admitted(r.Context())
 
 	resourceResp := make([]ProjectResourceResponse, len(resourceRows))
 	for i, row := range resourceRows {
@@ -848,28 +787,20 @@ func (h *Handler) UpdateProject(w http.ResponseWriter, r *http.Request) {
 		newLeadID = params.LeadID
 	}
 	leadChanged := newLeadType != prevProject.LeadType || newLeadID != prevProject.LeadID
-	access, ok := h.prepareProjectAccessUpdate(w, r, prevProject, req.Visibility, req.MemberIDs, newLeadType, newLeadID, leadChanged)
+	if req.Visibility != nil || req.MemberIDs != nil {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
+		return
+	}
+	access, ok := h.prepareProjectAccessUpdate(w, r, prevProject, nil, nil, newLeadType, newLeadID, leadChanged)
 	if !ok {
 		return
 	}
-	var admission featureAdmission
-	if access.privateAddition != "" {
-		if admission, ok = h.requireFeatureAddition(w, r, prevProject.WorkspaceID, entitlement.FeaturePrivateProjects, access.privateAddition); !ok {
-			return
-		}
-	}
-	// Adding a guest to the member list (or naming one lead of a private
-	// project) shares the project with it (MUL-9420).
-	guestAdmission, ok := h.requireGuestProjectAddition(w, r, prevProject.WorkspaceID, prevProject.ID, access.addIDs)
-	if !ok {
-		return
-	}
+
 	project, ok := h.writeProjectUpdate(w, r, params, access, userID)
 	if !ok {
 		return
 	}
-	admission.admitted(r.Context())
-	guestAdmission.admitted(r.Context())
+
 	resp := projectToResponse(project)
 	h.fillProjectIssueStats(r.Context(), &resp, project)
 	resp.ResourceCount = h.loadProjectResourceCount(r.Context(), project.ID)

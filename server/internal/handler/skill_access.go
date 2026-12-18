@@ -6,13 +6,10 @@ import (
 	"net/http"
 	"slices"
 	"sort"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/entitlement"
-	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -23,47 +20,12 @@ import (
 // see it. Visibility governs reading a skill through the API. It never
 // changes what an agent bound to the skill loads when it runs, and editing
 // stays with canManageSkill.
-//
-// Limiting a skill to specific members is the paid feature
-// skill_access_members: creating a skill that way, switching a skill to it
-// and adding someone to the list are additions; removing people, switching
-// back to the workspace and re-saving the same list are not.
-
 const (
 	skillVisibilityWorkspace = "workspace"
 	skillVisibilityMembers   = "members"
 
-	maxSkillVisibleTo = 1000
-
-	skillAccessOpCreate     = "create"
-	skillAccessOpRestrict   = "restrict"
-	skillAccessOpAddMembers = "add_members"
-
 	skillAccessDeniedCode = "skill_access_denied"
 )
-
-// SkillMemberAccessConfigKey is the client config key that tells clients
-// whether this deployment offers limiting a skill to specific members
-// (skillAccessReleased). It is derived, not a flag of its own.
-const SkillMemberAccessConfigKey = "skill_member_access"
-
-// skillAccessReleased reports whether this deployment offers limiting skills
-// to specific members, on the same terms as guestsReleased: always without a
-// Cloud URL, and with one once workspace subscriptions are on and the plan
-// client is available.
-func (h *Handler) skillAccessReleased(ctx context.Context) bool {
-	if strings.TrimSpace(h.cfg.CloudURL) == "" {
-		return true
-	}
-	if h.Features == nil {
-		return false
-	}
-	return featureflags.BillingWorkspaceSubscriptionsEnabled(ctx, h.FeatureFlags)
-}
-
-func writeSkillAccessDisabled(w http.ResponseWriter) {
-	writeFeatureDisabled(w, "skill_access_disabled", "skill access control is not enabled")
-}
 
 func writeSkillAccessDenied(w http.ResponseWriter) {
 	writeJSON(w, http.StatusForbidden, map[string]string{
@@ -98,146 +60,6 @@ func skillVisibleToStrings(createdBy pgtype.UUID, ids []pgtype.UUID) []string {
 	}
 	sort.Strings(out)
 	return out
-}
-
-// skillAccessAdds reports whether moving a skill's access from before to
-// after adds to skill_access_members: after limits the skill to members and
-// either before did not, or after names someone before did not. A create is
-// the move from workspace visibility.
-func skillAccessAdds(before, after skillAccess) bool {
-	if !after.restricted() {
-		return false
-	}
-	if !before.restricted() {
-		return true
-	}
-	for _, id := range after.VisibleTo {
-		if !slices.Contains(before.VisibleTo, id) {
-			return true
-		}
-	}
-	return false
-}
-
-func skillAccessOperation(before skillAccess) string {
-	if before.restricted() {
-		return skillAccessOpAddMembers
-	}
-	return skillAccessOpRestrict
-}
-
-// requireSkillAccessAddition admits a write that adds to
-// skill_access_members: it must be released on this deployment
-// (skillAccessReleased) and included in the workspace's plan.
-func (h *Handler) requireSkillAccessAddition(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, operation string) (featureAdmission, bool) {
-	if !h.skillAccessReleased(r.Context()) {
-		writeSkillAccessDisabled(w)
-		return featureAdmission{}, false
-	}
-	return h.requireFeatureAddition(w, r, workspaceID, entitlement.FeatureSkillAccessMembers, operation)
-}
-
-// admitNewSkillAccess admits creating a skill with access; workspace
-// visibility needs nothing.
-func (h *Handler) admitNewSkillAccess(w http.ResponseWriter, r *http.Request, workspaceID pgtype.UUID, access skillAccess) (featureAdmission, bool) {
-	if !access.restricted() {
-		return featureAdmission{}, true
-	}
-	return h.requireSkillAccessAddition(w, r, workspaceID, skillAccessOpCreate)
-}
-
-// parseSkillVisibility validates a requested visibility value.
-func parseSkillVisibility(w http.ResponseWriter, v string) bool {
-	if v == skillVisibilityWorkspace || v == skillVisibilityMembers {
-		return true
-	}
-	writeError(w, http.StatusBadRequest, `visibility must be "workspace" or "members"`)
-	return false
-}
-
-// parseSkillVisibleTo parses a requested visible_to list.
-func parseSkillVisibleTo(w http.ResponseWriter, raw []string) ([]pgtype.UUID, bool) {
-	if len(raw) > maxSkillVisibleTo {
-		writeError(w, http.StatusBadRequest, "visible_to has too many members")
-		return nil, false
-	}
-	ids := make([]pgtype.UUID, 0, len(raw))
-	for _, value := range raw {
-		id, err := util.ParseUUID(strings.TrimSpace(value))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, "invalid visible_to: "+value)
-			return nil, false
-		}
-		ids = append(ids, id)
-	}
-	return ids, true
-}
-
-var errInvalidSkillVisibleTo = errors.New("every visible_to entry must be a member of this workspace (guests cannot be added)")
-
-// normalizeSkillVisibleTo drops the creator (who always sees the skill) and
-// duplicates, checks that everyone left is a non-guest member of the
-// workspace, and sorts the list. The result is never nil.
-func normalizeSkillVisibleTo(ctx context.Context, q *db.Queries, workspaceID, createdBy pgtype.UUID, ids []pgtype.UUID) ([]pgtype.UUID, error) {
-	out := make([]pgtype.UUID, 0, len(ids))
-	for _, id := range ids {
-		if (createdBy.Valid && id == createdBy) || slices.Contains(out, id) {
-			continue
-		}
-		out = append(out, id)
-	}
-	if len(out) == 0 {
-		return out, nil
-	}
-	members, err := q.ListSkillAccessMemberIDs(ctx, db.ListSkillAccessMemberIDsParams{WorkspaceID: workspaceID, UserIds: out})
-	if err != nil {
-		return nil, err
-	}
-	if len(members) != len(out) {
-		return nil, errInvalidSkillVisibleTo
-	}
-	sort.Slice(out, func(i, j int) bool { return uuidToString(out[i]) < uuidToString(out[j]) })
-	return out, nil
-}
-
-// resolveNewSkillAccess turns a create or import request's optional
-// visibility and visible_to into the new skill's access, writing a 400 for
-// invalid input. Omitted means the whole workspace.
-func (h *Handler) resolveNewSkillAccess(w http.ResponseWriter, r *http.Request, workspaceID, creatorID pgtype.UUID, visibility *string, visibleTo []string) (skillAccess, bool) {
-	access := skillAccess{CreatedBy: creatorID, Visibility: skillVisibilityWorkspace, VisibleTo: []pgtype.UUID{}}
-	if visibility == nil {
-		if len(visibleTo) > 0 {
-			writeError(w, http.StatusBadRequest, `visible_to requires visibility "members"`)
-			return skillAccess{}, false
-		}
-		return access, true
-	}
-	if !parseSkillVisibility(w, *visibility) {
-		return skillAccess{}, false
-	}
-	if *visibility == skillVisibilityWorkspace {
-		return access, true
-	}
-	ids, ok := parseSkillVisibleTo(w, visibleTo)
-	if !ok {
-		return skillAccess{}, false
-	}
-	normalized, err := normalizeSkillVisibleTo(r.Context(), h.Queries, workspaceID, creatorID, ids)
-	if err != nil {
-		writeSkillVisibleToError(w, err)
-		return skillAccess{}, false
-	}
-	access.Visibility = skillVisibilityMembers
-	access.VisibleTo = normalized
-	return access, true
-}
-
-func writeSkillVisibleToError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errInvalidSkillVisibleTo) {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeError(w, http.StatusInternalServerError, "failed to validate visible_to")
 }
 
 // skillViewer is who a request reads skills as.

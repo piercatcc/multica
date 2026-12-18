@@ -102,7 +102,6 @@ function renderThread(
         onReply={vi.fn().mockResolvedValue(true)}
         onEdit={vi.fn().mockResolvedValue(undefined)}
         onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
         onCopyLink={vi.fn()}
         onCreateSubIssue={canCreateSubIssue ? vi.fn() : undefined}
         onResolveToggle={resolvable ? vi.fn() : undefined}
@@ -132,7 +131,6 @@ describe("CommentCard — actions menu layout", () => {
 
     expect(await openMenuLayout(0)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       SEPARATOR,
       "Resolve thread",
@@ -151,7 +149,6 @@ describe("CommentCard — actions menu layout", () => {
     // Menus render in order: root first, then the reply.
     expect(await openMenuLayout(1)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       SEPARATOR,
       "Resolve thread with comment",
@@ -169,7 +166,6 @@ describe("CommentCard — actions menu layout", () => {
 
     expect(await openMenuLayout(0)).toEqual([
       "Reply",
-      "Add reaction",
       SEPARATOR,
       "Resolve thread",
       "Create sub-issue from here",
@@ -186,7 +182,6 @@ describe("CommentCard — actions menu layout", () => {
 
     expect(await openMenuLayout(0)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       SEPARATOR,
       "Resolve thread",
@@ -205,7 +200,6 @@ describe("CommentCard — actions menu layout", () => {
 
     expect(await openMenuLayout(0)).toEqual([
       "Reply",
-      "Add reaction",
       SEPARATOR,
       "Resolve thread",
       SEPARATOR,
@@ -219,7 +213,6 @@ describe("CommentCard — actions menu layout", () => {
 
     expect(await openMenuLayout(0)).toEqual([
       "Reply",
-      "Add reaction",
       SEPARATOR,
       "Create sub-issue from here",
       SEPARATOR,
@@ -241,7 +234,6 @@ describe("CommentCard — right-click", () => {
     const menu = await screen.findByRole("menu");
     expect(menuItems(menu)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       "Resolve thread",
       "Create sub-issue from here",
@@ -269,7 +261,6 @@ describe("CommentCard — menus opened inside a comment", () => {
     expect(scope.submenu?.label).toBe("Comment actions");
     expect(scope.submenu?.groups.flat().map((action) => action.label)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       "Resolve thread with comment",
       "Create sub-issue from here",
@@ -291,7 +282,6 @@ describe("CommentCard — pinning", () => {
 
     expect(await openMenuLayout(1)).toEqual([
       "Reply",
-      "Add reaction",
       "Edit",
       SEPARATOR,
       "Resolve thread with comment",

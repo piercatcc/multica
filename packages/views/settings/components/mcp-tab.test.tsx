@@ -525,7 +525,7 @@ describe("McpTab", () => {
     ).toBeNull();
     expect(screen.queryByRole("button", { name: /Remove server/ })).toBeNull();
     expect(
-      screen.getByText(/Only workspace owners and admins/),
+      screen.getByText("These settings are read-only."),
     ).toBeInTheDocument();
   });
 

@@ -99,9 +99,6 @@ export interface AutopilotCollaborator {
   created_at: string;
 }
 
-export interface AutopilotCollaboratorsResponse {
-  collaborators: AutopilotCollaborator[];
-}
 
 export interface AutopilotTrigger {
   id: string;
@@ -150,18 +147,6 @@ export interface AutopilotRun {
   created_at: string;
 }
 
-export interface AutopilotQuotaUsage {
-  action: "off" | "observe" | "enforce";
-  used: number | null;
-  reserved: number | null;
-  total: number | null;
-  limit: number | null;
-  reached: boolean | null;
-  period_start: string | null;
-  period_end: string | null;
-  reset_at: string | null;
-  blocked_counts: Record<string, number> | null;
-}
 
 export interface AutopilotSubscriberInput {
   user_type: "member";

@@ -55,10 +55,6 @@ vi.mock("../../navigation", () => ({
 }));
 vi.mock("../../common/actor-avatar", () => ({ ActorAvatar: () => null }));
 vi.mock("./provider-logo", () => ({ ProviderLogo: () => null }));
-vi.mock("./qoder-detail-page", () => ({
-  isQoderLocator: () => false,
-  QoderDetailPage: () => null,
-}));
 vi.mock("./runtime-list", () => ({
   buildWorkloadIndex: () => new Map(),
   RuntimeList: ({ runtimes }: { runtimes: AgentRuntime[] }) => (

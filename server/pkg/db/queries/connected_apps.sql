@@ -1,63 +1,3 @@
--- =====================
--- Connected Apps v2 (MUL-8516)
--- =====================
-
--- name: UpsertWorkspaceComposioConnection :one
--- Idempotent on (workspace_id, connected_account_id): a repeated callback for
--- the same account reactivates the row instead of inserting another.
-INSERT INTO workspace_composio_connection (
-    workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status
-) VALUES (
-    $1, $2, $3, $4, $5, $6, 'active'
-)
-ON CONFLICT (workspace_id, connected_account_id) DO UPDATE SET
-    toolkit_slug   = EXCLUDED.toolkit_slug,
-    auth_config_id = EXCLUDED.auth_config_id,
-    connected_by   = EXCLUDED.connected_by,
-    status         = 'active',
-    updated_at     = now()
-RETURNING *;
-
--- name: ListWorkspaceComposioConnections :many
--- Active and expired team accounts, newest first. Revoked rows are history.
-SELECT * FROM workspace_composio_connection
-WHERE workspace_id = $1 AND status <> 'revoked'
-ORDER BY connected_at DESC;
-
--- name: GetWorkspaceComposioConnection :one
-SELECT * FROM workspace_composio_connection
-WHERE id = $1 AND workspace_id = $2;
-
--- name: SetWorkspaceComposioConnectionStatus :exec
-UPDATE workspace_composio_connection
-SET status = $3, updated_at = now()
-WHERE id = $1 AND workspace_id = $2;
-
--- name: RevokeOtherWorkspaceComposioConnections :many
--- A workspace holds one team account per app: connecting again replaces the
--- previous account. Returns the replaced rows so their upstream grant can be
--- revoked.
-UPDATE workspace_composio_connection
-SET status = 'revoked', updated_at = now()
-WHERE workspace_id = $1 AND toolkit_slug = $2 AND id <> $3 AND status <> 'revoked'
-RETURNING *;
-
--- name: TouchWorkspaceComposioConnection :exec
-UPDATE workspace_composio_connection SET last_used_at = now()
-WHERE id = $1 AND workspace_id = $2;
-
--- name: TouchUserComposioConnection :exec
-UPDATE user_composio_connection SET last_used_at = now()
-WHERE id = $1 AND user_id = $2;
-
--- name: ListUserComposioConnectionsAnyStatus :many
--- A member's personal accounts in one workspace for the app list: active and
--- expired.
-SELECT * FROM user_composio_connection
-WHERE user_id = $1 AND status <> 'revoked'
-  AND (workspace_id = sqlc.arg('workspace_id')::uuid OR workspace_id IS NULL)
-ORDER BY (workspace_id IS NULL), connected_at DESC;
-
 -- name: ListAgentApps :many
 SELECT * FROM agent_app
 WHERE agent_id = $1
@@ -254,9 +194,9 @@ WHERE workspace_id = $1
 INSERT INTO app_tool_call (
     workspace_id, task_id, agent_id, issue_id, chat_session_id, triggered_by,
     account_scope, account_owner_user_id, toolkit_slug, tool_slug, action_class,
-    outcome, request_id, error, metered_period_start
+    outcome, request_id, error
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 );
 
 -- name: ListTeamAppToolCalls :many

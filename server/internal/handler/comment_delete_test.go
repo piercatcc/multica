@@ -164,9 +164,6 @@ func TestDeleteCommentWithRepliesLeavesTombstone(t *testing.T) {
 	testutil.Call(t, testHandler.UpdateComment, withURLParam(newRequest(http.MethodPut, "/api/comments/"+b, map[string]any{
 		"content": "resurrected",
 	}), "commentId", b)).Want(http.StatusNotFound)
-	testutil.Call(t, testHandler.AddReaction, withURLParam(newRequest(http.MethodPost, "/api/comments/"+b+"/reactions", map[string]any{
-		"emoji": "🎉",
-	}), "commentId", b)).Want(http.StatusNotFound)
 	testutil.Call(t, testHandler.ResolveComment, withURLParam(newRequest(http.MethodPost, "/api/comments/"+b+"/resolve", nil), "commentId", b)).
 		Want(http.StatusNotFound)
 
@@ -386,18 +383,6 @@ func TestCommentChildWritesWaitingOnDeleteDoNotLandOnTombstone(t *testing.T) {
 		leftovers string
 	}{
 		{
-			name: "reaction",
-			run: func(commentID, _ string) *httptest.ResponseRecorder {
-				w := httptest.NewRecorder()
-				h.AddReaction(w, withURLParam(newRequest(http.MethodPost, "/api/comments/"+commentID+"/reactions", map[string]any{
-					"emoji": "👍",
-				}), "commentId", commentID))
-				return w
-			},
-			wantCode:  http.StatusNotFound,
-			leftovers: `SELECT count(*) FROM comment_reaction WHERE comment_id = $1`,
-		},
-		{
 			name: "attachment upload",
 			run: func(commentID, issueID string) *httptest.ResponseRecorder {
 				var body bytes.Buffer
@@ -462,17 +447,6 @@ func TestCommentChildWritesWaitingOnDeleteDoNotLandOnTombstone(t *testing.T) {
 	if len(storage.deleted) != 1 {
 		t.Fatalf("refused upload cleaned up %v, want its one stored object", storage.deleted)
 	}
-}
-
-func TestRemoveReactionOnTombstoneIsNotFound(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	issueID := dbfx.Issue(t, "remove reaction on tombstone")
-	target := dbfx.Comment(t, issueID, "deleted", testutil.Cols{"deleted_at": testutil.Raw("now()"), "content": ""})
-	testutil.Call(t, testHandler.RemoveReaction, withURLParam(newRequest(http.MethodDelete, "/api/comments/"+target+"/reactions", map[string]any{
-		"emoji": "👍",
-	}), "commentId", target)).Want(http.StatusNotFound)
 }
 
 // A wakeup scheduled from a comment keeps firing after that comment is

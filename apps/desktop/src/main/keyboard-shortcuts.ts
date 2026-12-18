@@ -29,7 +29,7 @@ const ZOOM_MAX = 4.5;
  * Window shortcut outcomes tell the caller whether to continue, preventDefault,
  * or dispatch a renderer action. Prevent handled input from also firing the menu
  * accelerator. Handle zoom here for consistent keyboard-layout behavior.
- * open-settings, select-tab, and new-window actions route to a main window.
+ * open-settings and select-tab actions route to a main window.
  */
 export type ShortcutResult =
   | boolean
@@ -37,7 +37,6 @@ export type ShortcutResult =
   | "reopen-closed-tab"
   | "close-tab"
   | "open-settings"
-  | "new-window"
   | { action: "select-tab"; key: TabSelectionShortcutKey };
 
 export function handleAppShortcut(
@@ -110,13 +109,6 @@ export function handleAppShortcut(
     // Holding the chord must not queue one request per repeat.
     if (input.isAutoRepeat) return true;
     return "open-settings";
-  }
-
-  // Cmd/Ctrl + Shift + N → open another workspace in a new window. The
-  // renderer owns the workspace list, so main only forwards the request.
-  if (input.key.toLowerCase() === "n" && input.shift) {
-    if (input.isAutoRepeat) return true;
-    return "new-window";
   }
 
   // Cmd/Ctrl + T → open a new tab in the active workspace.

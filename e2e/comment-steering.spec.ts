@@ -50,7 +50,6 @@ for (const provider of ["codex", "pi"]) {
       );
 
       await page.addInitScript((token) => {
-        localStorage.setItem("multica_token", token!);
         localStorage.setItem("multica:chat:isOpen", "false");
       }, api.getToken());
       await page.setViewportSize({ width: 1440, height: 1000 });

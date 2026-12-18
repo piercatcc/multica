@@ -1,6 +1,5 @@
 /**
- * fileCard node schema and Markdown codec, without the React NodeView, so the
- * collaboration server can parse and serialize documents in Node.
+ * fileCard node schema and Markdown codec, independent of the React NodeView.
  *
  * Markdown serialization: `!file[filename](href)` — custom syntax that is
  * unambiguous (standard `[name](url)` is indistinguishable from regular links).

@@ -29,25 +29,6 @@ func TestMainRouterDoesNotExposeDiagnostics(t *testing.T) {
 	}
 }
 
-// With /metrics off, main.go leaves the *WecomMetrics nil. Assigning that
-// pointer straight into the adapter's interface field would produce an
-// interface that is not nil while the pointer inside it is, so the adapter's
-// own nil check would pass and the first counter call would panic — on the one
-// configuration nobody runs in staging.
-func TestNilWecomMetricsBecomesANilInterface(t *testing.T) {
-	var off *obsmetrics.WecomMetrics
-	if got := wecomMetricsOrNil(off); got != nil {
-		t.Fatal("a nil *WecomMetrics produced a non-nil interface; the adapter would call through a nil pointer")
-	}
-
-	on := obsmetrics.NewWecomMetrics()
-	got := wecomMetricsOrNil(on)
-	if got == nil {
-		t.Fatal("a real sink was dropped")
-	}
-	got.RecordAuthFailure() // must reach the counter, not a no-op
-}
-
 // A renamed route would silently drop out of the per-client split and be
 // counted as "other", or out of the per-daemon-version split altogether, so
 // every route either list names must still be served.

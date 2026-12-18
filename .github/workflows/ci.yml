@@ -33,7 +33,6 @@ jobs:
       pull-requests: read
     outputs:
       frontend: ${{ steps.decide.outputs.frontend }}
-      docs: ${{ steps.decide.outputs.docs }}
       backend: ${{ steps.decide.outputs.backend }}
       sqlc: ${{ steps.decide.outputs.sqlc }}
       runtime: ${{ steps.decide.outputs.runtime }}
@@ -99,8 +98,8 @@ jobs:
       - name: Verify generated SQL is up to date
         run: |
           make sqlc
-          git diff --exit-code -- server/pkg/db/generated server/ee
-          untracked="$(git ls-files --others --exclude-standard -- server/pkg/db/generated server/ee)"
+          git diff --exit-code -- server/pkg/db/generated
+          untracked="$(git ls-files --others --exclude-standard -- server/pkg/db/generated)"
           if [ -n "$untracked" ]; then
             printf 'Untracked generated SQL files:\n%s\n' "$untracked"
             exit 1
@@ -175,12 +174,7 @@ jobs:
             next-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}-
 
       - name: Build, type check, and lint
-        # Mobile lives in a parallel mobile-verify workflow (path-filtered
-        # to apps/mobile/** + packages/core/**) so it doesn't add
-        # ~50s of expo-lint + tsc to every web/desktop PR. Keep this
-        # filter in sync with the root package.json scripts, which also
-        # exclude @multica/mobile.
-        run: pnpm exec turbo build typecheck lint --filter='!@multica/docs' --filter='!@multica/mobile'
+        run: pnpm exec turbo build typecheck lint
 
       - name: Check frontend quality
         uses: ./.github/actions/frontend-quality
@@ -230,7 +224,7 @@ jobs:
         # job's responsibility -- frontend-build owns the `typecheck` task.
         # `test` reaches dependency sources through the hash-only
         # `^cache-inputs` edge (see turbo.json), so no `tsc` runs here.
-        run: pnpm exec turbo test --filter='!@multica/docs' --filter='!@multica/mobile' --filter='!@multica/views'
+        run: pnpm exec turbo test --filter='!@multica/views'
 
   # Split views across three runners. Most of the suite's cost is per file
   # (a fresh jsdom and module graph for each of ~830 files), so it divides
@@ -297,47 +291,6 @@ jobs:
       - name: Test views shard ${{ matrix.index }}/${{ matrix.total }}
         run: pnpm exec turbo test --filter='@multica/views' -- --shard=${{ matrix.index }}/${{ matrix.total }}
 
-  # The jobs above exclude docs because a per-PR `next build` of the docs site
-  # was too heavy (#1279). Its Vitest suite is not: it guards content such as
-  # unrendered CJK bold and finishes in seconds. It gets its own scope so a
-  # content-only PR runs it and an unrelated PR pays nothing, and installs only
-  # the docs package and its workspace dependencies so the job stays far off
-  # the frontend critical path.
-  docs-test:
-    needs: changes
-    if: ${{ needs.changes.outputs.docs == 'true' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6.1.0
-        with:
-          persist-credentials: false
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4.3.0
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v6.5.0
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - name: Install docs dependencies
-        run: pnpm install --frozen-lockfile --filter @multica/docs...
-
-      - name: Test docs
-        run: pnpm --filter @multica/docs test
-
-  # Playwright against a real API and a production web build. Three specs run
-  # here so far. The guest spec: a guest passes an API allowlist that no
-  # member-side test exercises, so a member component reused on a guest page
-  # can fail with 403 unnoticed (MUL-9873). The Inbox header spec: the Work
-  # panel's Inbox tabs shipped cut to their first letter in every language
-  # once already (MUL-9930). The rail labels spec: the Autopilots rail tile
-  # was cut to "Autop…" in most languages (MUL-9942). The rest of e2e/ runs
-  # locally through `make check`.
-  # The web app is served the way scripts/web-prod.mjs serves it: same-origin,
-  # with `next start` proxying /api and /ws to the API.
   e2e:
     needs: changes
     if: ${{ needs.changes.outputs.e2e == 'true' }}
@@ -360,8 +313,6 @@ jobs:
     env:
       DATABASE_URL: postgres://multica:multica@localhost:5432/multica?sslmode=disable
       APP_ENV: test
-      MULTICA_DEV_VERIFICATION_CODE: "888888"
-      RATE_LIMIT_AUTH: "1000"
       RATE_LIMIT_AUTH_VERIFY: "1000"
       PORT: "8080"
       FRONTEND_PORT: "3000"
@@ -369,8 +320,6 @@ jobs:
       MULTICA_APP_URL: http://localhost:3000
       PLAYWRIGHT_BASE_URL: http://localhost:3000
       NEXT_TELEMETRY_DISABLED: "1"
-      # With Docs off the palette never searches docs, so a guest's refused
-      # doc search would go unnoticed.
       FF_DOCS_V1: "true"
     steps:
       - name: Checkout
@@ -453,7 +402,7 @@ jobs:
       - name: Start the API and the web app
         run: |
           (cd server && nohup ./bin/server > "$RUNNER_TEMP/api.log" 2>&1 &)
-          (cd apps/web && PORT=3000 REMOTE_API_URL=http://localhost:8080 nohup node_modules/.bin/next start --port 3000 > "$RUNNER_TEMP/web.log" 2>&1 &)
+          (cd apps/web && PORT=3000 REMOTE_API_URL=http://localhost:8080 nohup node_modules/.bin/next start --hostname 127.0.0.1 --port 3000 > "$RUNNER_TEMP/web.log" 2>&1 &)
           for url in http://localhost:8080/health http://localhost:3000/; do
             for _ in $(seq 1 60); do
               curl -sf -o /dev/null "$url" && break
@@ -471,9 +420,9 @@ jobs:
         run: >-
           docker run --rm --network host --ipc host
           -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -w "$GITHUB_WORKSPACE"
-          -e CI -e DATABASE_URL -e PORT -e FRONTEND_ORIGIN -e PLAYWRIGHT_BASE_URL -e MULTICA_DEV_VERIFICATION_CODE
+          -e CI -e DATABASE_URL -e PORT -e FRONTEND_ORIGIN -e PLAYWRIGHT_BASE_URL
           "$IMAGE"
-          node_modules/.bin/playwright test e2e/guest.spec.ts e2e/inbox-section-header-locales.spec.ts e2e/app-rail-labels-locales.spec.ts e2e/issue-sidebar-settings.spec.ts e2e/project-mobile-header.spec.ts
+          node_modules/.bin/playwright test e2e/auth.spec.ts e2e/inbox-section-header-locales.spec.ts e2e/app-rail-labels-locales.spec.ts e2e/issue-sidebar-settings.spec.ts e2e/project-mobile-header.spec.ts
 
       - name: Upload logs and Playwright results
         if: ${{ failure() }}
@@ -488,7 +437,7 @@ jobs:
 
   # Preserve the aggregate check names while validating intentional skips.
   frontend:
-    needs: [changes, frontend-build, frontend-test, frontend-views-test, frontend-quality, docs-test, e2e]
+    needs: [changes, frontend-build, frontend-test, frontend-views-test, frontend-quality, e2e]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
@@ -498,7 +447,7 @@ jobs:
       - name: Check frontend job results
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
-          JOB_SCOPES: '{"frontend-build":"frontend","frontend-test":"frontend","frontend-views-test":"frontend","frontend-quality":"quality_only","docs-test":"docs","e2e":"e2e"}'
+          JOB_SCOPES: '{"frontend-build":"frontend","frontend-test":"frontend","frontend-views-test":"frontend","frontend-quality":"quality_only","e2e":"e2e"}'
         run: node scripts/ci-scope.mjs gate
 
   # The Go caches are handled explicitly here rather than through setup-go's
@@ -626,10 +575,6 @@ jobs:
 
       - name: Build
         run: cd server && go build -race ./...
-
-      # The open-source server, without the commercial packages in server/ee.
-      - name: Build without ee
-        run: cd server && go build -race -tags oss ./cmd/...
 
       # The `agentintegration` files execute real agent CLIs, so no CI job runs
       # them. Nothing compiled them either, which let them rot silently: a
@@ -1001,12 +946,6 @@ jobs:
             ${{ steps.gopaths.outputs.mod }}
             ${{ steps.gopaths.outputs.build }}
           key: go-windows-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('server/go.sum') }}
-
-      - name: Test Windows WeCom media streaming and plaintext cleanup
-        working-directory: server
-        # These tests need no database. Windows must prove private file access,
-        # streaming without buffered fallback, and cleanup after process exit.
-        run: go test ./internal/integrations/wecom -v -run '^(TestStreamingDecrypt|TestMediaTempFile|TestPeekFile|TestIngest|TestTheStreamingPath)' -count=1 -timeout=5m
 
       - name: Test Windows execution environments (internal/daemon/execenv)
         working-directory: server
@@ -1434,10 +1373,6 @@ jobs:
       - name: Test UI performance comparison runner
         run: bash scripts/perf-compare.test.sh
 
-      - name: Test fake Composio against the OpenAPI snapshot
-        # Every endpoint the Go client calls must answer in the shape the
-        # checked-in Composio v3.1 spec defines; fields it lacks fail here.
-        run: node --test scripts/fake-composio.test.mjs
 
       - name: Verify reserved-slugs.ts is up to date
         # Re-runs the generator and fails on any drift from the
@@ -1454,12 +1389,6 @@ jobs:
         run: |
           node scripts/generate-attachment-text-preview.mjs
           git diff --exit-code -- packages/views/editor/utils/text-preview-whitelist.generated.ts
-
-      - name: Setup Helm
-        uses: azure/setup-helm@v4.3.1
-
-      - name: Test Helm chart
-        run: bash scripts/helm-config.test.sh
 
       - name: Test backend entrypoint signals
         run: bash scripts/entrypoint.test.sh

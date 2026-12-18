@@ -169,6 +169,7 @@ describe("TeamPanel agent previews", () => {
     expect(working.queryByText("running agent 6")).not.toBeInTheDocument();
     await waitFor(() => expect(getIssue).toHaveBeenCalledTimes(5));
     expect(screen.getByRole("link", { name: /^All agents/ })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /^My agents/ })).not.toBeInTheDocument();
 
     fireEvent.click(working.getByRole("button", { name: "Show 95 more..." }));
     expect(working.getAllByRole("link")).toHaveLength(100);

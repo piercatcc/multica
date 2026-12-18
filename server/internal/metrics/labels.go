@@ -20,7 +20,6 @@ const (
 	// PR3 labels (funnel / community / commercial).
 	labelSignupSource = "signup_source"
 	labelPlatform     = "platform"
-	labelPath         = "path"
 	labelCadence      = "cadence"
 	labelTriggerKind  = "trigger_kind"
 	labelReason       = "reason"
@@ -36,8 +35,6 @@ const (
 	labelOutcome      = "outcome"
 	labelStage        = "stage"
 	labelClaimPath    = "claim_path"
-	labelPlan         = "plan"
-	labelInterval     = "interval"
 
 	labelDaemonVersion = "daemon_version"
 	labelFlushTier     = "flush_tier"
@@ -79,54 +76,32 @@ var businessMetricLabels = map[string][]string{
 	"multica_daemon_http_heartbeat_runtimes":           {labelReason},
 
 	// PR3 funnel / community / commercial.
-	"multica_signup_total":                             {labelSignupSource},
-	"multica_workspace_created_total":                  {labelSource},
-	"multica_team_invite_sent_total":                   {},
-	"multica_team_invite_accepted_total":               {},
-	"multica_onboarding_started_total":                 {labelPlatform},
-	"multica_onboarding_questionnaire_submitted_total": {},
-	"multica_onboarding_source_submitted_total":        {},
-	"multica_onboarding_completed_total":               {labelPath},
-	"multica_cloud_waitlist_joined_total":              {},
-	"multica_issue_created_total":                      {labelSource, labelPlatform},
-	"multica_chat_message_sent_total":                  {labelPlatform},
-	"multica_agent_created_total":                      {labelRuntimeMode, labelSource},
-	"multica_squad_created_total":                      {},
-	"multica_autopilot_created_total":                  {labelCadence},
-	"multica_issue_executed_total":                     {labelSource},
-	"multica_runtime_registered_total":                 {labelRuntimeMode, labelProvider},
-	"multica_runtime_ready_total":                      {labelRuntimeMode, labelProvider},
-	"multica_runtime_ready_seconds":                    {labelRuntimeMode, labelProvider},
-	"multica_runtime_failed_total":                     {labelRuntimeMode, labelProvider, labelFailureReason, labelRecoverable},
-	"multica_runtime_offline_total":                    {labelRuntimeMode, labelProvider},
-	"multica_runtime_gc_skipped_total":                 {labelReason},
-	"multica_daemon_ws_message_received_total":         {labelKind},
-	"multica_autopilot_run_started_total":              {labelCadence, labelTriggerKind},
-	"multica_autopilot_run_terminal_total":             {labelCadence, labelTriggerKind, labelTerminalStatus},
-	"multica_autopilot_run_skipped_total":              {labelCadence, labelReason},
-	"multica_webhook_delivery_total":                   {labelProvider, labelStatus},
-	"multica_webhook_rate_limited_total":               {labelGate},
-	"multica_email_rate_limited_total":                 {labelAction, labelGate},
-	"multica_github_event_received_total":              {labelEventKind, labelAction},
-	"multica_github_pr_review_total":                   {labelResult},
-	"multica_cloudruntime_request_total":               {labelOp, labelStatus},
-	"multica_cloudruntime_request_duration_seconds":    {labelOp},
-	"multica_feedback_submitted_total":                 {labelKind, labelPlatform},
-	"multica_contact_sales_submitted_total":            {labelSource},
-	"multica_chat_output_local_path_total":             {labelKind},
-	"multica_entitlement_cache_total":                  {labelOutcome},
-	"multica_entitlement_refresh_total":                {labelOutcome},
-	"multica_entitlement_refresh_duration_seconds":     {labelOutcome},
-	"multica_entitlement_decision_total":               {labelGate, labelAction, labelReason},
-	"multica_entitlement_version_regression_total":     {},
-	"multica_autopilot_quota_decision_total":           {labelAction, labelSource, labelResult},
-	"multica_storage_quota_sum_total":                  {labelSource, labelResult},
-	"multica_storage_quota_sum_duration_seconds":       {labelSource},
-	"multica_storage_quota_decision_total":             {labelAction, labelSource, labelResult},
-	"multica_api_rate_limit_decision_total":            {labelKind, labelResult},
-	"multica_billing_trial_started_total":              {labelSource},
-	"multica_billing_checkout_started_total":           {labelKind, labelPlan, labelInterval},
-	"multica_billing_checkout_completed_total":         {labelKind, labelPlan, labelInterval},
+	"multica_signup_total":                          {labelSignupSource},
+	"multica_workspace_created_total":               {labelSource},
+	"multica_issue_created_total":                   {labelSource, labelPlatform},
+	"multica_chat_message_sent_total":               {labelPlatform},
+	"multica_agent_created_total":                   {labelRuntimeMode, labelSource},
+	"multica_squad_created_total":                   {},
+	"multica_autopilot_created_total":               {labelCadence},
+	"multica_issue_executed_total":                  {labelSource},
+	"multica_runtime_registered_total":              {labelRuntimeMode, labelProvider},
+	"multica_runtime_ready_total":                   {labelRuntimeMode, labelProvider},
+	"multica_runtime_ready_seconds":                 {labelRuntimeMode, labelProvider},
+	"multica_runtime_failed_total":                  {labelRuntimeMode, labelProvider, labelFailureReason, labelRecoverable},
+	"multica_runtime_offline_total":                 {labelRuntimeMode, labelProvider},
+	"multica_runtime_gc_skipped_total":              {labelReason},
+	"multica_daemon_ws_message_received_total":      {labelKind},
+	"multica_autopilot_run_started_total":           {labelCadence, labelTriggerKind},
+	"multica_autopilot_run_terminal_total":          {labelCadence, labelTriggerKind, labelTerminalStatus},
+	"multica_autopilot_run_skipped_total":           {labelCadence, labelReason},
+	"multica_webhook_delivery_total":                {labelProvider, labelStatus},
+	"multica_webhook_rate_limited_total":            {labelGate},
+	"multica_github_event_received_total":           {labelEventKind, labelAction},
+	"multica_github_pr_review_total":                {labelResult},
+	"multica_cloudruntime_request_total":            {labelOp, labelStatus},
+	"multica_cloudruntime_request_duration_seconds": {labelOp},
+	"multica_chat_output_local_path_total":          {labelKind},
+	"multica_api_rate_limit_decision_total":         {labelKind, labelResult},
 }
 
 var forbiddenMetricLabels = map[string]struct{}{

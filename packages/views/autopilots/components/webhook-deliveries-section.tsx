@@ -377,7 +377,6 @@ function useDeliveryIgnoreReason(delivery: WebhookDelivery): string | null {
     case "trigger_disabled": return t(($) => $.deliveries.ignore.trigger_disabled);
     case "autopilot_paused": return t(($) => $.deliveries.ignore.autopilot_paused);
     case "autopilot_archived": return t(($) => $.deliveries.ignore.autopilot_archived);
-    case "quota_exceeded": return t(($) => $.deliveries.ignore.quota_exceeded);
     default: return code;
   }
 }

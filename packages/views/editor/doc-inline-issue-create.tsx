@@ -148,7 +148,7 @@ export interface DocIssueCreateConfig {
  *   2. Text-selection trigger invoked by `EditorBubbleMenu`
  *
  * Guarantees at most one popover is open at a time, maps positions across
- * concurrent Yjs transactions while the popover or full modal is open, and
+ * editor transactions while the popover or full modal is open, and
  * keeps the text selection visually highlighted while focus lives inside the
  * popover input.
  */
@@ -172,7 +172,7 @@ export function DocInlineIssueCreate({
   const triggerBtnRef = useRef<HTMLButtonElement>(null);
   const flashCleanupRef = useRef<(() => void) | null>(null);
   // Tracks live-mapped positions for either the active inline popover OR an
-  // escalated CreateIssueDialog so concurrent Yjs edits don't misplace write-back.
+  // escalated CreateIssueDialog so subsequent edits don't misplace write-back.
   const trackedRef = useRef<ActiveCreateSession | null>(null);
   const handedOffRef = useRef(false);
   const sessionOpenRef = useRef(false);
@@ -261,8 +261,8 @@ export function DocInlineIssueCreate({
     };
   }, [editor, containerRef]);
 
-  // Keep tracked positions mapped across concurrent transactions (Yjs / typing).
-  // If a collaborator deletes the tracked task item or selection outright, drop
+  // Keep tracked positions mapped across editor transactions.
+  // If an edit removes the tracked task item or selection outright, drop
   // the target rather than letting it drift onto a sibling row.
   useEffect(() => {
     const onTransaction = ({

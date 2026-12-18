@@ -16,18 +16,15 @@ import {
   Check,
   ChevronRight,
   Eye,
-  Globe,
   Laptop,
   Loader2,
   UserRound,
 } from "@multica/ui/icons";
-import { useQuery } from "@tanstack/react-query";
 import { useReducedMotion } from "@multica/core/appearance";
 import { Card, CardContent } from "@multica/ui/components/ui/card";
 import { UI_INDICATOR_SPRING } from "@multica/ui/lib/motion";
 import { cn } from "@multica/ui/lib/utils";
 import { useCurrentWorkspace } from "@multica/core/paths";
-import { memberListOptions } from "@multica/core/workspace/queries";
 import { WorkspaceAvatar } from "../../workspace/workspace-avatar";
 import { useT } from "../../i18n";
 
@@ -40,7 +37,6 @@ export type SettingsSaveStatus = "idle" | "saving" | "saved" | "error";
  */
 export type SettingsScope =
   | "account"
-  | "all-workspaces"
   | "device"
   | "device-workspace"
   | "workspace"
@@ -59,16 +55,14 @@ export function SettingsScopeBadge({ scope }: { scope: SettingsScope }) {
   if (scope === "workspace" || scope === "workspace-only" || scope === "device-workspace") {
     return <WorkspaceScopeBadge scope={scope} />;
   }
-  const Icon = scope === "account" ? UserRound : scope === "all-workspaces" ? Globe : Laptop;
+  const Icon = scope === "account" ? UserRound : Laptop;
   return (
     <span data-slot="settings-scope" className={SCOPE_BADGE_CLASS}>
       <Icon aria-hidden="true" className="size-3" />
       <span className="truncate">
         {scope === "account"
           ? t(($) => $.layout.scope.account)
-          : scope === "all-workspaces"
-            ? t(($) => $.layout.scope.all_workspaces)
-            : t(($) => $.layout.scope.device)}
+          : t(($) => $.layout.scope.device)}
       </span>
     </span>
   );
@@ -417,21 +411,8 @@ export function SettingsViewTabs<T extends string>({
   );
 }
 
-/**
- * The one read-only explanation for workspace pages a member can see but not
- * change. It names who can make the change so the next step is obvious.
- */
-export function SettingsReadOnlyNotice({ wsId }: { wsId: string }) {
+export function SettingsReadOnlyNotice() {
   const { t } = useT("settings");
-  const { data: members = [] } = useQuery({
-    ...memberListOptions(wsId),
-    enabled: !!wsId,
-  });
-  const managers = members
-    .filter((member) => member.role === "owner" || member.role === "admin")
-    .map((member) => member.name)
-    .filter(Boolean)
-    .slice(0, 3);
   return (
     <div
       role="note"
@@ -441,11 +422,7 @@ export function SettingsReadOnlyNotice({ wsId }: { wsId: string }) {
       <div className="min-w-0">
         <p className="font-medium">{t(($) => $.layout.read_only.title)}</p>
         <p className="mt-0.5 text-caption leading-5 text-muted-foreground">
-          {managers.length > 0
-            ? t(($) => $.layout.read_only.contact, {
-                names: managers.join(t(($) => $.layout.read_only.separator)),
-              })
-            : t(($) => $.layout.read_only.description)}
+          {t(($) => $.layout.read_only.description)}
         </p>
       </div>
     </div>

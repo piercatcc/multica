@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { BarChart3, RefreshCw } from "@multica/ui/icons";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { IconButton } from "@multica/ui/components/common/icon-button";
@@ -14,11 +14,8 @@ import {
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useFeatureEnabled } from "@multica/core/config";
 import {
-  BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG,
   DASHBOARD_HISTORY_365D_FLAG,
 } from "@multica/core/feature-flags";
-import { workspaceSubscriptionPricesOptions } from "@multica/core/billing";
-import { useWorkspacePaths } from "@multica/core/paths";
 import type { Agent, Squad } from "@multica/core/types";
 import { agentListOptions, squadListOptions } from "@multica/core/workspace/queries";
 import { projectListOptions } from "@multica/core/projects/queries";
@@ -33,9 +30,7 @@ import {
   dashboardFailuresDailyOptions,
   dashboardFailuresByAgentOptions,
   dashboardFailuresBySquadOptions,
-  useDashboardHistoryLimit,
 } from "@multica/core/dashboard";
-import { toast } from "sonner";
 import { useCustomPricingStore } from "@multica/core/runtimes/custom-pricing-store";
 import { useViewingTimezone } from "../../common/use-viewing-timezone";
 import { CollectionPageState } from "../../layout/collection-page";
@@ -85,12 +80,6 @@ import { ProjectFilter, SquadFilter, TimeRangeFilter } from "./dashboard-filters
 import { UsageTrendCard } from "./usage-trend-card";
 import { Leaderboard, type LeaderboardGroupBy } from "./leaderboard";
 import { ErrorsTab } from "./errors-tab";
-import {
-  earliestReadableDay,
-  effectiveRange,
-  isRangeAllowed,
-  planForRange,
-} from "../history-range";
 import { dashboardTimeRanges } from "./dashboard-shared";
 
 // Stable references — `data ?? []` would create a new empty array on
@@ -182,49 +171,9 @@ export function DashboardPage() {
   const viewTZ = useViewingTimezone();
   const navigation = useNavigation();
   const locales = i18n.resolvedLanguage ?? i18n.language;
-  // What the reader picked. The page reads `days`, the longest range the plan
-  // covers up to that pick (MUL-9490), derived rather than written back so an
-  // upgrade restores the pick.
   const [selectedDays, setSelectedDays] = useState<TimeRange>(30);
-  const history = useDashboardHistoryLimit(wsId);
   const ranges = dashboardTimeRanges(useFeatureEnabled(DASHBOARD_HISTORY_365D_FLAG, false));
-  const days = effectiveRange(selectedDays, history.maxDays, ranges);
-  // Every dashboard query waits for the limit and is keyed on it.
-  const historyLimit = history.ready ? history.maxDays : undefined;
-  const billingEnabled = useFeatureEnabled(BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG, false);
-  const workspacePaths = useWorkspacePaths();
-  const viewPlans = () =>
-    navigation.push(`${workspacePaths.settings()}?tab=billing&from=dashboard_history_days`);
-  // Plan labels on locked ranges come from the limits Cloud enforces; prices
-  // are read only once a range is actually locked.
-  const hasLockedRange = ranges.some((r) => !isRangeAllowed(r.days, history.maxDays));
-  const { data: prices } = useQuery({
-    ...workspaceSubscriptionPricesOptions(wsId),
-    enabled: billingEnabled && hasLockedRange && wsId.length > 0,
-  });
-  const planLimits = prices?.planLimits ?? null;
-
-  // A limit that tightens while the page is open (a trial ending, a
-  // downgrade) moves the page to a shorter range. Say so once, rather than
-  // letting the range change silently.
-  const previousMaxDays = useRef<number | null | undefined>(undefined);
-  useEffect(() => {
-    const previous = previousMaxDays.current;
-    previousMaxDays.current = history.ready ? history.maxDays : undefined;
-    if (!history.ready || previous === undefined || history.maxDays === null) return;
-    const tightened = previous === null || history.maxDays < previous;
-    if (!tightened || isRangeAllowed(selectedDays, history.maxDays)) return;
-    const message = t(($) => $.history_limit.fell_back, { days: history.maxDays });
-    if (billingEnabled) {
-      toast(message, {
-        action: { label: t(($) => $.history_limit.view_plans), onClick: viewPlans },
-      });
-    } else {
-      toast(message);
-    }
-    // Only a change in the limit announces anything.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [history.ready, history.maxDays]);
+  const days = ranges.some((range) => range.days === selectedDays) ? selectedDays : 30;
   const [projectValue, setProjectValue] = useState<string>(ALL_PROJECTS);
   const [squadValue, setSquadValue] = useState<string>(ALL_SQUADS);
   const [leaderboardGroupBy, setLeaderboardGroupBy] =
@@ -282,7 +231,6 @@ export function DashboardPage() {
       chartFetchDays,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -292,7 +240,6 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -302,12 +249,10 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
     enabled:
       !!wsId &&
-      historyLimit !== undefined &&
       squadFilterParam === null,
   });
   const runTimeQuery = useQuery(
@@ -316,7 +261,6 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -326,12 +270,10 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
     enabled:
       !!wsId &&
-      historyLimit !== undefined &&
       squadFilterParam === null,
   });
   const runTimeDailyQuery = useQuery(
@@ -340,7 +282,6 @@ export function DashboardPage() {
       chartFetchDays,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -350,7 +291,6 @@ export function DashboardPage() {
       chartFetchDays,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -360,7 +300,6 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
   );
@@ -370,12 +309,10 @@ export function DashboardPage() {
       days,
       projectId,
       viewTZ,
-      historyLimit,
       squadFilterParam,
     ),
     enabled:
       !!wsId &&
-      historyLimit !== undefined &&
       squadFilterParam === null,
   });
 
@@ -444,13 +381,12 @@ export function DashboardPage() {
   // two failure rollups, and a workspace with spend but no failures is not an
   // empty dashboard.
   const usageLoading =
-    !history.ready ||
     dailyQuery.isLoading ||
     byAgentQuery.isLoading ||
     runTimeQuery.isLoading ||
     runTimeDailyQuery.isLoading;
   const errorsLoading =
-    !history.ready || failuresDailyQuery.isLoading || failuresByAgentQuery.isLoading;
+    failuresDailyQuery.isLoading || failuresByAgentQuery.isLoading;
 
   const usageHasNoData =
     !usageLoading &&
@@ -538,30 +474,23 @@ export function DashboardPage() {
   // instead of being dropped (MUL-2382 weekly window scoping). Week
   // boundaries follow the viewer's timezone.
   //
-  // Under a plan limit the leftmost week can start before the first day the
-  // plan covers; the server returns nothing for those days, and the week is
-  // marked partial so the short bar is not read as a dip.
-  const earliestDay = useMemo(
-    () => earliestReadableDay(todayIso(viewTZ), history.maxDays, addDaysIso),
-    [viewTZ, history.maxDays],
-  );
   const weekly = useMemo(
-    () => aggregateByWeek(dailyUsage, viewTZ, weekCount, earliestDay),
-    [dailyUsage, viewTZ, weekCount, earliestDay],
+    () => aggregateByWeek(dailyUsage, viewTZ, weekCount),
+    [dailyUsage, viewTZ, weekCount],
   );
   const weeklyCost = weekly.weeklyCostStack;
   const weeklyTokens = weekly.weeklyTokens;
   const weeklyTime = useMemo(
-    () => aggregateWeeklyTime(runTimeDailyRows, viewTZ, weekCount, earliestDay),
-    [runTimeDailyRows, viewTZ, weekCount, earliestDay],
+    () => aggregateWeeklyTime(runTimeDailyRows, viewTZ, weekCount),
+    [runTimeDailyRows, viewTZ, weekCount],
   );
   const weeklyTasks = useMemo(
-    () => aggregateWeeklyTasks(runTimeDailyRows, viewTZ, weekCount, earliestDay),
-    [runTimeDailyRows, viewTZ, weekCount, earliestDay],
+    () => aggregateWeeklyTasks(runTimeDailyRows, viewTZ, weekCount),
+    [runTimeDailyRows, viewTZ, weekCount],
   );
   const weeklyErrors = useMemo(
-    () => aggregateWeeklyErrors(failureDailyRows, viewTZ, weekCount, earliestDay),
-    [failureDailyRows, viewTZ, weekCount, earliestDay],
+    () => aggregateWeeklyErrors(failureDailyRows, viewTZ, weekCount),
+    [failureDailyRows, viewTZ, weekCount],
   );
   const agentTokenRows = useMemo(
     () => aggregateAgentTokens(byAgentUsage),
@@ -679,9 +608,6 @@ export function DashboardPage() {
           <TimeRangeFilter
             days={days}
             onChange={setSelectedDays}
-            maxDays={history.maxDays}
-            planForDays={(range) => planForRange(range, planLimits)}
-            onViewPlans={billingEnabled ? viewPlans : null}
             ranges={ranges}
           />
           <ProjectFilter

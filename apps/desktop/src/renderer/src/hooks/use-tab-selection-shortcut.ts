@@ -1,7 +1,6 @@
 import { useEffect } from "react";
 import type { TabSelectionShortcutKey } from "../../../shared/main-renderer-messages";
 import { useTabStore } from "@/stores/tab-store";
-import { useWindowOverlayStore } from "@/stores/window-overlay-store";
 
 /**
  * Select a product tab using browser numbering semantics:
@@ -14,7 +13,6 @@ import { useWindowOverlayStore } from "@/stores/window-overlay-store";
  * own history and memento.
  */
 export function selectTabByShortcut(key: TabSelectionShortcutKey): void {
-  if (useWindowOverlayStore.getState().overlay) return;
 
   const store = useTabStore.getState();
   const slug = store.activeWorkspaceSlug;

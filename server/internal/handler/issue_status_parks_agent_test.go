@@ -17,26 +17,14 @@ import (
 func TestNewWorkspaceSeedsBacklogAutoStartWhileLegacyKeepsParked(t *testing.T) {
 	ctx := context.Background()
 
-	// Create a brand-new workspace via HTTP handler: backlog defaults to auto-start.
-	slug := fmt.Sprintf("parks-ws-%d", time.Now().UnixNano())
-	req := newRequest(http.MethodPost, "/api/workspaces", map[string]any{
-		"name": "Parks Workspace",
-		"slug": slug,
-	})
-	w := httptest.NewRecorder()
-	testHandler.CreateWorkspace(w, req)
-	if w.Code != http.StatusCreated {
-		t.Fatalf("CreateWorkspace: got %d (%s)", w.Code, w.Body.String())
+	newWorkspace, err := testHandler.EnsurePersonalWorkspace(ctx, personalAccountFixture(t))
+	if err != nil {
+		t.Fatal(err)
 	}
-	var created WorkspaceResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
-		t.Fatalf("decode workspace: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, created.ID)
-	})
-
-	newWSID := parseUUID(created.ID)
+	newWSID := newWorkspace.ID
+	dbfx.Cleanup(t, `DELETE FROM workspace WHERE id=$1`, newWSID)
+	dbfx.Cleanup(t, `DELETE FROM member WHERE workspace_id=$1`, newWSID)
+	dbfx.Cleanup(t, `DELETE FROM issue_status WHERE workspace_id=$1`, newWSID)
 	if issuestatus.IsParked(ctx, testHandler.Queries, newWSID, "backlog") {
 		t.Fatalf("new workspace backlog should default to auto-start (parks_agent=false)")
 	}

@@ -31,9 +31,7 @@ export function DeleteViewDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>{t(($) => $.views.delete_title)}</AlertDialogTitle>
           <AlertDialogDescription className="break-words">
-            {view?.visibility === "workspace"
-              ? t(($) => $.views.delete_description_shared, { name: view.name })
-              : t(($) => $.views.delete_description, { name: view?.name ?? "" })}
+            {t(($) => $.views.delete_description, { name: view?.name ?? "" })}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>

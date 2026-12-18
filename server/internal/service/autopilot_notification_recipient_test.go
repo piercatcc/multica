@@ -4,24 +4,28 @@ import (
 	"context"
 	"testing"
 
-	"github.com/multica-ai/multica/server/internal/entitlement"
+	"github.com/multica-ai/multica/server/internal/util"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 func TestResolveAutopilotNotificationRecipientRejectsFormerMember(t *testing.T) {
-	fixture := newAutopilotQuotaFixture(t, entitlement.ActionOff, 1)
+	pool := newResolveOriginatorPool(t)
+	queries := db.New(pool)
+	workspaceID, publisherID, agentID, _ := seedAttributionFixture(t, pool)
+	autopilotID, _ := seedRunOnlyAutopilot(t, pool, workspaceID, agentID, publisherID)
 	ctx := context.Background()
-	autopilot, err := fixture.queries.GetAutopilot(ctx, fixture.autopilotID)
+	autopilot, err := queries.GetAutopilot(ctx, util.MustParseUUID(autopilotID))
 	if err != nil {
 		t.Fatalf("load autopilot: %v", err)
 	}
-	if _, err := fixture.pool.Exec(ctx, `
+	if _, err := pool.Exec(ctx, `
 		DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`,
-		fixture.workspaceID, fixture.publisherID,
+		workspaceID, publisherID,
 	); err != nil {
 		t.Fatalf("remove autopilot creator from workspace: %v", err)
 	}
 
-	recipient, ok, err := ResolveAutopilotNotificationRecipient(ctx, fixture.queries, autopilot)
+	recipient, ok, err := ResolveAutopilotNotificationRecipient(ctx, queries, autopilot)
 	if err != nil {
 		t.Fatalf("resolve former member: %v", err)
 	}

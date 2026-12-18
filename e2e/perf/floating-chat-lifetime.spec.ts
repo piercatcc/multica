@@ -50,7 +50,7 @@ test("closing floating chat releases its list and preserves the live composer", 
       case "/api/config": return { feature_flags: {}, allow_signup: true };
       case "/api/me": return {
         id: userId, name: "Fixture User", email: "fixture@example.test", avatar_url: null,
-        language: "en", onboarded_at: timestamp, onboarding_questionnaire: { source: "other" },
+        language: "en",
         created_at: timestamp, updated_at: timestamp,
       };
       case "/api/workspaces": return [{
@@ -100,7 +100,7 @@ test("closing floating chat releases its list and preserves the live composer", 
       }];
       case "/api/skills": case "/api/autopilots":
       case "/api/runtimes": case "/api/squads": case "/api/agent-task-snapshot":
-      case "/api/invitations": case "/api/inbox": case "/api/inbox/unread-summary":
+      case "/api/inbox": case "/api/inbox/unread-summary":
       case "/api/pins": case "/api/chat/pending-tasks": case "/api/assignee-frequency":
       case "/api/issue-views": case "/api/issue-wakeup-summaries":
       case "/api/agent-run-counts": case "/api/agent-activity-30d":

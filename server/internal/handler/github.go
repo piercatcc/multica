@@ -29,7 +29,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/integrations/ghsnapshot"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/middleware"
-	"github.com/multica-ai/multica/server/internal/qoderruntime"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -970,33 +969,20 @@ func revokeGitHubInstallationToken(client *http.Client, token string) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, githubAPIResponseLimit))
 }
 
-// ── Qoder repository credentials from the workspace GitHub App ─────────────
+var errGitHubAppNotCovered = errors.New("GitHub App installation does not cover the repository")
+var errGitHubAppPermissions = errors.New("workspace GitHub App lacks repository write permissions")
 
-// issueQoderRepositoryToken mints a short-lived installation token bound to
-// one repository through a GitHub App installation the workspace connected.
-// It backs the Qoder bridge's credential fallback: repositories covered by
-// the installation need no hand-entered PAT. The caller must supply lowercase
-// owner/repo of the canonical repository URL; a token that comes back scoped
-// to anything else is refused. qoderruntime.ErrGitHubAppNotCovered reports
-// that no bound installation authorizes the repository.
-func (h *Handler) issueQoderRepositoryToken(ctx context.Context, workspaceID, owner, repo string) (string, int64, error) {
-	return h.issueRepositoryToken(ctx, workspaceID, owner, repo, qoderTokenOptionalPermissions)
-}
-
-// issueRepositoryToken backs issueQoderRepositoryToken and the Managed Bot
-// single-repository path; optional names the permissions passed on when the
-// installation grants them.
 func (h *Handler) issueRepositoryToken(ctx context.Context, workspaceID, owner, repo string, optional map[string]string) (string, int64, error) {
 	ws, err := parseStrictUUID(workspaceID)
 	if err != nil {
-		return "", 0, qoderruntime.ErrGitHubAppNotCovered
+		return "", 0, errGitHubAppNotCovered
 	}
 	appJWT, err := signGitHubAppJWT(time.Now())
 	if err != nil {
 		return "", 0, fmt.Errorf("sign GitHub App JWT: %w", err)
 	}
 	if appJWT == "" {
-		return "", 0, qoderruntime.ErrGitHubAppNotCovered
+		return "", 0, errGitHubAppNotCovered
 	}
 	installations, err := h.Queries.ListGitHubInstallationsByWorkspace(ctx, ws)
 	if err != nil {
@@ -1014,11 +1000,11 @@ func (h *Handler) issueRepositoryToken(ctx context.Context, workspaceID, owner, 
 			continue
 		}
 		if errors.Is(err, errGitHubAppPermissionsNotGranted) {
-			return "", 0, qoderruntime.ErrGitHubAppPermissions
+			return "", 0, errGitHubAppPermissions
 		}
 		return "", 0, err
 	}
-	return "", 0, qoderruntime.ErrGitHubAppNotCovered
+	return "", 0, errGitHubAppNotCovered
 }
 
 // errGitHubRepositoryNotCovered marks a 4xx refusal from the access-token
@@ -1037,11 +1023,9 @@ var errGitHubAppPermissionsNotGranted = errors.New("github app installation has 
 // permission at the level the installation grants, capped at that ceiling.
 // Issues write lets agents comment on and close issues; the CI permissions
 // let Managed Bot agents see why their pull request's checks failed, and
-// Actions write also lets them re-run or cancel workflow runs. The Qoder
-// bridge keeps the issues-only set.
+// Actions write also lets them re-run or cancel workflow runs.
 var (
 	repositoryTokenPermissions           = map[string]string{"contents": "write", "pull_requests": "write", "metadata": "read"}
-	qoderTokenOptionalPermissions        = map[string]string{"issues": "write"}
 	managedAgentTokenOptionalPermissions = map[string]string{"issues": "write", "actions": "write", "checks": "read", "statuses": "read"}
 )
 

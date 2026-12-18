@@ -51,16 +51,13 @@ person using their own or an unowned agent).
   personal docs or you are replying in their private doc or 1-on-1 chat.
 - Never quote or copy content from a `private` doc into a shared issue, team
   doc, or public channel unless the user explicitly asks you to publish it.
-- When neither `--folder`/`--parent` nor `--visibility` is given, the server
+- When no folder is given, the server
   defaults new docs and folders to `private` (owned by the triggering user)
   during 1-on-1 chats and private doc discussions, and to `workspace` in
   issues, workspace docs, and autopilots.
-- Pass `--visibility private` explicitly to create a personal doc/folder from a
-  shared issue or workspace doc, or `--visibility workspace` (or a workspace
-  `--folder`) when the user explicitly asks for a team doc from a 1-on-1 chat
-  (placing an item inside a folder always inherits that folder's visibility).
-- Changing visibility between `private` and `workspace` is human-only (`403`
-  for agent credentials); moving within the same scope works normally.
+- New items in a folder inherit its access rules. Moving an existing doc or
+  folder preserves its owner and visibility. Choose a destination with the
+  same access rules, or move it to the top level.
 
 ## Write
 

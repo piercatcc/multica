@@ -3,13 +3,11 @@ import { parseWorkspaceSlug } from "./workspace-window";
 export const APP_CONNECT_CALLBACK_CHANNEL = "apps:connect-callback";
 
 const APP_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,127}$/i;
-const CONNECT_FAILED = "composio_connect_failed";
-const FEATURE_LOCKED_CODE = "feature_locked";
+const CONNECT_FAILED = "app_connect_failed";
 
 export interface AppConnectDeepLink {
   kind: "connected" | "error";
   appSlug: string | null;
-  reason: typeof FEATURE_LOCKED_CODE | null;
   returnTo: string | null;
   workspaceSlug: string | null;
 }
@@ -57,19 +55,14 @@ export function parseAppConnectDeepLink(
     const connectError =
       link.searchParams.get("app_connect_error")?.trim() ?? "";
     const genericError = link.searchParams.get("error")?.trim() ?? "";
-    const rawReason =
-      link.searchParams.get("app_connect_error_reason")?.trim() ?? "";
     const rawReturnTo = link.searchParams.get("return_to") ?? "";
     const returnTo = isSafeReturnPath(rawReturnTo) ? rawReturnTo : null;
     const workspaceSlug = extractWorkspaceSlug(returnTo);
-    const reason =
-      rawReason === FEATURE_LOCKED_CODE ? FEATURE_LOCKED_CODE : null;
 
     if (APP_SLUG_PATTERN.test(connected)) {
       return {
         kind: "connected",
         appSlug: connected.toLowerCase(),
-        reason: null,
         returnTo,
         workspaceSlug,
       };
@@ -79,7 +72,6 @@ export function parseAppConnectDeepLink(
       return {
         kind: "error",
         appSlug: connectError.toLowerCase(),
-        reason,
         returnTo,
         workspaceSlug,
       };
@@ -89,7 +81,6 @@ export function parseAppConnectDeepLink(
       return {
         kind: "error",
         appSlug: null,
-        reason,
         returnTo,
         workspaceSlug,
       };

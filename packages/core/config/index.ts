@@ -12,8 +12,6 @@ interface ConfigState {
   // (CloudFront signing enabled server-side). Renderers must not treat a raw
   // storage URL on that domain as a loadable media source (MUL-3254).
   cdnSigned: boolean;
-  allowSignup: boolean;
-  googleClientId: string;
   // Explicit self-host opt-in for RFC 1918 IPv4 CLI callback hosts. Defaults
   // to false so only loopback hosts (localhost, 127.0.0.1, [::1]) are accepted.
   allowPrivateCliCallback: boolean;
@@ -21,10 +19,6 @@ interface ConfigState {
   daemonAppUrl: string;
   daemonConfigStatus: DaemonConfigStatus;
   daemonSetupTarget: DaemonSetupTarget;
-  // Self-host gate (#3433): when true, every "Create workspace" affordance
-  // must be hidden. Defaults to false so unknown / older servers behave like
-  // the managed-cloud case.
-  workspaceCreationDisabled: boolean;
   // Self-host-only gate for the Git provider integration (Forgejo / Gitea /
   // GitLab). When false the whole Settings → Integrations "Git providers"
   // section is hidden. Defaults to false so unknown / older servers and the
@@ -54,18 +48,11 @@ interface ConfigState {
   // deleted the replies too, so absent must fail closed: the client then
   // promises nothing about replies and uses the legacy delete route.
   commentDeleteKeepRepliesSupported: boolean;
-  // Whether the server serves the community theme store. Absent on older
-  // servers and off when the operator turned it off: no Browse entry, no
-  // store requests.
-  themeStoreEnabled: boolean;
   setConfigStatus: (status: AppConfigLoadStatus) => void;
   setCdnConfig: (config: { cdnDomain: string; cdnSigned?: boolean }) => void;
   setAttachmentPublicUrl: (url?: string) => void;
   setAuthConfig: (config: {
-    allowSignup: boolean;
-    googleClientId?: string;
     allowPrivateCliCallback?: boolean;
-    workspaceCreationDisabled?: boolean;
     vcsIntegrationAvailable?: boolean;
   }) => void;
   setDaemonConfig: (config: {
@@ -81,7 +68,6 @@ interface ConfigState {
   setWebhookPayloadConditionsSupported: (supported?: boolean) => void;
   setIssueCreatePropertiesSupported: (supported?: boolean) => void;
   setCommentDeleteKeepRepliesSupported: (supported?: boolean) => void;
-  setThemeStoreEnabled: (enabled?: boolean) => void;
 }
 
 export const configStore = createStore<ConfigState>((set) => ({
@@ -89,14 +75,11 @@ export const configStore = createStore<ConfigState>((set) => ({
   cdnDomain: "",
   attachmentPublicUrl: "",
   cdnSigned: false,
-  allowSignup: true,
-  googleClientId: "",
   allowPrivateCliCallback: false,
   daemonServerUrl: "",
   daemonAppUrl: "",
   daemonConfigStatus: "loading",
   daemonSetupTarget: "unknown",
-  workspaceCreationDisabled: false,
   vcsIntegrationAvailable: false,
   featureFlags: {},
   serverVersion: "",
@@ -105,22 +88,15 @@ export const configStore = createStore<ConfigState>((set) => ({
   webhookPayloadConditionsSupported: false,
   issueCreatePropertiesSupported: false,
   commentDeleteKeepRepliesSupported: false,
-  themeStoreEnabled: false,
   setConfigStatus: (configStatus) => set({ configStatus }),
   setCdnConfig: ({ cdnDomain, cdnSigned = false }) => set({ cdnDomain, cdnSigned }),
   setAttachmentPublicUrl: (url = "") => set({ attachmentPublicUrl: url }),
   setAuthConfig: ({
-    allowSignup,
-    googleClientId = "",
     allowPrivateCliCallback = false,
-    workspaceCreationDisabled = false,
     vcsIntegrationAvailable = false,
   }) =>
     set({
-      allowSignup,
-      googleClientId,
       allowPrivateCliCallback,
-      workspaceCreationDisabled,
       vcsIntegrationAvailable,
     }),
   setDaemonConfig: ({
@@ -146,7 +122,6 @@ export const configStore = createStore<ConfigState>((set) => ({
     set({ issueCreatePropertiesSupported: supported === true }),
   setCommentDeleteKeepRepliesSupported: (supported = false) =>
     set({ commentDeleteKeepRepliesSupported: supported === true }),
-  setThemeStoreEnabled: (enabled = false) => set({ themeStoreEnabled: enabled === true }),
 }));
 
 export function useConfigStore(): ConfigState;

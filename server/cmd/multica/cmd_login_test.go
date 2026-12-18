@@ -51,7 +51,7 @@ func TestResolveLoginTokenServerURLPrefersConfiguredServer(t *testing.T) {
 	}
 }
 
-func TestRunLoginTokenAutoWatchesDiscoveredWorkspaces(t *testing.T) {
+func TestRunLoginTokenSelectsPersonalWorkspace(t *testing.T) {
 	t.Chdir(t.TempDir())
 	redirectTestHome(t, t.TempDir())
 	t.Setenv("MULTICA_TOKEN", "")
@@ -77,7 +77,6 @@ func TestRunLoginTokenAutoWatchesDiscoveredWorkspaces(t *testing.T) {
 		case r.Method == http.MethodGet && r.URL.Path == "/api/workspaces":
 			_ = json.NewEncoder(w).Encode([]map[string]any{
 				{"id": "ws-1", "name": "Alpha"},
-				{"id": "ws-2", "name": "Beta"},
 			})
 		default:
 			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
@@ -100,7 +99,7 @@ func TestRunLoginTokenAutoWatchesDiscoveredWorkspaces(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runLogin: %v", err)
 	}
-	if !strings.Contains(errOut, "Found 2 workspace(s):") || !strings.Contains(errOut, "daemon start") {
+	if !strings.Contains(errOut, "Workspace: Alpha (ws-1)") || !strings.Contains(errOut, "daemon start") {
 		t.Fatalf("stderr = %q, want workspace discovery and daemon hint", errOut)
 	}
 
@@ -109,6 +108,41 @@ func TestRunLoginTokenAutoWatchesDiscoveredWorkspaces(t *testing.T) {
 		t.Fatalf("LoadCLIConfig: %v", err)
 	}
 	if cfg.Token != "mul_test_token" || cfg.ServerURL != srv.URL || cfg.WorkspaceID != "ws-1" {
-		t.Fatalf("config = %#v, want token, server URL, and first workspace", cfg)
+		t.Fatalf("config = %#v, want token, server URL, and personal workspace", cfg)
+	}
+}
+
+func TestPersonalWorkspaceSelectionRejectsAmbiguousDiscovery(t *testing.T) {
+	for name, payload := range map[string]string{
+		"missing":   "[]",
+		"malformed": "[{}]",
+		"multiple":  `[{"id":"one"},{"id":"two"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			redirectTestHome(t, t.TempDir())
+			t.Setenv("MULTICA_PROFILE", "")
+			cmd := newLoginTestCmd()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/workspaces" || r.Method != http.MethodGet {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(payload))
+			}))
+			defer srv.Close()
+			if err := cli.SaveCLIConfigForProfile(cli.CLIConfig{ServerURL: srv.URL, Token: "mul_fixture"}, ""); err != nil {
+				t.Fatal(err)
+			}
+			if err := selectPersonalWorkspace(cmd); err == nil || !strings.Contains(err.Error(), "expected one personal workspace") {
+				t.Fatalf("discovery = %v", err)
+			}
+			cfg, err := cli.LoadCLIConfigForProfile("")
+			if err != nil || cfg.WorkspaceID != "" {
+				t.Fatalf("unexpected workspace %q: %v", cfg.WorkspaceID, err)
+			}
+		})
 	}
 }

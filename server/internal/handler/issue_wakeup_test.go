@@ -303,8 +303,6 @@ func TestIssueWakeupMutationTrustedActor(t *testing.T) {
 	call(testHandler.UpdateComment, withURLParam(newRequest("PATCH", "/", map[string]any{"content": "own wakeup edit"}), "commentId", comment), true)
 	req := withURLParams(newRequest("PUT", "/", map[string]any{"value": "secret"}), "id", issue, "key", "test")
 	call(testHandler.SetIssueMetadataKey, req, true)
-	call(testHandler.AddIssueReaction, withURLParam(newRequest("POST", "/", map[string]any{"emoji": "👍"}), "id", issue), true)
-	call(testHandler.RemoveIssueReaction, withURLParam(newRequest("DELETE", "/", map[string]any{"emoji": "👍"}), "id", issue), true)
 	if count() != 1 {
 		t.Fatalf("own run caused wakeup: %d", count())
 	}

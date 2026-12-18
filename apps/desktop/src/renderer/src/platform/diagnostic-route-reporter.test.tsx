@@ -12,7 +12,6 @@ import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { render } from "@testing-library/react";
 
 const authState = { user: null as { id: string } | null };
-const overlayState = { overlay: null as { type: string } | null };
 const tabState = {
   slug: null as string | null,
   tabId: null as string | null,
@@ -23,10 +22,7 @@ vi.mock("@multica/core/auth", () => ({
   useAuthStore: (selector: (s: typeof authState) => unknown) => selector(authState),
 }));
 
-vi.mock("@/stores/window-overlay-store", () => ({
-  useWindowOverlayStore: (selector: (s: typeof overlayState) => unknown) =>
-    selector(overlayState),
-}));
+
 
 vi.mock("@/stores/tab-store", () => ({
   useActiveTabIdentity: () => ({ slug: tabState.slug, tabId: tabState.tabId }),
@@ -41,7 +37,6 @@ const setRendererRouteContext = vi.fn();
 beforeEach(() => {
   setRendererRouteContext.mockClear();
   authState.user = { id: "u-1" };
-  overlayState.overlay = null;
   tabState.slug = "acme";
   tabState.tabId = "tab-1";
   tabState.url = "/acme/issues";
@@ -98,16 +93,6 @@ describe("DiagnosticRouteReporter", () => {
     });
   });
 
-  it("reports an overlay, which is window state rather than a tab route", () => {
-    overlayState.overlay = { type: "onboarding" };
-
-    render(<DiagnosticRouteReporter />);
-
-    expect(setRendererRouteContext).toHaveBeenCalledWith({
-      surface: "overlay",
-      path: "/onboarding",
-    });
-  });
 
   it("does not re-send an unchanged context", () => {
     const { rerender } = render(<DiagnosticRouteReporter />);

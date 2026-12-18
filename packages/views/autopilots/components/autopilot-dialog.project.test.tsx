@@ -102,13 +102,6 @@ vi.mock("../../common/actor-avatar", () => ({
   ActorAvatar: ({ actorId }: { actorId: string }) => <span data-testid="actor-avatar">{actorId}</span>,
 }));
 
-vi.mock("./subscriber-multi-select", () => ({
-  SubscriberMultiSelect: ({ onChange }: { onChange: (ids: string[]) => void }) => (
-    <button type="button" onClick={() => onChange([])}>
-      clear subscribers
-    </button>
-  ),
-}));
 
 // Stand-in picker: renders the dialog's own trigger (so the selected project
 // title is asserted against the real markup) plus a button that reports a
@@ -158,12 +151,9 @@ function renderEditDialog(
           assignee_type: "agent",
           assignee_id: "agent-1",
           execution_mode: mode,
-          subscriber_user_ids: [],
           ...overrides,
         }}
         triggers={[]}
-        collaborators={[]}
-        canManageAccess={false}
       />
     </QueryClientProvider>
   );
@@ -250,7 +240,6 @@ describe("AutopilotDialog project section", () => {
       assignee_type: "squad",
       assignee_id: "squad-1",
       execution_mode: "run_only",
-      subscriber_user_ids: ["user-2"],
     });
     await user.click(saveButton());
 
@@ -263,11 +252,10 @@ describe("AutopilotDialog project section", () => {
 
   it("sends every field the user changed", async () => {
     const user = userEvent.setup();
-    renderEditDialog("create_issue", null, { subscriber_user_ids: ["user-1"] });
+    renderEditDialog("create_issue", null);
 
     await user.type(screen.getByLabelText("runbook"), "Steps");
     await user.click(screen.getByRole("button", { name: "pick Fleet" }));
-    await user.click(screen.getByRole("button", { name: "clear subscribers" }));
     await user.click(screen.getByRole("button", { name: /Run only/ }));
     await user.click(saveButton());
 
@@ -277,7 +265,6 @@ describe("AutopilotDialog project section", () => {
       description: "Steps",
       project_id: "proj-1",
       execution_mode: "run_only",
-      subscribers: [],
     });
   });
 

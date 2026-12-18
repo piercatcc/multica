@@ -54,22 +54,11 @@ func (h *Handler) importSkillFromArchive(w http.ResponseWriter, r *http.Request,
 	if strategy == "" {
 		strategy = importOnConflictFail
 	}
-	var visibility *string
-	if v := r.FormValue("visibility"); v != "" {
-		visibility = &v
-	}
-	var visibleTo []string
-	for _, value := range r.MultipartForm.Value["visible_to"] {
-		for _, id := range strings.Split(value, ",") {
-			if id = strings.TrimSpace(id); id != "" {
-				visibleTo = append(visibleTo, id)
-			}
-		}
-	}
-	access, ok := h.resolveNewSkillAccess(w, r, workspaceUUID, creatorUUID, visibility, visibleTo)
-	if !ok {
+	if r.FormValue("visibility") != "" || len(r.MultipartForm.Value["visible_to"]) > 0 {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
 	}
+	access := skillAccess{Visibility: skillVisibilityWorkspace, CreatedBy: creatorUUID}
 
 	file, header, err := r.FormFile("file")
 	if err != nil {

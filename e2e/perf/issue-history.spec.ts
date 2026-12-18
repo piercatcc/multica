@@ -67,7 +67,6 @@ test("measure issue history entry against the local API", async ({ browser }) =>
           const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
           try {
             await context.addInitScript((token) => {
-              localStorage.setItem("multica_token", token!);
               localStorage.setItem("multica:chat:isOpen", "false");
               const state = { longTasks: [] as number[] };
               (window as unknown as { __historyPerf: typeof state }).__historyPerf = state;

@@ -11,58 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addAutopilotCollaborator = `-- name: AddAutopilotCollaborator :one
-INSERT INTO autopilot_collaborator (autopilot_id, user_type, user_id, granted_by)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (autopilot_id, user_type, user_id)
-    DO UPDATE SET granted_by = EXCLUDED.granted_by
-RETURNING autopilot_id, user_type, user_id, granted_by, created_at
-`
-
-type AddAutopilotCollaboratorParams struct {
-	AutopilotID pgtype.UUID `json:"autopilot_id"`
-	UserType    string      `json:"user_type"`
-	UserID      pgtype.UUID `json:"user_id"`
-	GrantedBy   pgtype.UUID `json:"granted_by"`
-}
-
-// Re-granting an existing collaborator is a no-op that refreshes granted_by,
-// so the call is idempotent from the API boundary.
-func (q *Queries) AddAutopilotCollaborator(ctx context.Context, arg AddAutopilotCollaboratorParams) (AutopilotCollaborator, error) {
-	row := q.db.QueryRow(ctx, addAutopilotCollaborator,
-		arg.AutopilotID,
-		arg.UserType,
-		arg.UserID,
-		arg.GrantedBy,
-	)
-	var i AutopilotCollaborator
-	err := row.Scan(
-		&i.AutopilotID,
-		&i.UserType,
-		&i.UserID,
-		&i.GrantedBy,
-		&i.CreatedAt,
-	)
-	return i, err
-}
-
-const addAutopilotSubscriber = `-- name: AddAutopilotSubscriber :exec
-INSERT INTO autopilot_subscriber (autopilot_id, user_type, user_id)
-VALUES ($1, $2, $3)
-ON CONFLICT (autopilot_id, user_type, user_id) DO NOTHING
-`
-
-type AddAutopilotSubscriberParams struct {
-	AutopilotID pgtype.UUID `json:"autopilot_id"`
-	UserType    string      `json:"user_type"`
-	UserID      pgtype.UUID `json:"user_id"`
-}
-
-func (q *Queries) AddAutopilotSubscriber(ctx context.Context, arg AddAutopilotSubscriberParams) error {
-	_, err := q.db.Exec(ctx, addAutopilotSubscriber, arg.AutopilotID, arg.UserType, arg.UserID)
-	return err
-}
-
 const advanceTriggerNextRun = `-- name: AdvanceTriggerNextRun :exec
 UPDATE autopilot_trigger
 SET next_run_at = $2,
@@ -219,29 +167,28 @@ const createAutopilotRun = `-- name: CreateAutopilotRun :one
 
 INSERT INTO autopilot_run (
     autopilot_id, trigger_id, source, status, trigger_payload, squad_id, planned_at,
-    webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key, id
+    webhook_delivery_id, reason_code, idempotency_key, id
 ) VALUES (
     $1, $4, $2, $3, $5,
     $6, $7,
-    $8, $9,
-    $10, $11,
-    COALESCE($12::uuid, gen_random_uuid())
+    $8,
+    $9, $10,
+    COALESCE($11::uuid, gen_random_uuid())
 ) RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
 `
 
 type CreateAutopilotRunParams struct {
-	AutopilotID        pgtype.UUID        `json:"autopilot_id"`
-	Source             string             `json:"source"`
-	Status             string             `json:"status"`
-	TriggerID          pgtype.UUID        `json:"trigger_id"`
-	TriggerPayload     []byte             `json:"trigger_payload"`
-	SquadID            pgtype.UUID        `json:"squad_id"`
-	PlannedAt          pgtype.Timestamptz `json:"planned_at"`
-	WebhookDeliveryID  pgtype.UUID        `json:"webhook_delivery_id"`
-	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
-	ReasonCode         pgtype.Text        `json:"reason_code"`
-	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
-	ID                 pgtype.UUID        `json:"id"`
+	AutopilotID       pgtype.UUID        `json:"autopilot_id"`
+	Source            string             `json:"source"`
+	Status            string             `json:"status"`
+	TriggerID         pgtype.UUID        `json:"trigger_id"`
+	TriggerPayload    []byte             `json:"trigger_payload"`
+	SquadID           pgtype.UUID        `json:"squad_id"`
+	PlannedAt         pgtype.Timestamptz `json:"planned_at"`
+	WebhookDeliveryID pgtype.UUID        `json:"webhook_delivery_id"`
+	ReasonCode        pgtype.Text        `json:"reason_code"`
+	IdempotencyKey    pgtype.Text        `json:"idempotency_key"`
+	ID                pgtype.UUID        `json:"id"`
 }
 
 // =====================
@@ -259,9 +206,7 @@ type CreateAutopilotRunParams struct {
 // idempotency: a stale-steal retry at the same plan_time cannot create
 // a second run for the same (trigger_id, planned_at) pair (MUL-3551).
 //
-// idempotency_key is set only for a run that is not metered against the
-// autopilot run quota; uq_autopilot_run_idempotency_key makes a retried
-// request reuse its run.
+// uq_autopilot_run_idempotency_key makes a retried request reuse its run.
 func (q *Queries) CreateAutopilotRun(ctx context.Context, arg CreateAutopilotRunParams) (AutopilotRun, error) {
 	row := q.db.QueryRow(ctx, createAutopilotRun,
 		arg.AutopilotID,
@@ -272,7 +217,6 @@ func (q *Queries) CreateAutopilotRun(ctx context.Context, arg CreateAutopilotRun
 		arg.SquadID,
 		arg.PlannedAt,
 		arg.WebhookDeliveryID,
-		arg.QuotaReservationID,
 		arg.ReasonCode,
 		arg.IdempotencyKey,
 		arg.ID,
@@ -527,22 +471,6 @@ func (q *Queries) CreateAutopilotTrigger(ctx context.Context, arg CreateAutopilo
 	return i, err
 }
 
-const deleteAutopilotCollaborator = `-- name: DeleteAutopilotCollaborator :exec
-DELETE FROM autopilot_collaborator
-WHERE autopilot_id = $1 AND user_type = $2 AND user_id = $3
-`
-
-type DeleteAutopilotCollaboratorParams struct {
-	AutopilotID pgtype.UUID `json:"autopilot_id"`
-	UserType    string      `json:"user_type"`
-	UserID      pgtype.UUID `json:"user_id"`
-}
-
-func (q *Queries) DeleteAutopilotCollaborator(ctx context.Context, arg DeleteAutopilotCollaboratorParams) error {
-	_, err := q.db.Exec(ctx, deleteAutopilotCollaborator, arg.AutopilotID, arg.UserType, arg.UserID)
-	return err
-}
-
 const deleteAutopilotCollaboratorsByMember = `-- name: DeleteAutopilotCollaboratorsByMember :exec
 DELETE FROM autopilot_collaborator AS c
 USING autopilot AS a
@@ -587,17 +515,6 @@ func (q *Queries) DeleteAutopilotSubscribersByMember(ctx context.Context, arg De
 	return err
 }
 
-const deleteAutopilotSubscribersForAutopilot = `-- name: DeleteAutopilotSubscribersForAutopilot :exec
-DELETE FROM autopilot_subscriber
-WHERE autopilot_id = $1
-`
-
-// Paired with a re-insert loop to implement full-replace PATCH semantics.
-func (q *Queries) DeleteAutopilotSubscribersForAutopilot(ctx context.Context, autopilotID pgtype.UUID) error {
-	_, err := q.db.Exec(ctx, deleteAutopilotSubscribersForAutopilot, autopilotID)
-	return err
-}
-
 const deleteAutopilotTrigger = `-- name: DeleteAutopilotTrigger :exec
 DELETE FROM autopilot_trigger WHERE id = $1
 `
@@ -608,82 +525,24 @@ func (q *Queries) DeleteAutopilotTrigger(ctx context.Context, id pgtype.UUID) er
 }
 
 const failAutopilotRunsByIssue = `-- name: FailAutopilotRunsByIssue :many
-WITH updated_runs AS (
-    UPDATE autopilot_run
-    SET status = 'failed', completed_at = now(), failure_reason = 'linked issue was deleted'
-    WHERE issue_id = $1
-      AND status IN ('issue_created', 'running')
-    RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
-), locked_reservations AS MATERIALIZED (
-    SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
-    FROM autopilot_quota_reservation qr
-    JOIN updated_runs ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), released_reservations AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = 'released', finalized_at = now()
-    FROM locked_reservations AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), released_by_period AS (
-    SELECT workspace_id, period_start, period_end, count(*)::bigint AS released_count
-    FROM released_reservations
-    GROUP BY workspace_id, period_start, period_end
-), settled_periods AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - released.released_count,
-        updated_at = now()
-    FROM released_by_period AS released
-    WHERE p.workspace_id = released.workspace_id
-      AND p.period_start = released.period_start
-      AND p.period_end = released.period_end
-    RETURNING p.workspace_id
-)
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM updated_runs
+UPDATE autopilot_run
+SET status = 'failed', completed_at = now(), failure_reason = 'linked issue was deleted'
+WHERE issue_id = $1
+  AND status IN ('issue_created', 'running')
+RETURNING id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key
 `
-
-type FailAutopilotRunsByIssueRow struct {
-	ID                 pgtype.UUID        `json:"id"`
-	AutopilotID        pgtype.UUID        `json:"autopilot_id"`
-	TriggerID          pgtype.UUID        `json:"trigger_id"`
-	Source             string             `json:"source"`
-	Status             string             `json:"status"`
-	IssueID            pgtype.UUID        `json:"issue_id"`
-	TaskID             pgtype.UUID        `json:"task_id"`
-	TriggeredAt        pgtype.Timestamptz `json:"triggered_at"`
-	CompletedAt        pgtype.Timestamptz `json:"completed_at"`
-	FailureReason      pgtype.Text        `json:"failure_reason"`
-	TriggerPayload     []byte             `json:"trigger_payload"`
-	Result             []byte             `json:"result"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	SquadID            pgtype.UUID        `json:"squad_id"`
-	PlannedAt          pgtype.Timestamptz `json:"planned_at"`
-	WebhookDeliveryID  pgtype.UUID        `json:"webhook_delivery_id"`
-	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
-	ReasonCode         pgtype.Text        `json:"reason_code"`
-	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
-}
 
 // Fails active autopilot runs linked to a given issue.
 // Must be called BEFORE issue deletion (ON DELETE SET NULL clears issue_id).
-// Only still-reserved run_only slots are released. A create_issue slot was
-// consumed when the issue was created and remains counted after deletion.
-func (q *Queries) FailAutopilotRunsByIssue(ctx context.Context, issueID pgtype.UUID) ([]FailAutopilotRunsByIssueRow, error) {
+func (q *Queries) FailAutopilotRunsByIssue(ctx context.Context, issueID pgtype.UUID) ([]AutopilotRun, error) {
 	rows, err := q.db.Query(ctx, failAutopilotRunsByIssue, issueID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []FailAutopilotRunsByIssueRow{}
+	items := []AutopilotRun{}
 	for rows.Next() {
-		var i FailAutopilotRunsByIssueRow
+		var i AutopilotRun
 		if err := rows.Scan(
 			&i.ID,
 			&i.AutopilotID,
@@ -890,39 +749,6 @@ LIMIT 1
 // =====================
 func (q *Queries) GetAutopilotRunByIssue(ctx context.Context, issueID pgtype.UUID) (AutopilotRun, error) {
 	row := q.db.QueryRow(ctx, getAutopilotRunByIssue, issueID)
-	var i AutopilotRun
-	err := row.Scan(
-		&i.ID,
-		&i.AutopilotID,
-		&i.TriggerID,
-		&i.Source,
-		&i.Status,
-		&i.IssueID,
-		&i.TaskID,
-		&i.TriggeredAt,
-		&i.CompletedAt,
-		&i.FailureReason,
-		&i.TriggerPayload,
-		&i.Result,
-		&i.CreatedAt,
-		&i.SquadID,
-		&i.PlannedAt,
-		&i.WebhookDeliveryID,
-		&i.QuotaReservationID,
-		&i.ReasonCode,
-		&i.IdempotencyKey,
-	)
-	return i, err
-}
-
-const getAutopilotRunByQuotaReservation = `-- name: GetAutopilotRunByQuotaReservation :one
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM autopilot_run
-WHERE quota_reservation_id = $1
-LIMIT 1
-`
-
-func (q *Queries) GetAutopilotRunByQuotaReservation(ctx context.Context, quotaReservationID pgtype.UUID) (AutopilotRun, error) {
-	row := q.db.QueryRow(ctx, getAutopilotRunByQuotaReservation, quotaReservationID)
 	var i AutopilotRun
 	err := row.Scan(
 		&i.ID,
@@ -2050,6 +1876,7 @@ WITH updated_run AS (
         completed_at = now(),
         failure_reason = 'recovered partial dispatch (crashed before downstream creation)',
         reason_code = 'internal_error',
+        idempotency_key = NULL,
         planned_at = NULL
     WHERE ar.id = $1
       AND (
@@ -2062,34 +1889,7 @@ WITH updated_run AS (
           FROM agent_task_queue task
           WHERE task.autopilot_run_id = ar.id
       )
-    RETURNING ar.quota_reservation_id
-), locked_reservation AS MATERIALIZED (
-    SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
-    FROM autopilot_quota_reservation qr
-    JOIN updated_run ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), released_reservation AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = 'released', finalized_at = now()
-    FROM locked_reservation AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), settled_period AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - 1,
-        updated_at = now()
-    FROM released_reservation AS released
-    WHERE p.workspace_id = released.workspace_id
-      AND p.period_start = released.period_start
-      AND p.period_end = released.period_end
-    RETURNING p.workspace_id
+    RETURNING ar.id
 )
 SELECT count(*)::bigint FROM updated_run
 `
@@ -2137,7 +1937,7 @@ WHERE r.webhook_delivery_id = candidate.prior_id
 RETURNING r.id, r.autopilot_id, r.trigger_id, r.source, r.status, r.issue_id, r.task_id, r.triggered_at, r.completed_at, r.failure_reason, r.trigger_payload, r.result, r.created_at, r.squad_id, r.planned_at, r.webhook_delivery_id, r.quota_reservation_id, r.reason_code, r.idempotency_key
 `
 
-// Keep the original run, issue, and consumed quota. The old delivery retains
+// Keep the original run and issue. The old delivery retains
 // its audit link to the run when the new delivery takes over dispatch.
 func (q *Queries) ResumeFailedWebhookIssueDelivery(ctx context.Context, id pgtype.UUID) (AutopilotRun, error) {
 	row := q.db.QueryRow(ctx, resumeFailedWebhookIssueDelivery, id)
@@ -2627,8 +2427,6 @@ type UpdateAutopilotRunSkippedParams struct {
 	ReasonCode    pgtype.Text `json:"reason_code"`
 }
 
-// Quota safety: this is only for pre-admission skipped rows, which never have
-// reservations. Post-admission skips use UpdateAutopilotRunTerminalWithQuota.
 // Marks an autopilot_run as skipped without enqueueing any task. Used by the
 // pre-flight admission check when the assignee agent's runtime is offline:
 // creating an issue / task in that state would just pile a doomed job onto
@@ -2662,107 +2460,43 @@ func (q *Queries) UpdateAutopilotRunSkipped(ctx context.Context, arg UpdateAutop
 	return i, err
 }
 
-const updateAutopilotRunTerminalWithQuota = `-- name: UpdateAutopilotRunTerminalWithQuota :one
-WITH updated_run AS (
-    UPDATE autopilot_run AS ar
-    SET status = $1::text,
-        completed_at = now(),
-        result = CASE
-            WHEN $1::text = 'completed' THEN $2::jsonb
-            ELSE ar.result
-        END,
-        failure_reason = CASE
-            WHEN $1::text IN ('failed', 'skipped') THEN $3::text
-            ELSE ar.failure_reason
-        END,
-        reason_code = CASE
-            WHEN $1::text IN ('failed', 'skipped') THEN $4::text
-            ELSE ar.reason_code
-        END
-    WHERE ar.id = $5
-    RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key
-), locked_reservation AS MATERIALIZED (
-    SELECT qr.id, qr.workspace_id, qr.period_start, qr.period_end, qr.policy_revision, qr.subscription_version, qr.source, qr.idempotency_key, qr.state, qr.created_at, qr.finalized_at
-    FROM autopilot_quota_reservation qr
-    JOIN updated_run ar ON ar.quota_reservation_id = qr.id
-    WHERE qr.state = 'reserved'
-    FOR UPDATE
-), finalized_reservation AS (
-    UPDATE autopilot_quota_reservation AS qr
-    SET state = CASE WHEN $6::boolean THEN 'consumed' ELSE 'released' END,
-        finalized_at = now()
-    FROM locked_reservation AS locked
-    WHERE qr.id = locked.id
-      AND EXISTS (
-          SELECT 1 FROM autopilot_quota_period p
-          WHERE p.workspace_id = locked.workspace_id
-            AND p.period_start = locked.period_start
-            AND p.period_end = locked.period_end
-      )
-    RETURNING locked.workspace_id, locked.period_start, locked.period_end
-), settled_period AS (
-    UPDATE autopilot_quota_period AS p
-    SET reserved_count = reserved_count - 1,
-        used_count = used_count + CASE WHEN $6::boolean THEN 1 ELSE 0 END,
-        updated_at = now()
-    FROM finalized_reservation AS finalized
-    WHERE p.workspace_id = finalized.workspace_id
-      AND p.period_start = finalized.period_start
-      AND p.period_end = finalized.period_end
-    RETURNING p.workspace_id
-)
-SELECT id, autopilot_id, trigger_id, source, status, issue_id, task_id, triggered_at, completed_at, failure_reason, trigger_payload, result, created_at, squad_id, planned_at, webhook_delivery_id, quota_reservation_id, reason_code, idempotency_key FROM updated_run
+const updateAutopilotRunTerminal = `-- name: UpdateAutopilotRunTerminal :one
+UPDATE autopilot_run AS ar
+SET status = $1::text,
+    completed_at = now(),
+    result = CASE
+        WHEN $1::text = 'completed' THEN $2::jsonb
+        ELSE ar.result
+    END,
+    failure_reason = CASE
+        WHEN $1::text IN ('failed', 'skipped') THEN $3::text
+        ELSE ar.failure_reason
+    END,
+    reason_code = CASE
+        WHEN $1::text IN ('failed', 'skipped') THEN $4::text
+        ELSE ar.reason_code
+    END
+WHERE ar.id = $5
+RETURNING ar.id, ar.autopilot_id, ar.trigger_id, ar.source, ar.status, ar.issue_id, ar.task_id, ar.triggered_at, ar.completed_at, ar.failure_reason, ar.trigger_payload, ar.result, ar.created_at, ar.squad_id, ar.planned_at, ar.webhook_delivery_id, ar.quota_reservation_id, ar.reason_code, ar.idempotency_key
 `
 
-type UpdateAutopilotRunTerminalWithQuotaParams struct {
+type UpdateAutopilotRunTerminalParams struct {
 	TerminalStatus string      `json:"terminal_status"`
 	Result         []byte      `json:"result"`
 	FailureReason  pgtype.Text `json:"failure_reason"`
 	ReasonCode     pgtype.Text `json:"reason_code"`
 	RunID          pgtype.UUID `json:"run_id"`
-	Consume        bool        `json:"consume"`
 }
 
-type UpdateAutopilotRunTerminalWithQuotaRow struct {
-	ID                 pgtype.UUID        `json:"id"`
-	AutopilotID        pgtype.UUID        `json:"autopilot_id"`
-	TriggerID          pgtype.UUID        `json:"trigger_id"`
-	Source             string             `json:"source"`
-	Status             string             `json:"status"`
-	IssueID            pgtype.UUID        `json:"issue_id"`
-	TaskID             pgtype.UUID        `json:"task_id"`
-	TriggeredAt        pgtype.Timestamptz `json:"triggered_at"`
-	CompletedAt        pgtype.Timestamptz `json:"completed_at"`
-	FailureReason      pgtype.Text        `json:"failure_reason"`
-	TriggerPayload     []byte             `json:"trigger_payload"`
-	Result             []byte             `json:"result"`
-	CreatedAt          pgtype.Timestamptz `json:"created_at"`
-	SquadID            pgtype.UUID        `json:"squad_id"`
-	PlannedAt          pgtype.Timestamptz `json:"planned_at"`
-	WebhookDeliveryID  pgtype.UUID        `json:"webhook_delivery_id"`
-	QuotaReservationID pgtype.UUID        `json:"quota_reservation_id"`
-	ReasonCode         pgtype.Text        `json:"reason_code"`
-	IdempotencyKey     pgtype.Text        `json:"idempotency_key"`
-}
-
-// Finalizes a run and its still-reserved quota slot in one statement. Runs
-// created while the entitlement gate is off have a NULL reservation ID, so
-// the quota CTEs become empty without an extra BEGIN/COMMIT round trip.
-// Consumed slots are deliberately immutable: create_issue is chargeable once
-// the issue exists, even if that issue is later blocked, cancelled, or deleted.
-// The CTE sequence is: update the run, lock a still-reserved slot, finalize
-// that slot exactly once, then move one unit from reserved_count to either
-// used_count (consume) or nowhere (release). used_count never decreases.
-func (q *Queries) UpdateAutopilotRunTerminalWithQuota(ctx context.Context, arg UpdateAutopilotRunTerminalWithQuotaParams) (UpdateAutopilotRunTerminalWithQuotaRow, error) {
-	row := q.db.QueryRow(ctx, updateAutopilotRunTerminalWithQuota,
+func (q *Queries) UpdateAutopilotRunTerminal(ctx context.Context, arg UpdateAutopilotRunTerminalParams) (AutopilotRun, error) {
+	row := q.db.QueryRow(ctx, updateAutopilotRunTerminal,
 		arg.TerminalStatus,
 		arg.Result,
 		arg.FailureReason,
 		arg.ReasonCode,
 		arg.RunID,
-		arg.Consume,
 	)
-	var i UpdateAutopilotRunTerminalWithQuotaRow
+	var i AutopilotRun
 	err := row.Scan(
 		&i.ID,
 		&i.AutopilotID,

@@ -18,7 +18,9 @@ vi.mock("@/platform/navigation", () => ({
 vi.mock("@/platform/scroll-restoration", () => ({
   WebScrollRestorationProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
-vi.mock("@/platform/user-locale-sync", () => ({ useUserLocaleSyncEnabled: () => false }));
+vi.mock("@multica/views/auth", () => ({
+  LocalSession: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
 vi.mock("@/components/i18n/locale-bundle", () => ({
   LocaleBundle: ({ children }: LocaleBundleProps) => children({}),
 }));

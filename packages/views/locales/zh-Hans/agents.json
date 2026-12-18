@@ -8,7 +8,6 @@
     "list_load_failed_default": "获取智能体列表时出错。",
     "try_again": "重试",
     "scope_title": {
-      "mine": "我的智能体",
       "all": "全部智能体",
       "archived": "已归档智能体"
     }
@@ -62,12 +61,9 @@
     "runs": "运行次数",
     "last_active": "最近活跃",
     "model": "模型",
-    "created": "创建时间",
-    "owner": "所有者",
-    "access": "访问权限"
+    "created": "创建时间"
   },
   "row": {
-    "you": "你",
     "archived": "已归档",
     "needs_runtime": "需绑定运行时",
     "no_description": "暂无描述",
@@ -84,12 +80,7 @@
     "duplicate": "复制",
     "restore": "恢复",
     "archive": "归档",
-    "set_access": "设置访问范围",
     "set_env": "环境变量",
-    "set_access_dialog_title": "设置访问范围",
-    "set_access_skipped": "{{count}} 个已跳过（不是你所有）。",
-    "set_access_dialog_confirm": "应用",
-    "set_access_bulk_partial": "已应用 {{succeeded}} 个；{{failed}} 个失败（保持当前状态）。",
     "agent_archived_toast": "已归档智能体",
     "archive_failed_toast": "归档智能体失败",
     "agent_restored_toast": "已恢复智能体",
@@ -110,8 +101,7 @@
     "archive_dialog_description": "归档后这个智能体将无法被分配或提及，进行中的运行会被取消。所有历史会被保留，可以稍后恢复。",
     "archive_dialog_mika_note": "恢复 Mika 之前，不会再出现\"和 Mika 开始\"的提示。",
     "archive_dialog_cancel": "取消",
-    "archive_dialog_confirm": "归档",
-    "set_access_applies_to_other": "将应用于 {{count}} 个智能体。"
+    "archive_dialog_confirm": "归档"
   },
   "detail": {
     "back_to_agents_full": "返回智能体列表",
@@ -151,8 +141,6 @@
   "inspector": {
     "section_profile": "资料",
     "section_execution": "执行配置",
-    "qoder_execution_note": "模型、工具和 skill 在 Qoder Cloud Agents 中的智能体上设置。",
-    "section_access": "访问权限",
     "section_properties": "属性",
     "prop_runtime": "运行时",
     "prop_model": "模型",
@@ -185,7 +173,6 @@
   "panel": {
     "status": "状态",
     "runs_7d": "运行（7 天）",
-    "edit_access_aria": "访问权限：{{value}}。更改访问权限",
     "all_settings": "全部设置",
     "apps": "应用",
     "apps_needs_account_other": "{{count}} 个需要你的账号",
@@ -245,7 +232,6 @@
     "capabilities": "能力",
     "settings": "设置",
     "general": "通用",
-    "access": "访问权限",
     "section_navigation_aria": "智能体分区",
     "activity": "动态",
     "tasks": "运行",
@@ -254,10 +240,9 @@
     "environment": "环境变量",
     "custom_args": "自定义参数",
     "mcp_config": "MCP",
-    "composio_mcp": "应用",
+    "apps": "应用",
     "integrations": "集成",
     "runtime_config": "路由",
-    "qoder_agent": "Qoder Cloud Agents",
     "discard_dialog_title": "放弃未保存的修改？",
     "discard_dialog_description": "当前标签页有未保存的修改，离开将丢弃这些修改。",
     "discard_keep": "继续编辑",
@@ -277,26 +262,10 @@
       "identity": "身份",
       "behavior": "行为与能力",
       "execution": "执行配置",
-      "execution_hint": "未指定的选项沿用运行时默认值。",
-      "access": "访问权限"
+      "execution_hint": "未指定的选项沿用运行时默认值。"
     },
     "thinking_label": "思考",
     "speed_label": "速度",
-    "access": {
-      "private": {
-        "title": "仅自己",
-        "description": "只有你可以运行此智能体。"
-      },
-      "workspace": {
-        "title": "整个工作区",
-        "description": "工作区中的所有成员都可以运行。"
-      },
-      "members": {
-        "title": "指定成员",
-        "description": "只有选中的成员可以运行。",
-        "required": "请至少选择一位成员。"
-      }
-    },
     "builder": {
       "draft_parse_failed": "本次回复未能填入表单。请让助手重新生成草稿，或手动填写。",
       "start_failed": "无法启动智能体构建器。",
@@ -352,7 +321,6 @@
     "runtime_label": "运行时",
     "runtime_loading": "正在加载运行时...",
     "runtime_missing": "这个运行时已不可用。",
-    "cloud_fields_note": "Skills、MCP 和对话开场白仅在本地和远程运行时可用，此处不显示。",
     "done": {
       "loading": "正在完成...",
       "title": "{{name}} 已就绪",
@@ -377,8 +345,6 @@
       "this_machine": "本机",
       "owner_you": "你",
       "custom_badge": "自定义",
-      "web_local_title": "在桌面端可以使用这台电脑上的运行时",
-      "download_desktop": "下载桌面端",
       "harness_count_other": "{{count}} 个运行时",
       "local_starting": "正在启动本机守护进程...",
       "local_empty_title": "这台机器上未检测到可用的智能体 CLI",
@@ -388,15 +354,6 @@
       "hidden_remote_other": "另有 {{count}} 台机器仅所有者可用，不在这里显示",
       "remote_warning": "任务会在 {{owner}} 的机器上执行，读写那台机器上的文件，用量计入 {{owner}} 的账号。",
       "no_match": "没有与\"{{query}}\"匹配的结果",
-      "hosted_by": "由 {{vendor}} 提供",
-      "coming_soon": "即将推出",
-      "qoder_status": {
-        "not_configured": "未连接",
-        "starting": "启动中",
-        "ready": "已连接",
-        "error": "出错",
-        "stopped": "已暂停"
-      },
       "connect": "连接",
       "settings": "设置",
       "member_connect": "需要管理员连接",
@@ -411,10 +368,6 @@
     "name_placeholder": "例如：深度研究智能体",
     "description_label": "描述",
     "description_placeholder": "这个智能体做什么？",
-    "access": {
-      "private_title": "仅自己",
-      "private_desc": "只有你可以运行该智能体"
-    },
     "runtime_label": "运行时",
     "runtime_filter_mine": "我的",
     "runtime_filter_all": "全部",
@@ -757,11 +710,8 @@
       "load_failed": "无法加载此智能体的应用。",
       "empty": "暂无已连接的应用。",
       "level": "账号范围",
-      "team_admin_only": "只有工作区管理员可以为智能体配置团队账号。",
-      "team_shared_warning": "能运行这个智能体的人，都能通过它使用该团队账号。",
       "manage_link": "在 应用 → 账号 中管理账号",
       "save_failed_toast": "保存失败，请重试",
-      "team_help": "工作区共用的账号，由管理员连接。",
       "personal_help": "每次运行使用触发者自己已连接的账号；未连接时需先连接。",
       "available_accounts": "可用：{{accounts}}",
       "enable": "启用 {{app}}",
@@ -775,42 +725,6 @@
   },
   "presence": {
     "queue_badge": "+{{count}} 排队"
-  },
-  "visibility": {
-    "private": {
-      "label": "仅自己",
-      "tooltip": "私密 · 仅所有者及其授权的成员可以运行该智能体"
-    },
-    "workspace": {
-      "label": "整个工作区",
-      "tooltip": "工作区 · 工作区内所有人都可以使用该智能体"
-    }
-  },
-  "access": {
-    "section_title": "谁可以运行该智能体",
-    "tooltip": "访问权限 · 谁可以运行该智能体",
-    "scope_labels": {
-      "workspace": "工作区",
-      "specific_people": "指定成员",
-      "owner_only": "仅所有者"
-    },
-    "trigger_members_empty": "指定成员",
-    "private_title": "仅自己",
-    "private_desc": "只有你可以运行该智能体",
-    "shared_target_required": "保存前，请至少选择一名成员。",
-    "workspace_title": "整个工作区",
-    "workspace_desc": "工作区内所有成员都可以运行该智能体",
-    "members_title": "指定成员",
-    "members_desc": "你和所选成员可以运行该智能体",
-    "team_title": "公开给团队",
-    "members_group": "成员",
-    "owner_only_readonly": "只有该智能体的所有者可以更改谁能调用它。",
-    "members_empty": "没有可选择的工作区成员",
-    "composio_switch_hint": "注意：该智能体已启用已连接应用。共享后，所有有权限运行该智能体的成员都可以通过它使用这些应用。",
-    "trigger_members_count_other": "{{count}} 人",
-    "run_logs_title": "运行日志",
-    "restrict_tool_details_label": "限制查看工具详情",
-    "restrict_tool_details_desc": "开启后，只有智能体的所有者和工作区管理员能查看其运行中的工具输入与输出，其他成员只能看到调用了哪些工具及耗时。"
   },
   "profile_card": {
     "unavailable": "智能体不可用",
@@ -1022,9 +936,7 @@
   },
   "toolbar": {
     "section_availability": "可用性",
-    "section_access": "访问权限",
     "section_runtime": "运行时",
-    "section_owner": "所有者",
     "section_model": "模型"
   },
   "intro": {
@@ -1056,7 +968,6 @@
     "empty": "这个智能体还没有使用任何应用。",
     "connect_yours": "连接我的账号",
     "reconnect": "重新连接",
-    "connect_team": "连接团队账号",
     "acts_as_team": "以团队账号行动",
     "acts_as_starter": "以发起运行的人的账号行动"
   },
@@ -1066,9 +977,7 @@
     "search_other": "搜索 {{count}} 个应用",
     "search_label": "搜索应用",
     "curated": "精选",
-    "recommended_team": "通常用团队账号",
     "recommended_personal": "通常用个人账号",
-    "team_connected": "团队账号已连接",
     "add": "添加",
     "add_aria": "添加 {{app}}",
     "empty": "没有匹配的应用。",

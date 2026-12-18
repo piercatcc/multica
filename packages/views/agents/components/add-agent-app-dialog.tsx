@@ -23,10 +23,8 @@ import {
 } from "@multica/core/connected-apps";
 import type { Agent, AppCatalogEntry } from "@multica/core/types";
 import { appAccountStatus } from "../../common/app-status";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { useT } from "../../i18n";
-import { useTeamAppAccess } from "../../common/use-team-app-access";
-import { scopeForNewApp } from "./agent-app-status";
 import { useAppCategoryLabel } from "../../apps/hooks/use-app-category-label";
 import { useAppStatusLabel } from "./use-agent-apps";
 
@@ -54,7 +52,6 @@ export function AddAgentAppDialog({
   const catalog = useQuery({ ...appCatalogOptions(wsId), enabled: open });
   const update = useUpdateAgentApps(agent.id);
   const statusLabel = useAppStatusLabel();
-  const teamAccess = useTeamAppAccess(overview.data);
   const { t: ts } = useT("settings");
   const categoryLabel = useAppCategoryLabel();
   const [query, setQuery] = useState("");
@@ -90,19 +87,14 @@ export function AddAgentAppDialog({
     update
       .mutateAsync({
         apps: [
-          ...current.map((a) => ({
+          ...current.filter((a) => a.account_scope === "personal").map((a) => ({
             toolkit_slug: a.toolkit_slug,
             account_scope: a.account_scope,
             level: a.level,
           })),
           {
             toolkit_slug: app.slug,
-            account_scope: scopeForNewApp(
-              overview.data,
-              app.slug,
-              app.recommended_scope,
-              teamAccess.canAdd && app.provider !== "multica_cli" && app.slug !== "feishu",
-            ),
+            account_scope: "personal",
             level: "write",
           },
         ],
@@ -119,20 +111,8 @@ export function AddAgentAppDialog({
   };
 
   const hint = (app: AppCatalogEntry) => {
-    const scope = scopeForNewApp(
-      overview.data,
-      app.slug,
-      app.recommended_scope,
-      teamAccess.canAdd && app.provider !== "multica_cli" && app.slug !== "feishu",
-    );
-    const status = scope === "team"
-      ? t(($) => $.add_app_dialog.team_connected)
-      : statusLabel(appAccountStatus(overview.data, "personal", app.slug));
-    const usual = app.recommended_scope === "team"
-      ? t(($) => $.add_app_dialog.recommended_team)
-      : app.recommended_scope === "personal"
-        ? t(($) => $.add_app_dialog.recommended_personal)
-        : categoryLabel.entry(app);
+    const status = statusLabel(appAccountStatus(overview.data, "personal", app.slug));
+    const usual = categoryLabel.entry(app);
     return [usual, overview.isSuccess ? status : null].filter(Boolean).join(" · ");
   };
 
@@ -167,7 +147,7 @@ export function AddAgentAppDialog({
             <ul className="divide-y">
               {filtered.slice(0, limit).map((app) => (
                 <li key={app.slug} className="flex items-center gap-3 px-3 py-2.5">
-                  <ComposioToolkitLogo slug={app.slug} name={app.name} fallbackLogo={app.logo} />
+                  <AppLogo slug={app.slug} name={app.name} logo={app.logo} />
                   <div className="min-w-0 flex-1">
                     <p className="flex items-center gap-2 truncate text-body font-medium">
                       {app.name || app.slug}

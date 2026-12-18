@@ -120,7 +120,7 @@ const GROUPS: readonly { id: GroupId; rows: readonly Row[] }[] = [
   },
   {
     id: "editor",
-    rows: [action("send"), fixed("editor_leave", key("Escape")), action("findInIssue"), action("voiceInput")],
+    rows: [action("send"), fixed("editor_leave", key("Escape")), action("findInIssue")],
   },
 ];
 

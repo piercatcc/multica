@@ -1,32 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
 import {
-  BookOpen,
-  ChevronDown,
-  Copy,
-  FileArchive,
-  FolderInput,
-  FolderOpen,
   Monitor,
   Moon,
   RotateCcw,
   Sun,
-  TriangleAlert,
 } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
-import { Badge } from "@multica/ui/components/ui/badge";
 import { Button } from "@multica/ui/components/ui/button";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@multica/ui/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -55,26 +38,18 @@ import {
   UI_FONTS,
   activeTheme,
   cjkFontStack,
-  exportTheme,
   isDefaultAppearance,
   isLocalFont,
   isSafeFontValue,
   isSafeThemeValue,
   localFontFamily,
   localizedText,
-  readThemePackage,
   selectAppearance,
-  themeCopyTarget,
-  themeFromFiles,
   themeModeVariables,
   themeOptionValue,
   uiFontStack,
   useAppearanceStore,
   useLocalCjkFonts,
-  useInstalledThemesStore,
-  useThemeFolderStatus,
-  useThemeSafeMode,
-  writeZip,
   type CjkFontChoice,
   type CodeFont,
   type ContentSize,
@@ -85,16 +60,9 @@ import {
   type ThemedColor,
   type UiFont,
 } from "@multica/core/appearance";
-import { storeThemeState, storeThemesOptions } from "@multica/core/appearance/theme-store";
-import { useConfigStore } from "@multica/core/config";
 import { isImeComposing } from "@multica/core/utils";
 import { useLocale, useT } from "../../i18n";
 import { SegmentedToggle } from "../../common/segmented-toggle";
-import { docsLocalePrefix } from "../../common/docs-locale";
-import { openExternal } from "../../platform/open-external";
-import { themeFolderAPI } from "../../platform/theme-folder";
-import { useThemeInstallDialog } from "../../common/theme-install-dialog";
-import { ThemesButton, useStoreThemeInstall } from "./themes-dialog";
 import { ThemeSwatch, useAppliedMode, useColorThemes, useThemeLabel, type PreviewMode } from "./theme-swatch";
 import {
   SettingsCard,
@@ -128,8 +96,7 @@ const CODE_FONT_NAME: Record<CodeFont, string> = {
 function useThemeSetsFont(variable: "font-ui" | "font-mono"): boolean {
   const appliedMode = useAppliedMode();
   const theme = useAppearanceStore((s) => s.theme);
-  const safeMode = useThemeSafeMode();
-  const css = activeTheme({ theme }, safeMode.active).css;
+  const css = activeTheme({ theme }).css;
   return useMemo(() => variable in themeModeVariables(css)[appliedMode], [css, appliedMode, variable]);
 }
 
@@ -176,32 +143,22 @@ function ColorSection() {
   const { t } = useT("settings");
   const { theme: mode, setTheme: setMode } = useTheme();
   const appliedMode = useAppliedMode();
-  const theme = useAppearanceStore((s) => s.theme);
   const set = useAppearanceStore((s) => s.set);
-  const installed = useInstalledThemesStore((s) => s.themes);
-  const folders = useInstalledThemesStore((s) => s.folders);
-  const folderProblems = useThemeFolderStatus((s) => s.problems);
-  const safeMode = useThemeSafeMode();
   const themeLabelFor = useThemeLabel();
   const modeValue: ModeChoice = mode === "light" || mode === "dark" ? mode : "system";
   const modeLabel = t(($) => $.appearance.mode.title);
   const themeLabel = t(($) => $.appearance.theme.title);
-  const imported = installed.filter((manifest) => !(manifest.id in folders));
-  const fromFolder = installed.filter((manifest) => manifest.id in folders);
   const { themes, selected } = useColorThemes();
   const items = themes.map((manifest) => ({
     value: manifest.id,
     label: themeLabelFor(manifest),
   }));
 
-  const option = (manifest: Theme, author?: string) => (
+  const option = (manifest: Theme) => (
     <SelectItem key={manifest.id} value={manifest.id}>
       <span className="flex min-w-0 flex-1 items-center gap-2.5">
         <ThemeSwatch theme={manifest} mode={appliedMode} />
         <span className="truncate">{themeLabelFor(manifest)}</span>
-        {author ? (
-          <span className="ml-auto shrink-0 pl-3 text-caption text-muted-foreground">{author}</span>
-        ) : null}
       </span>
     </SelectItem>
   );
@@ -245,284 +202,12 @@ function ColorSection() {
                   <SelectLabel>{t(($) => $.appearance.theme.built_in)}</SelectLabel>
                   {BUILT_IN_THEMES.map((manifest) => option(manifest))}
                 </SelectGroup>
-                {imported.length > 0 ? (
-                  <>
-                    <SelectSeparator />
-                    <SelectGroup>
-                      <SelectLabel>{t(($) => $.appearance.theme.installed)}</SelectLabel>
-                      {imported.map((manifest) => option(manifest, manifest.author))}
-                    </SelectGroup>
-                  </>
-                ) : null}
-                {fromFolder.length > 0 ? (
-                  <>
-                    <SelectSeparator />
-                    <SelectGroup>
-                      <SelectLabel>{t(($) => $.appearance.theme.folder)}</SelectLabel>
-                      {fromFolder.map((manifest) => option(manifest, folders[manifest.id]))}
-                    </SelectGroup>
-                  </>
-                ) : null}
               </SelectContent>
             </Select>
-            <ThemesButton />
           </div>
         </SettingsRow>
-        <StoreThemesRow />
-        <OwnThemeRow theme={activeTheme({ theme }, safeMode.active)} />
-        {folderProblems.length > 0 ? (
-          <div role="status" className="space-y-1.5 px-4 py-3 text-caption">
-            <div className="flex items-center gap-2">
-              <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
-              <span>{t(($) => $.appearance.theme.folder_problems)}</span>
-            </div>
-            <ul className="space-y-1 pl-5.5 font-mono text-muted-foreground">
-              {folderProblems.flatMap(({ folder, errors }) =>
-                errors.map((error, i) => (
-                  <li key={`${folder}:${i}`} className="break-words">
-                    <span className="text-foreground">{folder}</span> {error}
-                  </li>
-                )),
-              )}
-            </ul>
-          </div>
-        ) : null}
-        {safeMode.active ? (
-          <div role="status" className="flex items-center gap-3 px-4 py-3 text-caption">
-            <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-warning" />
-            <span className="min-w-0 flex-1">{t(($) => $.appearance.theme.safe_mode)}</span>
-            <Button variant="outline" size="xs" onClick={safeMode.exit}>
-              {t(($) => $.appearance.theme.safe_mode_exit)}
-            </Button>
-          </div>
-        ) : null}
       </SettingsCard>
     </SettingsSection>
-  );
-}
-
-interface ThemeImport {
-  chooseZip: () => void;
-  chooseFolder: () => void;
-  /** The file pickers and the confirm and error dialogs; render it once. */
-  element: React.ReactNode;
-}
-
-/** Reads a theme from a .zip or a folder and offers it to install. */
-function useThemeImport(): ThemeImport {
-  const { t } = useT("settings");
-  const zipRef = useRef<HTMLInputElement>(null);
-  const folderRef = useRef<HTMLInputElement>(null);
-  const dialog = useThemeInstallDialog();
-
-  useEffect(() => {
-    // Not in React's input props; it makes the picker choose a folder.
-    folderRef.current?.setAttribute("webkitdirectory", "");
-  }, []);
-
-  const read = async (files: File[]) => {
-    if (files.length === 0) return;
-    dialog.offer(await readThemePackage(files));
-  };
-
-  const picker = (ref: React.RefObject<HTMLInputElement | null>, props: React.ComponentProps<"input">) => (
-    <input
-      ref={ref}
-      type="file"
-      className="hidden"
-      onChange={(event) => {
-        const files = Array.from(event.target.files ?? []);
-        event.target.value = "";
-        void read(files);
-      }}
-      {...props}
-    />
-  );
-
-  const element = (
-    <>
-      {picker(zipRef, { accept: ".zip,application/zip", "aria-label": t(($) => $.appearance.import.from_zip) })}
-      {picker(folderRef, { multiple: true, "aria-label": t(($) => $.appearance.import.from_folder) })}
-      {dialog.element}
-    </>
-  );
-  return { chooseZip: () => zipRef.current?.click(), chooseFolder: () => folderRef.current?.click(), element };
-}
-
-function themeGuideUrl(language: string): string {
-  return `https://multica.ai/docs${docsLocalePrefix(language)}/developers/themes`;
-}
-
-function downloadFile(data: Uint8Array<ArrayBuffer>, name: string, type: string) {
-  const url = URL.createObjectURL(new Blob([data], { type }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = name;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
-}
-
-/**
- * Themes installed from the store, and their updates. The store is only
- * asked when this is clicked or the Manage window has been opened, and not
- * at all when the server does not serve it.
- */
-function StoreThemesRow() {
-  const { t } = useT("settings");
-  const enabled = useConfigStore((s) => s.themeStoreEnabled);
-  const themes = useInstalledThemesStore((s) => s.themes);
-  const fromStore = useInstalledThemesStore((s) => s.fromStore);
-  const listing = useQuery(storeThemesOptions(false));
-  const install = useStoreThemeInstall();
-  const [updating, setUpdating] = useState(false);
-  const count = themes.filter((theme) => theme.id in fromStore).length;
-  if (!enabled || count === 0) return null;
-  const updates = (listing.data ?? []).filter((theme) => storeThemeState(theme, { themes, fromStore }) === "update");
-
-  const check = async () => {
-    const result = await listing.refetch();
-    if (result.isError || !result.data) {
-      toast.error(t(($) => $.appearance.store.error));
-      return;
-    }
-    const current = useInstalledThemesStore.getState();
-    if (!result.data.some((theme) => storeThemeState(theme, current) === "update")) {
-      toast.success(t(($) => $.appearance.updates.up_to_date));
-    }
-  };
-  const updateAll = async () => {
-    setUpdating(true);
-    try {
-      for (const theme of updates) await install(theme);
-    } finally {
-      setUpdating(false);
-    }
-  };
-
-  return (
-    <SettingsRow
-      label={t(($) => $.appearance.updates.title)}
-      description={t(($) => $.appearance.updates.description, { count })}
-      anchor="theme-updates"
-    >
-      {updates.length > 0 ? (
-        <Button size="sm" disabled={updating} onClick={() => void updateAll()}>
-          {updating
-            ? t(($) => $.appearance.store.installing)
-            : t(($) => $.appearance.updates.update_all, { count: updates.length })}
-        </Button>
-      ) : (
-        <Button variant="outline" size="sm" disabled={listing.isFetching} onClick={() => void check()}>
-          {listing.isFetching ? t(($) => $.appearance.updates.checking) : t(($) => $.appearance.updates.check)}
-        </Button>
-      )}
-    </SettingsRow>
-  );
-}
-
-/**
- * Making a theme: import one, or duplicate the active theme as a starting
- * point. On Desktop the copy is written into the themes folder, applied, and
- * edits to it apply as they are saved; on web it downloads as a .zip to edit
- * and import.
- */
-function OwnThemeRow({ theme }: { theme: Theme }) {
-  const { t } = useT("settings");
-  const locale = useLocale();
-  const themeLabelFor = useThemeLabel();
-  const importer = useThemeImport();
-  const install = useInstalledThemesStore((s) => s.install);
-  const set = useAppearanceStore((s) => s.set);
-  const folder = themeFolderAPI();
-
-  const duplicate = async () => {
-    const taken = [...BUILT_IN_THEMES, ...useInstalledThemesStore.getState().themes].map((t) => t.id);
-    if (!folder) {
-      const target = themeCopyTarget(theme, taken);
-      const file = `${target.id}.zip`;
-      downloadFile(writeZip(exportTheme(theme, target)), file, "application/zip");
-      toast.success(t(($) => $.appearance.tools.duplicated_web, { file }));
-      return;
-    }
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const target = themeCopyTarget(theme, taken);
-      const files = exportTheme(theme, target);
-      const result = await folder.writeThemeFolder(target.id, files);
-      if (result.ok) {
-        const copy = themeFromFiles(files);
-        if (copy.ok) install(copy.theme);
-        set({ theme: target.id });
-        void folder.openThemeFolder(target.id);
-        toast.success(t(($) => $.appearance.tools.duplicated_desktop, { name: target.name }));
-        return;
-      }
-      if (result.reason !== "exists") {
-        toast.error(t(($) => $.appearance.tools.duplicate_failed, { error: result.error ?? result.reason }));
-        return;
-      }
-      taken.push(target.id);
-    }
-    toast.error(t(($) => $.appearance.tools.duplicate_failed, { error: "exists" }));
-  };
-
-  return (
-    <SettingsRow
-      label={
-        <span className="flex items-center gap-2">
-          {t(($) => $.appearance.own.title)}
-          <Badge variant="secondary">{t(($) => $.appearance.import.beta)}</Badge>
-        </span>
-      }
-      description={t(($) => $.appearance.own.description)}
-      anchor="theme-import"
-    >
-      <div className="flex items-center gap-2">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="text-muted-foreground"
-          onClick={() => openExternal(themeGuideUrl(locale))}
-          aria-label={t(($) => $.appearance.tools.guide)}
-          title={t(($) => $.appearance.tools.guide)}
-        >
-          <BookOpen />
-        </Button>
-        {folder ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="text-muted-foreground"
-            onClick={() => void folder.openThemeFolder()}
-            aria-label={t(($) => $.appearance.tools.open_folder)}
-            title={t(($) => $.appearance.tools.open_folder)}
-          >
-            <FolderOpen />
-          </Button>
-        ) : null}
-        <DropdownMenu>
-          <DropdownMenuTrigger render={<Button variant="outline" size="sm" />}>
-            {t(($) => $.appearance.import.button)}
-            <ChevronDown data-icon="inline-end" className="text-muted-foreground" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-56">
-            <DropdownMenuItem onClick={importer.chooseZip}>
-              <FileArchive />
-              {t(($) => $.appearance.import.from_zip)}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={importer.chooseFolder}>
-              <FolderInput />
-              {t(($) => $.appearance.import.from_folder)}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => void duplicate()}>
-              <Copy />
-              {t(($) => $.appearance.tools.duplicate, { name: themeLabelFor(theme) })}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {importer.element}
-      </div>
-    </SettingsRow>
   );
 }
 
@@ -533,10 +218,8 @@ function ThemeOptionsSection() {
   const prefs = useAppearanceStore(useShallow(selectAppearance));
   const setThemeOption = useAppearanceStore((s) => s.setThemeOption);
   const set = useAppearanceStore((s) => s.set);
-  useInstalledThemesStore((s) => s.themes);
-  const safeMode = useThemeSafeMode((s) => s.active);
   const themeLabelFor = useThemeLabel();
-  const theme = activeTheme(prefs, safeMode);
+  const theme = activeTheme(prefs);
   const options = theme.options ?? [];
   if (options.length === 0) return null;
   const chosen = prefs.themeOptions[theme.id];

@@ -114,7 +114,6 @@ function renderThread(replies: TimelineEntry[], replyScrollParent: HTMLElement |
         onReply={vi.fn().mockResolvedValue(true)}
         onEdit={vi.fn().mockResolvedValue(undefined)}
         onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
         onCopyLink={vi.fn()}
         onCreateSubIssue={vi.fn()}
       />

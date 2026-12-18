@@ -88,19 +88,6 @@ type AutopilotResponse struct {
 	CanManageAccess *bool `json:"can_manage_access,omitempty"`
 }
 
-type AutopilotQuotaUsageResponse struct {
-	Action        string           `json:"action"`
-	Used          *int64           `json:"used"`
-	Reserved      *int64           `json:"reserved"`
-	Total         *int64           `json:"total"`
-	Limit         *int64           `json:"limit"`
-	Reached       *bool            `json:"reached"`
-	PeriodStart   *string          `json:"period_start"`
-	PeriodEnd     *string          `json:"period_end"`
-	ResetAt       *string          `json:"reset_at"`
-	BlockedCounts map[string]int64 `json:"blocked_counts"`
-}
-
 // AutopilotCollaboratorEntry is a member explicitly granted write access to an
 // autopilot, surfaced on the detail response and the collaborator endpoints.
 type AutopilotCollaboratorEntry struct {
@@ -713,12 +700,6 @@ var (
 		forbiddenCode:    autopilotActorNotMemberCode,
 		forbiddenMsg:     "the person this run acts for is not a member of this workspace",
 	}
-	autopilotAccessRefusal = autopilotRefusal{
-		noOriginatorCode: autopilotNoOriginatorCode,
-		noOriginatorMsg:  "no human authorized this change: the calling run records no originator",
-		forbiddenCode:    autopilotForbiddenCode,
-		forbiddenMsg:     "only the autopilot creator or a workspace admin can manage access",
-	}
 	autopilotTriggerRefusal = autopilotRefusal{
 		noOriginatorCode: autopilotTriggerNoOriginatorCode,
 		noOriginatorMsg:  "no human authorized this trigger: the calling run records no originator",
@@ -815,26 +796,6 @@ func (h *Handler) requireAutopilotWrite(w http.ResponseWriter, r *http.Request, 
 	return member, true
 }
 
-// requireAutopilotAccessManagement enforces the narrower predicate used by the
-// collaborator (access list) endpoints: only the autopilot's creator or a
-// workspace owner/admin may grant or revoke access. A granted collaborator
-// keeps its own write/execute rights (edit, trigger, manage triggers/secrets)
-// but cannot manage the access list — this stops a collaborator from
-// re-granting access to others or revoking peers (privilege escalation).
-// See MUL-3807. Like every gate here it judges the acting member, since a grant
-// is the most durable write on this surface: it outlives the run that made it.
-func (h *Handler) requireAutopilotAccessManagement(w http.ResponseWriter, r *http.Request, ap db.Autopilot, workspaceID string) (db.Member, bool) {
-	member, ok := h.requireAutopilotActingMember(w, r, workspaceID, autopilotAccessRefusal)
-	if !ok {
-		return db.Member{}, false
-	}
-	if !autopilotWriteByOwnership(ap, member) {
-		writeErrorCode(w, http.StatusForbidden, autopilotAccessRefusal.forbiddenCode, autopilotAccessRefusal.forbiddenMsg)
-		return db.Member{}, false
-	}
-	return member, true
-}
-
 func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 	var req CreateAutopilotRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -907,8 +868,8 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Parse before insert so a malformed payload doesn't open a transaction.
-	subscribers, ok := parseAutopilotSubscribers(w, req.Subscribers)
-	if !ok {
+	if len(req.Subscribers) > 0 {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
 	}
 
@@ -925,9 +886,6 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 	// deleting member rows. Re-checking membership after those locks means
 	// either this save commits first and revocation prunes it, or revocation
 	// commits first and this save rejects the departed subscriber.
-	if !h.lockAndValidateAutopilotSubscribers(w, r, qtx, subscribers, wsUUID) {
-		return
-	}
 
 	// Keep save-time readiness validation in the same transaction as the
 	// insert. The assignment lock serializes this path with Runtime teardown,
@@ -962,16 +920,6 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	for _, subscriber := range subscribers {
-		if err := qtx.AddAutopilotSubscriber(r.Context(), db.AddAutopilotSubscriberParams{
-			AutopilotID: autopilot.ID,
-			UserType:    "member",
-			UserID:      subscriber.UserID,
-		}); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to add autopilot subscriber")
-			return
-		}
-	}
 	if err := tx.Commit(r.Context()); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create autopilot")
 		return
@@ -1195,19 +1143,9 @@ func (h *Handler) UpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Parse subscriber wire values up-front. Mutable membership is revalidated
-	// under the revocation serialization locks after the transaction starts.
-	var (
-		subscribers        []autopilotSubscriberCandidate
-		replaceSubscribers bool
-	)
-	if _, sent := rawFields["subscribers"]; sent {
-		replaceSubscribers = true
-		validated, vok := parseAutopilotSubscribers(w, req.Subscribers)
-		if !vok {
-			return
-		}
-		subscribers = validated
+	if req.Subscribers != nil {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
+		return
 	}
 
 	tx, err := h.TxStarter.Begin(r.Context())
@@ -1220,9 +1158,6 @@ func (h *Handler) UpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 
 	// Lock subscriber identities before assignment and autopilot rows. This is
 	// the same global order used by CreateAutopilot and member revocation.
-	if !h.lockAndValidateAutopilotSubscribers(w, r, qtx, subscribers, prev.WorkspaceID) {
-		return
-	}
 
 	// Retargeting must validate the polymorphic reference; resuming must also
 	// validate Runtime readiness. Keep both in this transaction so Runtime
@@ -1301,23 +1236,6 @@ func (h *Handler) UpdateAutopilot(w http.ResponseWriter, r *http.Request) {
 		}); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to update autopilot")
 			return
-		}
-	}
-
-	if replaceSubscribers {
-		if err := qtx.DeleteAutopilotSubscribersForAutopilot(r.Context(), autopilot.ID); err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to update subscribers")
-			return
-		}
-		for _, subscriber := range subscribers {
-			if err := qtx.AddAutopilotSubscriber(r.Context(), db.AddAutopilotSubscriberParams{
-				AutopilotID: autopilot.ID,
-				UserType:    "member",
-				UserID:      subscriber.UserID,
-			}); err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to add autopilot subscriber")
-				return
-			}
 		}
 	}
 
@@ -1461,148 +1379,6 @@ func (h *Handler) DeleteAutopilot(w http.ResponseWriter, r *http.Request) {
 
 	h.publish(protocol.EventAutopilotDeleted, workspaceID, "member", userID, map[string]any{"autopilot_id": uuidToString(idUUID)})
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// ── Collaborator (access grant) management ───────────────────────────────────
-
-type AutopilotCollaboratorRequest struct {
-	UserID string `json:"user_id"`
-}
-
-func (h *Handler) writeAutopilotCollaborators(w http.ResponseWriter, r *http.Request, autopilotID pgtype.UUID, status int) {
-	collaborators, err := h.Queries.ListAutopilotCollaborators(r.Context(), autopilotID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load collaborators")
-		return
-	}
-	resp := make([]AutopilotCollaboratorEntry, len(collaborators))
-	for i, c := range collaborators {
-		resp[i] = collaboratorToEntry(c)
-	}
-	writeJSON(w, status, map[string]any{"collaborators": resp})
-}
-
-// AddAutopilotCollaborator grants a workspace member explicit write access to
-// the autopilot. Only the autopilot's creator or a workspace owner/admin can
-// manage the access list; a granted collaborator cannot re-grant to others
-// (privilege escalation). See MUL-3807.
-func (h *Handler) AddAutopilotCollaborator(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	workspaceID := h.resolveWorkspaceID(r)
-
-	ap, ok := h.loadAutopilotInWorkspace(w, r, id, workspaceID)
-	if !ok {
-		return
-	}
-	actor, ok := h.requireAutopilotAccessManagement(w, r, ap, workspaceID)
-	if !ok {
-		return
-	}
-
-	var req AutopilotCollaboratorRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if req.UserID == "" {
-		writeError(w, http.StatusBadRequest, "user_id is required")
-		return
-	}
-	targetUUID, ok := parseUUIDOrBadRequest(w, req.UserID, "user_id")
-	if !ok {
-		return
-	}
-
-	// granted_by is the audit record of who widened access. A grant outlives the
-	// run that made it, so it must name the human who authorized it rather than
-	// the owner of the machine the request came from (MUL-7108).
-	grantedByUUID := actor.UserID
-	grantedBy := uuidToString(grantedByUUID)
-
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-	// Member removal prunes grants under this lock; taking it before the
-	// membership check keeps a concurrent grant from landing behind the prune.
-	if err := qtx.LockSubscriberWrites(r.Context(), db.LockSubscriberWritesParams{
-		WorkspaceID: ap.WorkspaceID,
-		UserID:      targetUUID,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-	// Only workspace members can be granted access — agents already reach
-	// autopilots through their own dispatch path, not this grant list.
-	if _, err := qtx.LockActiveMember(r.Context(), db.LockActiveMemberParams{
-		UserID:      targetUUID,
-		WorkspaceID: ap.WorkspaceID,
-	}); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, http.StatusBadRequest, "user_id must be a member of this workspace")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-	if _, err := qtx.AddAutopilotCollaborator(r.Context(), db.AddAutopilotCollaboratorParams{
-		AutopilotID: ap.ID,
-		UserType:    "member",
-		UserID:      targetUUID,
-		GrantedBy:   grantedByUUID,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to grant access")
-		return
-	}
-
-	h.publish(protocol.EventAutopilotUpdated, workspaceID, "member", grantedBy, map[string]any{
-		"autopilot_id": uuidToString(ap.ID),
-	})
-	h.writeAutopilotCollaborators(w, r, ap.ID, http.StatusCreated)
-}
-
-// RemoveAutopilotCollaborator revokes a member's explicit write grant. Only the
-// autopilot's creator or a workspace owner/admin can manage the access list; a
-// collaborator cannot revoke peers. Implicit writers (creator / owner / admin)
-// are unaffected — there is no row to remove.
-func (h *Handler) RemoveAutopilotCollaborator(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	userID := chi.URLParam(r, "userId")
-	workspaceID := h.resolveWorkspaceID(r)
-
-	ap, ok := h.loadAutopilotInWorkspace(w, r, id, workspaceID)
-	if !ok {
-		return
-	}
-	actor, ok := h.requireAutopilotAccessManagement(w, r, ap, workspaceID)
-	if !ok {
-		return
-	}
-	targetUUID, ok := parseUUIDOrBadRequest(w, userID, "user id")
-	if !ok {
-		return
-	}
-
-	if err := h.Queries.DeleteAutopilotCollaborator(r.Context(), db.DeleteAutopilotCollaboratorParams{
-		AutopilotID: ap.ID,
-		UserType:    "member",
-		UserID:      targetUUID,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to revoke access")
-		return
-	}
-
-	h.publish(protocol.EventAutopilotUpdated, workspaceID, "member", uuidToString(actor.UserID), map[string]any{
-		"autopilot_id": uuidToString(ap.ID),
-	})
-	h.writeAutopilotCollaborators(w, r, ap.ID, http.StatusOK)
 }
 
 // ── Trigger management ──────────────────────────────────────────────────────
@@ -2500,31 +2276,9 @@ func (h *Handler) TriggerAutopilot(w http.ResponseWriter, r *http.Request) {
 	if idempotencyKey == "" {
 		idempotencyKey = service.NewRequestIdempotencyKey()
 	}
-	startedBy := service.ManualRunStartedByMember
-	if actorType, _ := h.resolveActor(r, requestUserID(r), workspaceID); actorType == "agent" {
-		startedBy = service.ManualRunStartedByAgent
-	}
-	run, reasonCode, err := h.AutopilotService.DispatchAutopilotManualWithKey(r.Context(), autopilot, pgtype.UUID{}, nil, invokerUserID, idempotencyKey, startedBy)
+	run, reasonCode, err := h.AutopilotService.DispatchAutopilotManualWithKey(r.Context(), autopilot, pgtype.UUID{}, nil, invokerUserID, idempotencyKey)
 	if err != nil {
-		var quotaErr *service.AutopilotQuotaExceededError
-		if errors.As(err, &quotaErr) {
-			retryAfter := int64(time.Until(quotaErr.ResetAt).Seconds())
-			if retryAfter < 1 {
-				retryAfter = 1
-			}
-			w.Header().Set("Retry-After", strconv.FormatInt(retryAfter, 10))
-			writeJSON(w, http.StatusTooManyRequests, map[string]any{
-				"reason_code": "quota_exceeded", "used": quotaErr.Used,
-				"reserved": quotaErr.Reserved, "limit": quotaErr.Limit,
-				"reset_at": quotaErr.ResetAt.UTC().Format(time.RFC3339),
-			})
-			return
-		}
-		// Everything past the quota branch is an unclassified internal failure
-		// whose chain carries pgx constraint/table names and internal ids. Any
-		// workspace member can reach "run now", so the detail stays in the log
-		// and the response is the same fixed 5xx string the rest of this file
-		// returns (MUL-6472).
+		// Keep database errors out of the client response.
 		slog.Error("trigger autopilot failed",
 			"error", err,
 			"autopilot_id", uuidToString(autopilot.ID),
@@ -2540,42 +2294,6 @@ func (h *Handler) TriggerAutopilot(w http.ResponseWriter, r *http.Request) {
 	if reasonCode != "" {
 		c := string(reasonCode)
 		resp.ReasonCode = &c
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// GetAutopilotQuotaUsage exposes Cloud-provided interval facts plus durable
-// server-owned blocked counts. When the gate is off or malformed, the service
-// returns before any quota-table read.
-func (h *Handler) GetAutopilotQuotaUsage(w http.ResponseWriter, r *http.Request) {
-	workspaceID, err := util.ParseUUID(h.resolveWorkspaceID(r))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid workspace")
-		return
-	}
-	usage, err := h.AutopilotService.AutopilotQuotaUsage(r.Context(), workspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load autopilot quota usage")
-		return
-	}
-	resp := AutopilotQuotaUsageResponse{Action: "off"}
-	if usage.Enabled {
-		resp.Action = usage.Action
-		resp.Used, resp.Reserved, resp.Total = usage.Used, usage.Reserved, usage.Total
-		resp.Limit, resp.Reached = usage.Limit, usage.Reached
-		resp.BlockedCounts = usage.BlockedCounts
-		if usage.PeriodStart != nil {
-			v := usage.PeriodStart.UTC().Format(time.RFC3339)
-			resp.PeriodStart = &v
-		}
-		if usage.PeriodEnd != nil {
-			v := usage.PeriodEnd.UTC().Format(time.RFC3339)
-			resp.PeriodEnd = &v
-		}
-		if usage.ResetAt != nil {
-			v := usage.ResetAt.UTC().Format(time.RFC3339)
-			resp.ResetAt = &v
-		}
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

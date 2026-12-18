@@ -430,9 +430,8 @@ func (h *Handler) announceReopenedQuestion(r *http.Request, question db.Comment,
 
 func (h *Handler) questionCommentResponse(r *http.Request, c db.Comment) CommentResponse {
 	cid := uuidToString(c.ID)
-	reactions := h.groupReactions(r, []pgtype.UUID{c.ID})
 	attachments := h.groupAttachments(r, []pgtype.UUID{c.ID})
-	return commentToResponse(c, reactions[cid], attachments[cid])
+	return commentToResponse(c, nil, attachments[cid])
 }
 
 // writeQuestionAlreadyAnswered answers 409 with the question as it stands, so

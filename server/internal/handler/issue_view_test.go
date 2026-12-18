@@ -30,7 +30,6 @@ func TestCreateAndListIssueView(t *testing.T) {
 	view, code, body := createIssueViewForTest(t, map[string]any{
 		"name":       "Needs review",
 		"scope_type": "workspace",
-		"visibility": "workspace",
 		"query":      map[string]any{"statusFilters": []string{"in_review"}},
 		"display":    map[string]any{"viewMode": "board"},
 	})
@@ -40,8 +39,8 @@ func TestCreateAndListIssueView(t *testing.T) {
 	if view.Revision != 1 || view.DefinitionVersion != 1 {
 		t.Fatalf("expected revision=1 definition_version=1, got %d/%d", view.Revision, view.DefinitionVersion)
 	}
-	if view.Visibility != "workspace" {
-		t.Fatalf("expected workspace visibility, got %s", view.Visibility)
+	if view.Visibility != "private" {
+		t.Fatalf("expected private visibility, got %s", view.Visibility)
 	}
 
 	w := httptest.NewRecorder()
@@ -68,7 +67,6 @@ func TestMyIssueViewForcedPrivate(t *testing.T) {
 		"name":          "My assigned",
 		"scope_type":    "my",
 		"scope_variant": "assigned",
-		"visibility":    "workspace", // must be overridden
 		"query":         map[string]any{},
 	})
 	if code != http.StatusCreated {
@@ -123,7 +121,6 @@ func TestListAllIssueViewsAcrossScopes(t *testing.T) {
 	shared, code, body := createIssueViewForTest(t, map[string]any{
 		"name":       "Shared board",
 		"scope_type": "workspace",
-		"visibility": "workspace",
 		"query":      map[string]any{},
 	})
 	if code != http.StatusCreated {
@@ -159,13 +156,14 @@ func TestListAllIssueViewsAcrossScopes(t *testing.T) {
 		return ids
 	}
 
+	dbfx.Exec(t, "UPDATE issue_view SET visibility='workspace' WHERE id=$1", shared.ID)
 	own := listAll("")
 	if !own[shared.ID] || !own[mine.ID] {
 		t.Fatalf("owner's all-list must include every scope, got %v", own)
 	}
 	other := listAll(createSecondWorkspaceMember(t))
-	if !other[shared.ID] {
-		t.Fatalf("shared view missing from another member's all-list")
+	if other[shared.ID] {
+		t.Fatal("another member can see the owner's view")
 	}
 	if other[mine.ID] {
 		t.Fatalf("private view leaked into another member's all-list")
@@ -206,14 +204,10 @@ func TestUpdateIssueViewRevisionConflict(t *testing.T) {
 	}
 }
 
-// A shared view is writable by its owner and workspace admins only; a plain
-// member who can open it is refused, and someone else's private view stays
-// a 404 even for an admin.
-func TestIssueViewWritesRequireOwnerOrAdmin(t *testing.T) {
+func TestIssueViewWritesRequireOwner(t *testing.T) {
 	shared, code, body := createIssueViewForTest(t, map[string]any{
 		"name":       "Shared, owner-managed",
 		"scope_type": "workspace",
-		"visibility": "workspace",
 		"query":      map[string]any{},
 	})
 	if code != http.StatusCreated {
@@ -247,11 +241,12 @@ func TestIssueViewWritesRequireOwnerOrAdmin(t *testing.T) {
 	}
 
 	member := createSecondWorkspaceMember(t)
-	if got := patch(member, shared); got != http.StatusForbidden {
-		t.Fatalf("member update of a shared view: expected 403, got %d", got)
+	dbfx.Exec(t, "UPDATE issue_view SET visibility='workspace' WHERE id=$1", shared.ID)
+	if got := patch(member, shared); got != http.StatusNotFound {
+		t.Fatalf("other member patched historical view: %d", got)
 	}
-	if got := remove(member, shared); got != http.StatusForbidden {
-		t.Fatalf("member delete of a shared view: expected 403, got %d", got)
+	if got := remove(member, shared); got != http.StatusNotFound {
+		t.Fatalf("other member deleted historical view: %d", got)
 	}
 
 	if _, err := testPool.Exec(context.Background(),
@@ -265,11 +260,11 @@ func TestIssueViewWritesRequireOwnerOrAdmin(t *testing.T) {
 	if got := remove(member, private); got != http.StatusNotFound {
 		t.Fatalf("admin delete of another's private view: expected 404, got %d", got)
 	}
-	if got := patch(member, shared); got != http.StatusOK {
-		t.Fatalf("admin update of a shared view: expected 200, got %d", got)
+	if got := patch(member, shared); got != http.StatusNotFound {
+		t.Fatalf("admin patched historical view: %d", got)
 	}
-	if got := remove(member, shared); got != http.StatusNoContent {
-		t.Fatalf("admin delete of a shared view: expected 204, got %d", got)
+	if got := remove(member, shared); got != http.StatusNotFound {
+		t.Fatalf("admin deleted historical view: %d", got)
 	}
 }
 
@@ -469,7 +464,6 @@ func TestPinIssueView(t *testing.T) {
 	shared, code, body := createIssueViewForTest(t, map[string]any{
 		"name":       "Pinnable",
 		"scope_type": "workspace",
-		"visibility": "workspace",
 		"query":      map[string]any{},
 	})
 	if code != http.StatusCreated {
@@ -501,7 +495,7 @@ func TestPinIssueView(t *testing.T) {
 		return w.Code
 	}
 
-	// Shared view: any member can pin it.
+	// The owner may pin their own view.
 	if got := pinView("", shared.ID); got != http.StatusCreated {
 		t.Fatalf("pin shared view: expected 201, got %d", got)
 	}
@@ -534,7 +528,6 @@ func TestListPinsHidesViewPinsWithoutOptIn(t *testing.T) {
 	view, code, body := createIssueViewForTest(t, map[string]any{
 		"name":       "Pinned for compat",
 		"scope_type": "workspace",
-		"visibility": "workspace",
 		"query":      map[string]any{},
 	})
 	if code != http.StatusCreated {
@@ -773,5 +766,23 @@ func TestDeletingViewsSweepsTheirPins(t *testing.T) {
 	}
 	if n := countViewPins(); n != 0 {
 		t.Fatalf("pin survived project deletion: %d rows", n)
+	}
+}
+
+func TestIssueViewSharingRejected(t *testing.T) {
+	body := map[string]any{"scope_type": "workspace", "name": "Personal", "visibility": "workspace", "query": map[string]any{}}
+	if _, status, _ := createIssueViewForTest(t, body); status != http.StatusBadRequest {
+		t.Fatalf("create with sharing: got %d", status)
+	}
+	delete(body, "visibility")
+	v, status, detail := createIssueViewForTest(t, body)
+	if status != http.StatusCreated {
+		t.Fatalf("create: %d %s", status, detail)
+	}
+	req := newRequest("PATCH", "/api/issue-views/"+v.ID, map[string]any{"visibility": "workspace", "expected_revision": v.Revision})
+	w := httptest.NewRecorder()
+	testHandler.UpdateIssueView(w, withURLParam(req, "id", v.ID))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("update with sharing: got %d", w.Code)
 	}
 }

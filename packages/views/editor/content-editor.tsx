@@ -59,7 +59,7 @@ import {
 import type { MentionItem } from "./extensions/mention-suggestion";
 import type { IssueIdentifierResolver } from "./extensions/issue-identifier-autolink";
 import type { BuiltinCommandSuggestionOptions } from "./extensions/slash-command-suggestion";
-import { createEditorExtensions, type EditorCollaboration } from "./extensions";
+import { createEditorExtensions } from "./extensions";
 import {
   uploadAndInsertFile,
   insertUploadPlaceholder,
@@ -74,7 +74,6 @@ import { EditorBubbleMenu } from "./bubble-menu";
 import { BlockHandle } from "./block-handle";
 import { DocInlineIssueCreate, type DocIssueCreateConfig } from "./doc-inline-issue-create";
 import { posFromAnchor, type TextAnchor } from "./text-anchor";
-import { insertDictation } from "./utils/insert-dictation";
 import { useLinkHover, LinkHoverCard } from "./link-hover-card";
 import { useOpenAttachmentLink } from "./use-open-attachment-link";
 import { AttachmentDownloadProvider } from "./attachment-download-context";
@@ -285,14 +284,6 @@ interface ContentEditorBaseProps {
    * signal to swap their static shell for the live editor.
    */
   onReady?: () => void;
-  /**
-   * Edit a shared Yjs document with other people and agents. The document is
-   * the source of truth: `value` / `defaultValue` are ignored, there is no
-   * local history to adopt external content into, and `onUpdate` only reports
-   * what the shared document now holds. The host remounts the editor (`key`)
-   * to switch documents.
-   */
-  collaboration?: EditorCollaboration;
 }
 
 type ContentEditorValueProps =
@@ -358,15 +349,6 @@ interface ContentEditorRef {
    * losing the fragment.
    */
   insertMarkdownAtEnd: (markdown: string) => boolean;
-  /**
-   * Insert plain text where the user would type next — the caret, or the end
-   * of the document when the editor has not been focused since it mounted —
-   * with a space before it when two words of a spaced language would touch.
-   * Fires the normal `onUpdate` pipeline. For voice input, whose text arrives
-   * after focus has moved to the mic button. Returns false while the Tiptap
-   * instance is not up.
-   */
-  insertText: (text: string) => boolean;
   /**
    * Draw a placeholder for an upload this document is not showing yet, and
    * report whether it landed.
@@ -461,7 +443,6 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
       attachmentsLoading = false,
       flushPendingOnUnmount = false,
       onReady,
-      collaboration,
     },
     ref,
   ) {
@@ -651,7 +632,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     // cost hundreds of milliseconds per keystroke in a controlled host
     // (MUL-10424).
     const [{ initialMarkdown, initialContent }] = useState(() => {
-      const markdown = collaboration ? "" : (value ?? defaultValue ?? "");
+      const markdown = (value ?? defaultValue ?? "");
       return {
         initialMarkdown: markdown,
         initialContent: markdown
@@ -666,19 +647,12 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     // auto-focusing a brand-new conversation) would hit a null editor and no-op.
     // Latch the intent here and honor it in `onCreate` once the editor exists.
     const focusOnReadyRef = useRef(false);
-    // Whether the user has placed a caret in this instance; until then the
-    // selection is the parser's default at the start of the document.
-    const caretPlacedRef = useRef(false);
     // Large markdown is parsed in chunks to dodge marked's O(n²) tokenizer (see
     // parseMarkdownChunked). Small docs stay on the single-parse fast path.
     const mountChunked = initialContent.length > MARKDOWN_CHUNK_THRESHOLD;
 
     // Tiptap compares these to the editor's options after every render and,
     // when they differ, calls `setOptions`, which re-runs every plugin view.
-    // The collaboration plugin answers that by diffing the whole document
-    // against the shared one, so a fresh array or object on each render made
-    // every host re-render cost a pass over the doc (MUL-9751). Extensions are
-    // only read when the editor is created; editorProps follow their inputs.
     const [extensions] = useState(() =>
       createEditorExtensions({
         placeholder: () => placeholderRef.current,
@@ -706,7 +680,6 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
             quickActionMenuRef.current?.getQuickActionContent?.(id) ?? "",
         },
         resolveIssueIdentifierRef,
-        collaboration,
       }),
     );
     const editorProps = useMemo<EditorProps>(
@@ -797,7 +770,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
         // The watermark only gates emitting and syncing `value`, which a
         // shared document does without; serializing it here was a pass over
         // the whole document on every open.
-        if (!collaboration) lastEmittedRef.current = normalizeEditorMarkdown(ed);
+        lastEmittedRef.current = normalizeEditorMarkdown(ed);
         if (focusOnReadyRef.current) {
           focusOnReadyRef.current = false;
           ed.commands.focus("end");
@@ -836,9 +809,6 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
           lastEmittedRef.current = md;
           onUpdateRef.current?.(md, base);
         }, debounceMs);
-      },
-      onFocus: () => {
-        caretPlacedRef.current = true;
       },
       onBlur: () => {
         onBlurRef.current?.();
@@ -995,7 +965,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
     // without this effect, a WS-driven description update keeps the editor
     // showing stale content until the issue is closed and reopened.
     useEffect(() => {
-      if (!editor || editor.isDestroyed || value === undefined || collaboration) return;
+      if (!editor || editor.isDestroyed || value === undefined) return;
 
       const previousValue = lastSyncedValueRef.current;
       lastSyncedValueRef.current = value;
@@ -1043,7 +1013,7 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
       if (isDirty) return;
 
       applyExternalContent(value);
-    }, [value, editor, applyExternalContent, collaboration]);
+    }, [value, editor, applyExternalContent]);
 
     // Sync external `placeholder` changes into the mounted editor.
     // The Placeholder extension is configured with a getter over `placeholderRef`
@@ -1125,11 +1095,6 @@ const ContentEditor = forwardRef<ContentEditorRef, ContentEditorProps>(
         editor.commands.insertContentAt(editor.state.doc.content.size, markdown, {
           contentType: "markdown",
         });
-        return true;
-      },
-      insertText: (text: string) => {
-        if (!editor || editor.isDestroyed) return false;
-        insertDictation(editor, text, caretPlacedRef.current);
         return true;
       },
       flushPendingUpdate: () => {

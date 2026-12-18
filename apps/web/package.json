@@ -4,25 +4,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "sh -c 'next dev --port \"${FRONTEND_PORT:-3000}\"'",
+    "dev": "sh -c 'next dev --hostname 127.0.0.1 --port \"${FRONTEND_PORT:-3000}\"'",
     "build": "next build",
-    "start": "next start",
+    "start": "next start --hostname 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "typegen": "next typegen",
     "lint": "eslint .",
-    "test": "vitest run",
-    "mdx": "fumadocs-mdx",
-    "postinstall": "fumadocs-mdx"
+    "test": "vitest run"
   },
   "dependencies": {
     "@multica/core": "workspace:*",
-    "@multica/ee": "workspace:*",
     "@multica/ui": "workspace:*",
     "@multica/views": "workspace:*",
     "@tanstack/react-query": "catalog:",
     "dotenv": "^17.4.1",
-    "fumadocs-core": "catalog:",
-    "fumadocs-mdx": "catalog:",
     "next": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

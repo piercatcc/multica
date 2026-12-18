@@ -22,7 +22,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	skillpkg "github.com/multica-ai/multica/server/internal/skill"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -616,14 +615,11 @@ func (h *Handler) CreateSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, err.Error())
 		return
 	}
-	access, ok := h.resolveNewSkillAccess(w, r, workspaceUUID, creatorUUID, req.Visibility, req.VisibleTo)
-	if !ok {
+	if req.Visibility != nil || len(req.VisibleTo) > 0 {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
 	}
-	admission, ok := h.admitNewSkillAccess(w, r, workspaceUUID, access)
-	if !ok {
-		return
-	}
+	access := skillAccess{Visibility: skillVisibilityWorkspace, CreatedBy: creatorUUID}
 
 	resp, err := h.createSkillWithFiles(r.Context(), skillCreateInput{
 		WorkspaceID: workspaceUUID,
@@ -644,7 +640,7 @@ func (h *Handler) CreateSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create skill")
 		return
 	}
-	admission.admitted(r.Context())
+
 	actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
 	h.publishSkillChanged(protocol.EventSkillCreated, workspaceID, actorType, actorID, resp.SkillResponse)
 	writeJSON(w, http.StatusCreated, resp)
@@ -740,23 +736,9 @@ func (h *Handler) UpdateSkill(w http.ResponseWriter, r *http.Request) {
 	if !validSkillBaseRevision(w, req.BaseRevision) {
 		return
 	}
-	accessChange := req.Visibility != nil || req.VisibleTo != nil
-	if req.Visibility != nil && !parseSkillVisibility(w, *req.Visibility) {
+	if req.Visibility != nil || req.VisibleTo != nil {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
-	}
-	var requestedVisibleTo []pgtype.UUID
-	if req.VisibleTo != nil {
-		if requestedVisibleTo, ok = parseSkillVisibleTo(w, *req.VisibleTo); !ok {
-			return
-		}
-	}
-	// Read the release switch and the paid feature before the skill row is
-	// locked; whether the write adds is decided against the locked row.
-	released := true
-	var feature paidFeature
-	if skillAccessRequestMayAdd(req) {
-		released = h.skillAccessReleased(r.Context())
-		feature = h.paidFeature(r.Context(), skill.WorkspaceID, entitlement.FeatureSkillAccessMembers)
 	}
 
 	tx, err := h.TxStarter.Begin(r.Context())
@@ -775,43 +757,6 @@ func (h *Handler) UpdateSkill(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("skill version baseline failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeError(w, http.StatusInternalServerError, "failed to update skill")
 		return
-	}
-
-	var admission featureAdmission
-	if accessChange {
-		locked, err := qtx.LockSkillForVersioning(r.Context(), skill.ID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusNotFound, "skill not found")
-			} else {
-				writeError(w, http.StatusInternalServerError, "failed to load skill")
-			}
-			return
-		}
-		before := skillAccessOf(locked)
-		after, ok := resolveSkillAccessChange(w, r, qtx, locked, req.Visibility, requestedVisibleTo, req.VisibleTo != nil)
-		if !ok {
-			return
-		}
-		if skillAccessAdds(before, after) {
-			if !released {
-				writeSkillAccessDisabled(w)
-				return
-			}
-			if admission, ok = feature.addition(r.Context(), skillAccessOperation(before)); !ok {
-				writeFeatureLocked(w, entitlement.FeatureSkillAccessMembers)
-				return
-			}
-		}
-		if before.Visibility != after.Visibility || !slices.Equal(before.VisibleTo, after.VisibleTo) {
-			if _, err := qtx.UpdateSkillAccess(r.Context(), db.UpdateSkillAccessParams{
-				ID: skill.ID, Visibility: after.Visibility, VisibleTo: after.VisibleTo,
-			}); err != nil {
-				slog.Warn("update skill access failed", append(logger.RequestAttrs(r), "error", err)...)
-				writeError(w, http.StatusInternalServerError, "failed to update skill")
-				return
-			}
-		}
 	}
 
 	params := db.UpdateSkillParams{
@@ -900,7 +845,6 @@ func (h *Handler) UpdateSkill(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to commit")
 		return
 	}
-	admission.admitted(r.Context())
 
 	resp := SkillWithFilesResponse{
 		SkillResponse: skillToResponse(skill),
@@ -910,48 +854,6 @@ func (h *Handler) UpdateSkill(w http.ResponseWriter, r *http.Request) {
 	actorType, actorID := h.resolveActor(r, requestUserID(r), wsID)
 	h.publishSkillChanged(protocol.EventSkillUpdated, wsID, actorType, actorID, resp.SkillResponse)
 	writeJSON(w, http.StatusOK, resp)
-}
-
-// skillAccessRequestMayAdd reports whether an update could add to
-// skill_access_members: only one that asks for members visibility or names
-// someone. Other requests skip reading the feature.
-func skillAccessRequestMayAdd(req UpdateSkillRequest) bool {
-	return (req.Visibility != nil && *req.Visibility == skillVisibilityMembers) ||
-		(req.VisibleTo != nil && len(*req.VisibleTo) > 0)
-}
-
-// resolveSkillAccessChange applies an update's visibility and visible_to to
-// the locked skill. "workspace" clears the list. "members" keeps the list of
-// a skill that already has that visibility and starts an empty one
-// otherwise; a visible_to in the request replaces it. visible_to alone is
-// only valid on a skill that is already "members".
-func resolveSkillAccessChange(w http.ResponseWriter, r *http.Request, qtx *db.Queries, locked db.Skill, visibility *string, visibleTo []pgtype.UUID, hasVisibleTo bool) (skillAccess, bool) {
-	before := skillAccessOf(locked)
-	after := before
-	after.VisibleTo = append([]pgtype.UUID{}, before.VisibleTo...)
-	if visibility != nil {
-		if *visibility == skillVisibilityWorkspace {
-			after.Visibility = skillVisibilityWorkspace
-			after.VisibleTo = []pgtype.UUID{}
-			return after, true
-		}
-		if !before.restricted() {
-			after.VisibleTo = []pgtype.UUID{}
-		}
-		after.Visibility = skillVisibilityMembers
-	} else if !before.restricted() {
-		writeError(w, http.StatusBadRequest, `visible_to requires visibility "members"`)
-		return skillAccess{}, false
-	}
-	if hasVisibleTo {
-		normalized, err := normalizeSkillVisibleTo(r.Context(), qtx, locked.WorkspaceID, locked.CreatedBy, visibleTo)
-		if err != nil {
-			writeSkillVisibleToError(w, err)
-			return skillAccess{}, false
-		}
-		after.VisibleTo = normalized
-	}
-	return after, true
 }
 
 func (h *Handler) DeleteSkill(w http.ResponseWriter, r *http.Request) {
@@ -2568,10 +2470,6 @@ func (h *Handler) resolveImportSkillConflict(w http.ResponseWriter, r *http.Requ
 		h.publishSkillChanged(protocol.EventSkillUpdated, workspaceID, actorType, actorID, resp.SkillResponse)
 		writeJSON(w, http.StatusOK, SkillImportResult{Status: "updated", Skill: &resp})
 	case importOnConflictRename:
-		admission, ok := h.admitNewSkillAccess(w, r, workspaceUUID, access)
-		if !ok {
-			return
-		}
 		resp, err := h.createRenamedImportedSkill(r.Context(), workspaceUUID, creatorUUID, name, imported, config, files, access)
 		if err != nil {
 			slog.Warn("create renamed skill failed", append(logger.RequestAttrs(r), "error", err)...)
@@ -2582,7 +2480,6 @@ func (h *Handler) resolveImportSkillConflict(w http.ResponseWriter, r *http.Requ
 			})
 			return
 		}
-		admission.admitted(r.Context())
 		actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
 		h.publishSkillChanged(protocol.EventSkillCreated, workspaceID, actorType, actorID, resp.SkillResponse)
 		writeJSON(w, http.StatusCreated, SkillImportResult{
@@ -2637,10 +2534,11 @@ func (h *Handler) ImportSkill(w http.ResponseWriter, r *http.Request) {
 	if strategy == "" {
 		strategy = importOnConflictFail
 	}
-	access, ok := h.resolveNewSkillAccess(w, r, workspaceUUID, creatorUUID, req.Visibility, req.VisibleTo)
-	if !ok {
+	if req.Visibility != nil || len(req.VisibleTo) > 0 {
+		writeError(w, http.StatusBadRequest, "sharing settings are not supported")
 		return
 	}
+	access := skillAccess{Visibility: skillVisibilityWorkspace, CreatedBy: creatorUUID}
 
 	source, normalized, err := detectImportSource(req.URL)
 	if err != nil {
@@ -2760,10 +2658,6 @@ func (h *Handler) finishSkillImport(w http.ResponseWriter, r *http.Request, work
 		}
 	}
 
-	admission, ok := h.admitNewSkillAccess(w, r, workspaceUUID, access)
-	if !ok {
-		return
-	}
 	resp, err := h.createImportedSkillWithName(r.Context(), workspaceUUID, creatorUUID, name, imported, config, files, access)
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -2784,7 +2678,6 @@ func (h *Handler) finishSkillImport(w http.ResponseWriter, r *http.Request, work
 		writeError(w, http.StatusInternalServerError, "failed to create skill")
 		return
 	}
-	admission.admitted(r.Context())
 	actorType, actorID := h.resolveActor(r, creatorID, workspaceID)
 	h.publishSkillChanged(protocol.EventSkillCreated, workspaceID, actorType, actorID, resp.SkillResponse)
 	if structuredResult {
@@ -3155,8 +3048,11 @@ func (h *Handler) SetAgentSkills(w http.ResponseWriter, r *http.Request) {
 	if !h.validateAgentSkillIDsInWorkspace(w, r, agent, skillUUIDs, viewer) {
 		return
 	}
-	if len(skillUUIDs) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{skills: len(skillUUIDs)}) {
-		return
+	if len(skillUUIDs) > 0 {
+		if provider, ok := h.resolveAgentProvider(r, agent.WorkspaceID, agent.RuntimeID); ok && provider == "qoder_cloud" {
+			writeError(w, http.StatusBadRequest, "retired runtime provider")
+			return
+		}
 	}
 
 	tx, err := h.TxStarter.Begin(r.Context())
@@ -3222,8 +3118,11 @@ func (h *Handler) AddAgentSkills(w http.ResponseWriter, r *http.Request) {
 	if !h.validateAgentSkillIDsInWorkspace(w, r, agent, skillUUIDs, viewer) {
 		return
 	}
-	if len(skillUUIDs) > 0 && h.rejectQoderOverrides(w, r, agent, qoderOverrides{skills: len(skillUUIDs)}) {
-		return
+	if len(skillUUIDs) > 0 {
+		if provider, ok := h.resolveAgentProvider(r, agent.WorkspaceID, agent.RuntimeID); ok && provider == "qoder_cloud" {
+			writeError(w, http.StatusBadRequest, "retired runtime provider")
+			return
+		}
 	}
 
 	tx, err := h.TxStarter.Begin(r.Context())

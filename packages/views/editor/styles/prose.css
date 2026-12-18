@@ -180,7 +180,7 @@
    Keyed to the UI locale (<html lang>), the best signal available for the
    language people write their issues and comments in. Table cells are listed
    so editable cells (text in a <p>) and readonly cells (bare text) stay equal. */
-.rich-text-editor :is(p, li, th, td):is(:lang(zh), :lang(ja), :lang(ko)) {
+.rich-text-editor :is(p, li, th, td):lang(zh) {
   line-height: var(--content-leading-cjk, 1.75);
 }
 

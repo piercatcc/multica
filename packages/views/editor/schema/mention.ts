@@ -1,6 +1,5 @@
 /**
- * mention node schema and Markdown codec, without the React NodeView, so the
- * collaboration server can parse and serialize documents in Node.
+ * mention node schema and Markdown codec, independent of the React NodeView.
  */
 import Mention from "@tiptap/extension-mention";
 import { mergeAttributes } from "@tiptap/core";

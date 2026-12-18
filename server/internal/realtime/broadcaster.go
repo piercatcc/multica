@@ -59,12 +59,8 @@ type Broadcaster interface {
 	// BroadcastToScope("workspace", workspaceID, message).
 	BroadcastToWorkspace(workspaceID string, message []byte)
 
-	// SendToUser is a back-compat shortcut for
-	// BroadcastToScope("user", userID, message). The optional
-	// excludeWorkspace argument is preserved for the `member:added`
-	// dedup path: connections whose workspaceID matches excludeWorkspace
-	// are skipped.
-	SendToUser(userID string, message []byte, excludeWorkspace ...string)
+	// SendToUser delivers to all connections of the recipient.
+	SendToUser(userID string, message []byte)
 
 	// Broadcast fans a message out to every connection on this node.
 	// Used for daemon:* events that have no workspace scope.

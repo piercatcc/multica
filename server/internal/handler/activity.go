@@ -55,15 +55,14 @@ type TimelineEntry struct {
 	// Server-stamped external write source (e.g. "mcp") and client label snapshot.
 	ActorSource      *string              `json:"actor_source,omitempty"`
 	ActorSourceLabel *string              `json:"actor_source_label,omitempty"`
-	Reactions        []ReactionResponse   `json:"reactions,omitempty"`
-	Attachments    []AttachmentResponse `json:"attachments,omitempty"`
-	ResolvedAt     *string              `json:"resolved_at,omitempty"`
-	ResolvedByType *string              `json:"resolved_by_type,omitempty"`
-	ResolvedByID   *string              `json:"resolved_by_id,omitempty"`
-	PinnedAt       *string              `json:"pinned_at,omitempty"`
-	PinnedByType   *string              `json:"pinned_by_type,omitempty"`
-	PinnedByID     *string              `json:"pinned_by_id,omitempty"`
-	SourceTaskID   *string              `json:"source_task_id,omitempty"`
+	Attachments      []AttachmentResponse `json:"attachments,omitempty"`
+	ResolvedAt       *string              `json:"resolved_at,omitempty"`
+	ResolvedByType   *string              `json:"resolved_by_type,omitempty"`
+	ResolvedByID     *string              `json:"resolved_by_id,omitempty"`
+	PinnedAt         *string              `json:"pinned_at,omitempty"`
+	PinnedByType     *string              `json:"pinned_by_type,omitempty"`
+	PinnedByID       *string              `json:"pinned_by_id,omitempty"`
+	SourceTaskID     *string              `json:"source_task_id,omitempty"`
 	// Set only on a tombstone: a comment deleted while it still had replies.
 	DeletedAt *string `json:"deleted_at,omitempty"`
 	// Supplements lists every running turn this comment steered; the single
@@ -325,7 +324,6 @@ func (h *Handler) commentsToEntries(r *http.Request, comments []db.Comment) []Ti
 	for i, c := range comments {
 		ids[i] = c.ID
 	}
-	reactions := h.groupReactions(r, ids)
 	attachments := h.groupAttachments(r, ids)
 	supplements := h.listCommentSupplements(r.Context(), comments[0].WorkspaceID, ids)
 
@@ -336,33 +334,32 @@ func (h *Handler) commentsToEntries(r *http.Request, comments []db.Comment) []Ti
 		updatedAt := timestampToString(c.UpdatedAt)
 		cid := uuidToString(c.ID)
 		out[i] = TimelineEntry{
-			Type:           "comment",
-			ID:             cid,
-			ActorType:      c.AuthorType,
-			ActorID:        uuidToString(c.AuthorID),
-			Content:        &content,
-			CommentType:      &commentType,
-			QuickActionID:    uuidToPtr(c.QuickActionID),
+			Type:                    "comment",
+			ID:                      cid,
+			ActorType:               c.AuthorType,
+			ActorID:                 uuidToString(c.AuthorID),
+			Content:                 &content,
+			CommentType:             &commentType,
+			QuickActionID:           uuidToPtr(c.QuickActionID),
 			Question:                jsonOrNil(c.Question),
 			QuestionAnswer:          jsonOrNil(c.QuestionAnswer),
 			QuestionAnsweredAt:      timestampToPtr(c.QuestionAnsweredAt),
 			QuestionAnswerCommentID: uuidToPtr(c.QuestionAnswerCommentID),
-			ActorSource:      textToPtr(c.ActorSource),
-			ActorSourceLabel: textToPtr(c.ActorSourceLabel),
-			ParentID:         uuidToPtr(c.ParentID),
-			CreatedAt:      timestampToString(c.CreatedAt),
-			UpdatedAt:      &updatedAt,
-			Revision:       c.Revision,
-			Reactions:      reactions[cid],
-			Attachments:    attachments[cid],
-			ResolvedAt:     timestampToPtr(c.ResolvedAt),
-			ResolvedByType: textToPtr(c.ResolvedByType),
-			ResolvedByID:   uuidToPtr(c.ResolvedByID),
-			PinnedAt:       timestampToPtr(c.PinnedAt),
-			PinnedByType:   textToPtr(c.PinnedByType),
-			PinnedByID:     uuidToPtr(c.PinnedByID),
-			SourceTaskID:   uuidToPtr(c.SourceTaskID),
-			DeletedAt:      timestampToPtr(c.DeletedAt),
+			ActorSource:             textToPtr(c.ActorSource),
+			ActorSourceLabel:        textToPtr(c.ActorSourceLabel),
+			ParentID:                uuidToPtr(c.ParentID),
+			CreatedAt:               timestampToString(c.CreatedAt),
+			UpdatedAt:               &updatedAt,
+			Revision:                c.Revision,
+			Attachments:             attachments[cid],
+			ResolvedAt:              timestampToPtr(c.ResolvedAt),
+			ResolvedByType:          textToPtr(c.ResolvedByType),
+			ResolvedByID:            uuidToPtr(c.ResolvedByID),
+			PinnedAt:                timestampToPtr(c.PinnedAt),
+			PinnedByType:            textToPtr(c.PinnedByType),
+			PinnedByID:              uuidToPtr(c.PinnedByID),
+			SourceTaskID:            uuidToPtr(c.SourceTaskID),
+			DeletedAt:               timestampToPtr(c.DeletedAt),
 		}
 		if receipts := supplements[cid]; len(receipts) > 0 {
 			out[i].Supplements = receipts

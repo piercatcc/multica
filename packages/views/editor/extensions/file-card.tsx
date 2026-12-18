@@ -4,8 +4,7 @@
  * FileCard — Tiptap node extension for rendering uploaded non-image files
  * as styled cards instead of plain markdown links.
  *
- * The schema and Markdown codec live in ../schema/file-card.ts so the
- * collaboration server can load them without React.
+ * The schema and Markdown codec live in ../schema/file-card.ts.
  *
  * Loading pipeline: preprocessFileCards in preprocess.ts converts both the
  * new `!file[name](url)` syntax AND legacy `[name](cdnUrl)` lines into HTML

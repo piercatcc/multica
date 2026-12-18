@@ -28,19 +28,16 @@ let slug: string;
 test.beforeEach(async ({ page }) => {
   api = new TestApiClient();
   const suffix = `${Date.now()}-${test.info().workerIndex}`;
-  await api.login(`image-sizing-${suffix}@multica.ai`, "Image Sizing");
-  const workspace = await api.ensureWorkspace("Image sizing", `image-sizing-${suffix}`);
+  await api.login();
+  const workspace = await api.ensureWorkspace();
   slug = workspace.slug;
-  await api.markUserOnboarded();
   await page.addInitScript((token) => {
-    localStorage.setItem("multica_token", token!);
   }, api.getToken());
   await page.setViewportSize({ width: 1280, height: 900 });
 });
 
 test.afterEach(async () => {
   await api?.cleanup();
-  await api?.deleteWorkspace();
 });
 
 async function uploadImage(image: { file: string; filename: string }, issueId?: string) {

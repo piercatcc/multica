@@ -10,14 +10,6 @@ import { ContentEditor, type ContentEditorRef } from "../../editor";
 import { EditorOverlayOwnerContext } from "../../editor/overlay-owner";
 import { ShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { useT } from "../../i18n";
-import {
-  useComposerVoice,
-  VoiceErrorRow,
-  VoiceHud,
-  VoiceMicButton,
-  VoiceSetupDialog,
-  VoiceStrip,
-} from "../../voice";
 
 /** The existing reply/comment composer owns routing, uploads and submission. */
 export interface AnnotationSendControls {
@@ -102,15 +94,9 @@ export function AnnotationComposer({
       setSending(false);
     }
   };
-  // No voice send: Enter saves the note here, so dictation only inserts.
-  const voice = useComposerVoice({
-    insert: (text) => editorRef.current?.insertText(text) ?? false,
-    scope: annotation.id,
-    disabled: busy,
-  });
 
   return <EditorOverlayOwnerContext.Provider value={owner}>
-    <div ref={voice.rootRef} onFocusCapture={voice.onFocusCapture}
+    <div
       className="relative flex w-96 max-w-[calc(100vw-26px)] flex-col gap-1" aria-busy={busy || undefined}>
       <div className={busy ? "pointer-events-none opacity-60" : undefined} inert={busy || undefined}>
         <ContentEditor ref={editorRef} defaultValue={initialNote}
@@ -121,9 +107,6 @@ export function AnnotationComposer({
           flushPendingOnUnmount
           onUpdate={onChange} onEnter={save} onSubmit={send} />
       </div>
-      <VoiceHud voice={voice} />
-      <VoiceSetupDialog voice={voice} />
-      <VoiceErrorRow voice={voice} className="mx-1" />
       {(sourceMissing || sourceChanged) && <p role={sourceMissing ? "alert" : undefined} className="px-2 text-caption text-muted-foreground">
         {t(($) => $.reply.annotations.source_changed)}
       </p>}
@@ -135,16 +118,12 @@ export function AnnotationComposer({
         {otherAnnotations ? t(($) => hasBody ? $.reply.annotations.send_with_annotations_and_body : $.reply.annotations.send_with_annotations, { count: otherAnnotations })
           : t(($) => $.reply.annotations.send_with_body)}
       </p>}
-      {voice.showStrip ? <div className="flex items-center gap-1 px-1 pb-1">
-        {controls?.recipients && <div className="min-w-0 max-w-[60%] shrink-0 overflow-hidden">{controls.recipients}</div>}
-        <VoiceStrip voice={voice} />
-      </div> : <div className="flex flex-wrap items-center gap-1 px-1 pb-1" inert={busy || undefined}>
+      <div className="flex flex-wrap items-center gap-1 px-1 pb-1" inert={busy || undefined}>
         {existing && onRemove && <IconButton variant="ghost" size="icon-sm"
           className="text-muted-foreground hover:text-destructive" label={t(($) => $.reply.annotations.remove, { number })}
           disabled={busy} onClick={onRemove}><Trash2 /></IconButton>}
         <div className="min-w-0 flex-1">{controls?.recipients}</div>
         <div className="ml-auto flex items-center gap-1">
-          <VoiceMicButton voice={voice} />
           {controls && (controls.restart
             // Stopping a run must stay spelled out, never an unlabeled icon.
             ? <Button size="sm" variant="destructive" disabled={sendDisabled} onClick={send} aria-busy={busy || undefined}>
@@ -163,7 +142,7 @@ export function AnnotationComposer({
             <ShortcutKeycaps shortcut={ENTER} decorative />
           </Button>
         </div>
-      </div>}
+      </div>
     </div>
   </EditorOverlayOwnerContext.Provider>;
 }

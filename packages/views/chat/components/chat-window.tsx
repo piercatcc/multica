@@ -265,7 +265,6 @@ export function ChatWindow() {
       data-mc="chat-window"
       ref={windowRef}
       inert={!isOpen}
-      aria-hidden={!isOpen}
       className={containerClass}
       style={containerStyle}
       initial={{ opacity: 0, scale: hiddenScale, y: hiddenY, ...motionSize }}
@@ -439,7 +438,6 @@ export function ChatWindow() {
        *  agent has been archived (read-only); locked out entirely when there's
        *  no agent (the EmptyState above carries the CTA). */}
       <ChatInput
-        hidden={!isOpen}
         onSend={c.handleSend}
         restoreDraftRequest={c.restoreDraftRequest}
         conversationStarterRequest={c.conversationStarterRequest}

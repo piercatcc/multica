@@ -7,14 +7,10 @@ import {
   workspaceListOptions,
 } from "@multica/core/workspace";
 import { getCurrentSlug, setCurrentWorkspace } from "@multica/core/platform";
-import { isWorkspaceDeletePending } from "@multica/core/workspace/pending-delete";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceSeen } from "@multica/views/workspace/use-workspace-seen";
 import { WorkspacePresencePrefetch } from "@multica/views/layout";
-import { VoiceWorkspaceWords } from "@multica/views/voice";
-import { SourceBackfillModal } from "@multica/views/onboarding";
 import { useTabStore } from "@/stores/tab-store";
-import { useWindowOverlayStore } from "@/stores/window-overlay-store";
 import { ScrollRestorationProvider } from "@multica/views/platform";
 import { createScrollRestorationAdapter } from "@/platform/tab-coordinator";
 import { DocumentTitleSync } from "./document-title-sync";
@@ -43,8 +39,7 @@ let singletonOwner: symbol | null = null;
  * landing on an inaccessible slug can only mean stale state (a persisted
  * tab group for a workspace the current user no longer has access to, or
  * active eviction). Both cases resolve by dropping the stale tab group
- * from the tab store — the TabBar then renders a different workspace or
- * the WindowOverlay takes over (zero valid workspaces).
+ * from the tab store.
  */
 export function WorkspaceRouteLayout() {
   const tabId: string | undefined = useLocation().state?.tabId;
@@ -55,14 +50,6 @@ export function WorkspaceRouteLayout() {
   const [instanceId] = useState(() => Symbol("workspace-route-layout"));
   const user = useAuthStore((s) => s.user);
   const isAuthLoading = useAuthStore((s) => s.isLoading);
-  // While a WindowOverlay is open (onboarding, accept-invite, new-workspace),
-  // the underlying tab is still mounted in the React tree — so this layout
-  // and its SourceBackfillModal would render UNDER the overlay.
-  // Because the modal uses a Portal that targets document.body, it ends up
-  // rendered LATER in the DOM and visually outranks the overlay's z-50.
-  // Suppress the modal whenever any overlay is active; it re-evaluates the
-  // moment the overlay closes.
-  const overlayActive = useWindowOverlayStore((s) => s.overlay !== null);
 
   // Workspace routes require auth. App.tsx renders <DesktopLoginPage>
   // instead of the shell whenever `user` is null, so this tree never mounts
@@ -91,19 +78,11 @@ export function WorkspaceRouteLayout() {
   // one and their queries fire in effects, which run bottom-up — an effect
   // here would set the header AFTER the first child query already used it.
   //
-  // The pending-delete guard exists because this write would otherwise undo
-  // the delete flow's own cleanup (MUL-6231 / #7021). useDeleteWorkspace
-  // clears the singleton and navigates away, but this layout is subscribed to
-  // the overlay store, so opening the new-workspace overlay re-renders it
-  // while the deleted workspace is STILL in the list cache (the invalidation
-  // refetch is a network round-trip). Without the guard we write the dead slug
-  // straight back over the cleanup.
-  //
   // Claiming ownership here — in the same render pass, before any cleanup can
   // run — is what makes the unmount release below safe. React renders the
   // incoming tree before it runs the outgoing tree's effect cleanups, so by
   // the time the old layout tries to release, the new one already owns.
-  if (workspace && workspaceSlug && !isWorkspaceDeletePending(workspace.id)) {
+  if (workspace && workspaceSlug) {
     singletonOwner = instanceId;
     setCurrentWorkspace(workspaceSlug, workspace.id);
   }
@@ -178,7 +157,6 @@ export function WorkspaceRouteLayout() {
     <WorkspaceSlugProvider slug={workspaceSlug}>
       <DocumentTitleSync />
       <WorkspacePresencePrefetch />
-      <VoiceWorkspaceWords />
       <Suspense fallback={null}>
         {adapter ? (
           <ScrollRestorationProvider key={tabId} adapter={adapter}>
@@ -186,13 +164,6 @@ export function WorkspaceRouteLayout() {
           </ScrollRestorationProvider>
         ) : <Outlet />}
       </Suspense>
-      {/* Source-attribution backfill: same Dialog the web shell mounts
-       *  inside DashboardLayout. Desktop's WorkspaceRouteLayout doesn't
-       *  wrap DashboardLayout, so the modal has to be wired in directly
-       *  here. Suppressed while a WindowOverlay is open — a portal-rendered
-       *  Dialog at z-50 would otherwise sit above an active pre-workspace
-       *  overlay. */}
-      {!overlayActive && <SourceBackfillModal />}
     </WorkspaceSlugProvider>
   );
 }

@@ -17,17 +17,6 @@ export {
   type ValidateLocalDirectoryResult,
 } from "./local-directory";
 export {
-  themeFolderAPI,
-  type ThemeFolderAPI,
-  type ThemeFolderFile,
-  type ThemeFolderSnapshot,
-  type ThemeFolderWriteResult,
-} from "./theme-folder";
-export {
-  localVoiceAPI,
-  type LocalVoiceAPI,
-} from "./local-voice";
-export {
   useLocalDaemonStatus,
   type LocalDaemonStatus,
 } from "./use-local-daemon-status";

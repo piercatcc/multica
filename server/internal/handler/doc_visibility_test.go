@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -122,7 +121,6 @@ func TestPrivateDocIsolationAndFolderInheritance(t *testing.T) {
 		testutil.Call(t, testHandler.ListDocVersions, withURLParam(reqAs(viewer, "GET", "/api/docs/"+privDoc.ID+"/versions", nil), "id", privDoc.ID)).Want(http.StatusNotFound)
 		testutil.Call(t, testHandler.ListDocComments, withURLParam(reqAs(viewer, "GET", "/api/docs/"+privDoc.ID+"/comments", nil), "id", privDoc.ID)).Want(http.StatusNotFound)
 		testutil.Call(t, testHandler.CreateDocComment, withURLParam(reqAs(viewer, "POST", "/api/docs/"+privDoc.ID+"/comments", map[string]any{"content": "peek", "anchor_quote": "Confidential"}), "id", privDoc.ID)).Want(http.StatusNotFound)
-		testutil.Call(t, testHandler.CreateDocCollabTicket, withURLParam(reqAs(viewer, "POST", "/api/docs/"+privDoc.ID+"/collab-ticket", nil), "id", privDoc.ID)).Want(http.StatusNotFound)
 		testutil.Call(t, testHandler.UpdateDocFolder, withURLParam(reqAs(viewer, "PATCH", "/api/doc-folders/"+privFolder.ID, map[string]any{"title": "Hijacked"}), "id", privFolder.ID)).Want(http.StatusNotFound)
 		testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(viewer, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{"parent_id": nil, "visibility": "workspace"}), "id", privFolder.ID)).Want(http.StatusNotFound)
 		testutil.Call(t, testHandler.DeleteDocFolder, withURLParam(reqAs(viewer, "DELETE", "/api/doc-folders/"+childFolder.ID, nil), "id", childFolder.ID)).Want(http.StatusNotFound)
@@ -138,14 +136,12 @@ func TestPrivateDocIsolationAndFolderInheritance(t *testing.T) {
 	}
 }
 
-func TestDocVisibilityTransitionsAndEvents(t *testing.T) {
+func TestDocMovePreservesAccess(t *testing.T) {
 	ws := dbfx.Workspace(t, "doc transitions", "doc-trans-"+uuid.NewString())
 	alice := dbfx.User(t, "Alice", "alice-tr-"+uuid.NewString()+"@example.test")
 	bob := dbfx.User(t, "Bob", "bob-tr-"+uuid.NewString()+"@example.test")
-	admin := dbfx.User(t, "Admin", "admin-tr-"+uuid.NewString()+"@example.test")
 	dbfx.Member(t, ws, alice, "member")
 	dbfx.Member(t, ws, bob, "member")
-	dbfx.Member(t, ws, admin, "admin")
 
 	reqAs := func(user, method, path string, body any) *http.Request {
 		r := newRequestAs(user, method, path, body)
@@ -165,75 +161,21 @@ func TestDocVisibilityTransitionsAndEvents(t *testing.T) {
 		"visibility": "private",
 	})).Want(http.StatusCreated).JSON(&privDoc)
 
-	// Moving private doc into workspace folder without explicit visibility fails.
-	var errBody map[string]any
-	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+privDoc.ID+"/move", map[string]any{
-		"folder_id": wsFolder.ID,
-	}), "id", privDoc.ID)).Want(http.StatusBadRequest).JSON(&errBody)
-	if errBody["code"] != "visibility_change_required" {
-		t.Fatalf("expected visibility_change_required, got %v", errBody)
-	}
-
-	// Explicit publish moves doc into workspace folder and makes it visible to Bob.
-	var published DocSummaryResponse
-	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+privDoc.ID+"/move", map[string]any{
-		"folder_id":  wsFolder.ID,
-		"visibility": "workspace",
-	}), "id", privDoc.ID)).Want(http.StatusOK).JSON(&published)
-	if published.Visibility != "workspace" || published.OwnerID != nil || published.FolderID == nil || *published.FolderID != wsFolder.ID {
-		t.Fatalf("published doc = %+v", published)
-	}
-	testutil.Call(t, testHandler.GetDoc, withURLParam(reqAs(bob, "GET", "/api/docs/"+privDoc.ID, nil), "id", privDoc.ID)).Want(http.StatusOK)
-
-	// Bob (non-creator, non-admin) cannot reclaim Alice's workspace doc to private.
-	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(bob, "POST", "/api/docs/"+privDoc.ID+"/move", map[string]any{
-		"folder_id":  nil,
-		"visibility": "private",
-	}), "id", privDoc.ID)).Want(http.StatusForbidden)
-
-	// Record events while Alice reclaims her workspace doc back to private.
-	var captured []events.Event
-	testHandler.Bus.Subscribe(protocol.EventDocUpdated, func(e events.Event) {
-		if e.WorkspaceID == ws {
-			captured = append(captured, e)
+	for _, tc := range []struct {
+		visibility string
+		want       int
+	}{
+		{"", http.StatusBadRequest},
+		{"workspace", http.StatusForbidden},
+	} {
+		body := map[string]any{"folder_id": wsFolder.ID}
+		if tc.visibility != "" {
+			body["visibility"] = tc.visibility
 		}
-	})
-
-	var reclaimed DocSummaryResponse
-	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+privDoc.ID+"/move", map[string]any{
-		"folder_id":  nil,
-		"visibility": "private",
-	}), "id", privDoc.ID)).Want(http.StatusOK).JSON(&reclaimed)
-	if reclaimed.Visibility != "private" || reclaimed.OwnerID == nil || *reclaimed.OwnerID != alice || reclaimed.FolderID != nil {
-		t.Fatalf("reclaimed doc = %+v", reclaimed)
+		testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+privDoc.ID+"/move", body), "id", privDoc.ID)).Want(tc.want)
 	}
-
-	// Bob immediately gets 404 again.
 	testutil.Call(t, testHandler.GetDoc, withURLParam(reqAs(bob, "GET", "/api/docs/"+privDoc.ID, nil), "id", privDoc.ID)).Want(http.StatusNotFound)
 
-	// Workspace broadcast on reclaim must NOT leak doc title/summary; private broadcast carries full summary to Alice.
-	sawRedactedWorkspace := false
-	sawPrivateOwner := false
-	for _, e := range captured {
-		p, _ := e.Payload.(map[string]any)
-		if e.MemberPrivateUserID == "" {
-			if _, hasDoc := p["doc"]; hasDoc {
-				t.Fatalf("workspace event on reclaim leaked doc summary: %+v", p)
-			}
-			if p["doc_id"] == privDoc.ID && p["visibility_changed"] == true {
-				sawRedactedWorkspace = true
-			}
-		} else if e.MemberPrivateUserID == alice {
-			if _, hasDoc := p["doc"]; hasDoc {
-				sawPrivateOwner = true
-			}
-		}
-	}
-	if !sawRedactedWorkspace || !sawPrivateOwner {
-		t.Fatalf("expected both redacted workspace event and owner private event, got %+v", captured)
-	}
-
-	// Folder subtree transition: publish private folder with child doc, then test reclaim guard.
 	var privFolder DocFolderResponse
 	testutil.Call(t, testHandler.CreateDocFolder, reqAs(alice, "POST", "/api/doc-folders", map[string]any{
 		"title":      "Private Tree",
@@ -245,34 +187,14 @@ func TestDocVisibilityTransitionsAndEvents(t *testing.T) {
 		"folder_id": privFolder.ID,
 	})).Want(http.StatusCreated).JSON(&childDoc)
 
-	testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(alice, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{
-		"parent_id":  nil,
-		"visibility": "workspace",
-	}), "id", privFolder.ID)).Want(http.StatusOK)
-
-	// Child doc is now workspace-visible to Bob.
-	var fetchedChild DocResponse
-	testutil.Call(t, testHandler.GetDoc, withURLParam(reqAs(bob, "GET", "/api/docs/"+childDoc.ID, nil), "id", childDoc.ID)).Want(http.StatusOK).JSON(&fetchedChild)
-	if fetchedChild.Visibility != "workspace" {
-		t.Fatalf("child doc was not published with folder: %+v", fetchedChild)
-	}
-
-	// Bob adds a doc inside the now-shared folder; Alice (regular member) must not be able to kidnap Bob's doc by reclaiming the folder.
-	testutil.Call(t, testHandler.CreateDoc, reqAs(bob, "POST", "/api/docs", map[string]any{
-		"title":     "Bob Team Doc",
-		"folder_id": privFolder.ID,
-	})).Want(http.StatusCreated)
-	testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(alice, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{
-		"parent_id":  nil,
-		"visibility": "private",
-	}), "id", privFolder.ID)).Want(http.StatusForbidden)
-
-	// Workspace admin CAN reclaim the folder subtree.
-	testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(admin, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{
-		"parent_id":  nil,
-		"visibility": "private",
-	}), "id", privFolder.ID)).Want(http.StatusOK)
+	testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(alice, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{"parent_id": wsFolder.ID, "visibility": "workspace"}), "id", privFolder.ID)).Want(http.StatusForbidden)
+	testutil.Call(t, testHandler.MoveDocFolder, withURLParam(reqAs(alice, "POST", "/api/doc-folders/"+privFolder.ID+"/move", map[string]any{"parent_id": wsFolder.ID}), "id", privFolder.ID)).Want(http.StatusBadRequest)
 	testutil.Call(t, testHandler.GetDoc, withURLParam(reqAs(bob, "GET", "/api/docs/"+childDoc.ID, nil), "id", childDoc.ID)).Want(http.StatusNotFound)
+	var moved DocSummaryResponse
+	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+childDoc.ID+"/move", map[string]any{"folder_id": nil}), "id", childDoc.ID)).Want(http.StatusOK).JSON(&moved)
+	if moved.Visibility != "private" || moved.OwnerID == nil || *moved.OwnerID != alice || moved.FolderID != nil {
+		t.Fatalf("unexpected move result %+v", moved)
+	}
 }
 
 func TestPrivateDocAgentPreferTriggerAndDefaultScope(t *testing.T) {
@@ -518,16 +440,14 @@ func TestPrivateDocTaskIsolation(t *testing.T) {
 	}
 }
 
-func TestReclaimCancelsAndBlocksForeignOwnedAgentRun(t *testing.T) {
+func TestPrivateDocBlocksForeignOwnedAgentClaim(t *testing.T) {
 	ws := dbfx.Workspace(t, "reclaim foreign agent", "reclaim-agent-"+uuid.NewString())
 	alice := dbfx.User(t, "Alice", "alice-reclaim-"+uuid.NewString()+"@example.test")
 	bob := dbfx.User(t, "Bob", "bob-reclaim-"+uuid.NewString()+"@example.test")
 	dbfx.Member(t, ws, alice, "member")
 	dbfx.Member(t, ws, bob, "member")
 
-	aliceRT := dbfx.Runtime(t, "alice-rt", testutil.Cols{"workspace_id": ws, "owner_id": alice, "status": "online"})
 	bobRT := dbfx.Runtime(t, "bob-rt", testutil.Cols{"workspace_id": ws, "owner_id": bob, "status": "online"})
-	aliceAgent := dbfx.Agent(t, "Alice Bot", aliceRT, testutil.Cols{"workspace_id": ws, "owner_id": alice})
 	bobAgent := dbfx.Agent(t, "Bob Shared Bot", bobRT, testutil.Cols{"workspace_id": ws, "owner_id": bob})
 
 	reqAs := func(user, method, path string, body any) *http.Request {
@@ -539,8 +459,9 @@ func TestReclaimCancelsAndBlocksForeignOwnedAgentRun(t *testing.T) {
 
 	var doc DocResponse
 	testutil.Call(t, testHandler.CreateDoc, reqAs(alice, "POST", "/api/docs", map[string]any{
-		"title":   "Shared Draft",
-		"content": "Initial team draft",
+		"title":      "Private draft",
+		"visibility": "private",
+		"content":    "Initial draft",
 	})).Want(http.StatusCreated).JSON(&doc)
 
 	commentID := dbfx.Insert(t, "doc_comment", testutil.Cols{
@@ -555,57 +476,6 @@ func TestReclaimCancelsAndBlocksForeignOwnedAgentRun(t *testing.T) {
 		"workspace_id": ws,
 	})
 
-	// Alice originates two queued tasks on the workspace doc: one on Bob's agent, one on Alice's own agent.
-	bobAgentTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
-		"agent_id":            bobAgent,
-		"runtime_id":          bobRT,
-		"doc_id":              doc.ID,
-		"doc_thread_id":       commentID,
-		"doc_comment_id":      commentID,
-		"status":              "queued",
-		"priority":            1,
-		"originator_user_id":  alice,
-		"accountable_user_id": alice,
-		"originator_source":   "human",
-		"context":             string(ctxJSON),
-	})
-	aliceAgentTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
-		"agent_id":            aliceAgent,
-		"runtime_id":          aliceRT,
-		"doc_id":              doc.ID,
-		"doc_thread_id":       commentID,
-		"doc_comment_id":      commentID,
-		"status":              "queued",
-		"priority":            1,
-		"originator_user_id":  alice,
-		"accountable_user_id": alice,
-		"originator_source":   "human",
-		"context":             string(ctxJSON),
-	})
-
-	// Alice reclaims the doc to private.
-	testutil.Call(t, testHandler.MoveDoc, withURLParam(reqAs(alice, "POST", "/api/docs/"+doc.ID+"/move", map[string]any{
-		"folder_id":  nil,
-		"visibility": "private",
-	}), "id", doc.ID)).Want(http.StatusOK)
-
-	// Task on Bob's agent MUST be cancelled; task on Alice's own agent stays queued.
-	bobTask, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(bobAgentTaskID))
-	if err != nil {
-		t.Fatalf("get bob task: %v", err)
-	}
-	if bobTask.Status != "cancelled" {
-		t.Fatalf("bob-owned agent task status = %q, want cancelled", bobTask.Status)
-	}
-	aliceTask, err := testHandler.Queries.GetAgentTask(context.Background(), parseUUID(aliceAgentTaskID))
-	if err != nil {
-		t.Fatalf("get alice task: %v", err)
-	}
-	if aliceTask.Status != "queued" {
-		t.Fatalf("alice-owned agent task status = %q, want queued", aliceTask.Status)
-	}
-
-	// Defense-in-depth: applyDocCommentClaim also blocks a claim if a task targeting Bob's agent reaches claim on Alice's private doc.
 	lateTaskID := dbfx.Insert(t, "agent_task_queue", testutil.Cols{
 		"agent_id":            bobAgent,
 		"runtime_id":          bobRT,

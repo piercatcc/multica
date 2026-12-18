@@ -108,7 +108,7 @@ beforeEach(() => {
   installationsRef.current = { installations: [], configured: true, can_manage: true };
   configStore
     .getState()
-    .setAuthConfig({ allowSignup: true, vcsIntegrationAvailable: false });
+    .setAuthConfig({ vcsIntegrationAvailable: false });
   mockUpdateWorkspace.mockImplementation(async (_id: string, payload: object) => ({
     ...workspaceRef.current,
     ...payload,
@@ -334,7 +334,7 @@ describe("CodeTab — pull requests", () => {
 
     configStore
       .getState()
-      .setAuthConfig({ allowSignup: true, vcsIntegrationAvailable: true });
+      .setAuthConfig({ vcsIntegrationAvailable: true });
     render(<CodeTab />, { wrapper: Wrapper });
     expect(screen.getByText("VCS rows")).toBeInTheDocument();
   });

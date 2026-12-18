@@ -71,7 +71,6 @@ import {
 } from "@multica/core/types";
 import { ActorAvatar } from "../common/actor-avatar";
 import { ClearablePillButton, PillButton } from "../common/pill-button";
-import { useComposerVoice, VoiceDialogFooter, VoiceMicButton } from "../voice";
 import { ProjectPicker } from "../projects/components/project-picker";
 import { DueDatePicker, PriorityIcon, PriorityPicker } from "../issues/components";
 import { canAssignAgent } from "../issues/components/pickers/assignee-picker";
@@ -95,7 +94,6 @@ import {
 import { useIssueCreateUploads } from "./use-issue-create-uploads";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
 import { useT } from "../i18n";
-import { StorageLimitNotice, storageLimitRefusal, type StorageLimitRefusal } from "../billing/storage-limit-notice";
 import { matchesPinyin } from "../editor/extensions/pinyin-match";
 import { SourceContextPreviewCard, useSourceContextFailureMessage } from "./source-context-preview";
 
@@ -415,11 +413,7 @@ export function AgentCreatePanel({
   // can't pre-check, defer to the server's authoritative gate
   // (checkQuickCreateDaemonVersion, which reads the row by id regardless of
   // role) instead of failing closed in the UI.
-  // Qoder Cloud Agents runs through the managed bridge, which has no CLI.
-  const canPrecheckVersion =
-    selectedAgent?.runtime_id != null &&
-    selectedRuntime != null &&
-    selectedRuntime.provider !== "qoder_cloud";
+  const canPrecheckVersion = selectedAgent?.runtime_id != null && selectedRuntime != null;
   const runtimeCliVersion = readRuntimeCliVersion(selectedRuntime?.metadata);
   const baseVersionCheck = useMemo(
     () => checkQuickCreateCliVersion(runtimeCliVersion),
@@ -460,16 +454,7 @@ export function AgentCreatePanel({
     attachments: pendingAttachments,
     handleUpload: handleUploadFile,
     gate,
-    storageRefusal,
-    dismissStorageRefusal,
   } = useIssueCreateUploads("agent", uploadGate, editorRef);
-  const [storageCopyRefusal, setStorageCopyRefusal] = useState<StorageLimitRefusal | null>(null);
-  // The Qoder bridge cannot read attachments, so the issue it creates would be
-  // assigned to an agent whose run fails immediately. Block instead of
-  // silently dropping the attachment; the server re-checks.
-  const qoderAttachmentBlocked =
-    selectedRuntime?.provider === "qoder_cloud" &&
-    pendingAttachments.some((a) => contentReferencesAttachment(draft.agent.prompt, a));
   const { isDragOver, dropZoneProps } = useFileDropZone({
     onDrop: (files) => files.forEach((f) => editorRef.current?.uploadFile(f)),
   });
@@ -509,12 +494,6 @@ export function AgentCreatePanel({
       // The button already disables on !actor / versionBlocked, but the
       // ⌘+Enter path bypasses it — re-guard here and keep the draft in place.
       if (!actor || versionBlocked || (anchorCommentId && !sourcePreview)) return false;
-      if (
-        selectedRuntime?.provider === "qoder_cloud" &&
-        pendingAttachments.some((a) => contentReferencesAttachment(md, a))
-      ) {
-        return false;
-      }
       // Flush the prompt editor's pending debounce before snapshotting — see
       // ManualCreatePanel.
       const pendingPrompt = editorRef.current?.flushPendingUpdate?.();
@@ -563,11 +542,6 @@ export function AgentCreatePanel({
       } catch (e) {
         // A sub-issue copies its source attachments; a full workspace refuses
         // that before creating anything (MUL-9489).
-        const copyRefusal = anchorCommentId ? storageLimitRefusal(e, "") : null;
-        if (copyRefusal) {
-          setStorageCopyRefusal({ ...copyRefusal, kind: "copy" });
-          return false;
-        }
         // Server returns 422 with { code, ... } for the structured rejection
         // paths the modal cares about. Surface the reason in-modal so the
         // user can switch to a live agent / upgrade their daemon without
@@ -664,11 +638,6 @@ export function AgentCreatePanel({
     void composer.submit();
   };
   const submitting = composer.submitting;
-  const canCreate = !!actor && !versionBlocked && !qoderAttachmentBlocked && !(anchorCommentId && !sourcePreview);
-  const voice = useComposerVoice({
-    insert: (text) => editorRef.current?.insertText(text) ?? false,
-    submit: canCreate ? submit : undefined,
-  });
 
   // Switch to the manual form WITHOUT destroying the agent draft. The agent
   // slot (prompt + actor) is left untouched so a later manual→agent flip
@@ -717,7 +686,7 @@ export function AgentCreatePanel({
     <Button
       size="sm"
       onClick={submit}
-      disabled={!hasContent || !actor || submitting || versionBlocked || qoderAttachmentBlocked || gate.uploading || (!!anchorCommentId && !sourcePreview)}
+      disabled={!hasContent || !actor || submitting || versionBlocked || gate.uploading || (!!anchorCommentId && !sourcePreview)}
       aria-disabled={gate.uploading || versionBlocked || undefined}
       // Sending is a busy state too, not just uploading.
       aria-busy={gate.uploading || submitting || undefined}
@@ -824,11 +793,6 @@ export function AgentCreatePanel({
           </div>
         )}
 
-        {selectedAgent && qoderAttachmentBlocked && (
-          <div className="mx-5 mb-2 shrink-0 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-caption text-foreground">
-            {t(($) => $.create_issue.agent.qoder_attachments_unsupported)}
-          </div>
-        )}
 
         {/* Prompt — same rich editor Advanced uses, so paste/drop images,
             mentions, and formatting all work. The dropZone wrapper enables
@@ -839,8 +803,6 @@ export function AgentCreatePanel({
             editor unbounded and pushed the modal past the viewport. */}
         <div
           {...dropZoneProps}
-          ref={voice.rootRef}
-          onFocusCapture={voice.onFocusCapture}
           className="relative px-5 pb-3 flex flex-1 min-h-[140px] overflow-y-auto"
         >
           <ContentEditor
@@ -862,16 +824,6 @@ export function AgentCreatePanel({
           {isDragOver && <FileDropOverlay />}
         </div>
 
-        {storageRefusal && (
-          <StorageLimitNotice refusal={storageRefusal} onDismiss={dismissStorageRefusal} className="mx-5 mb-2" />
-        )}
-        {storageCopyRefusal && (
-          <StorageLimitNotice
-            refusal={storageCopyRefusal}
-            onDismiss={() => setStorageCopyRefusal(null)}
-            className="mx-5 mb-2"
-          />
-        )}
 
         {anchorCommentId && (
           <SourceContextPreviewCard
@@ -1022,7 +974,7 @@ export function AgentCreatePanel({
               attach group reproduces what `justify-between` did when the
               children were two wrapper divs, and `justify-self-end` goes
               inert on flex items. */}
-        <VoiceDialogFooter voice={voice}>
+        <div className="relative shrink-0">
           <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-2.5 border-t px-4 py-3 shrink-0 sm:flex sm:flex-wrap">
             <div className="flex min-h-7 items-center gap-2 sm:mr-auto">
               {/* Deliberately NOT disabled while uploading: each file is its
@@ -1032,7 +984,6 @@ export function AgentCreatePanel({
                 multiple
                 onSelect={(file) => editorRef.current?.uploadFile(file)}
               />
-              <VoiceMicButton voice={voice} />
               {keepOpen && sentCount > 0 && (
                 <span className="text-caption text-success">
                   {t(($) => $.create_issue.agent.sent_count, { count: sentCount })}
@@ -1071,7 +1022,7 @@ export function AgentCreatePanel({
               createButton
             )}
           </div>
-        </VoiceDialogFooter>
+        </div>
     </>
   );
 }

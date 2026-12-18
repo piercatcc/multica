@@ -7,10 +7,10 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/testutil"
-	"github.com/multica-ai/multica/server/internal/themestore"
 )
 
 func TestGetConfigReportsCdnSignedMode(t *testing.T) {
@@ -71,10 +71,6 @@ func TestGetConfigIncludesRuntimeAuthConfig(t *testing.T) {
 		testHandler.cfg = origCfg
 	}()
 
-	t.Setenv("ALLOW_SIGNUP", "false")
-	t.Setenv("GOOGLE_CLIENT_ID", "google-client-id")
-	t.Setenv("POSTHOG_API_KEY", "phc_test")
-	t.Setenv("POSTHOG_HOST", "https://eu.i.posthog.com")
 	t.Setenv("MULTICA_DAEMON_SERVER_URL", "")
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.com/")
 	t.Setenv("MULTICA_APP_URL", "https://app.example.com/")
@@ -97,24 +93,6 @@ func TestGetConfigIncludesRuntimeAuthConfig(t *testing.T) {
 	}
 	if cfg.AttachmentPublicURL != "https://api.example.com" {
 		t.Fatalf("attachment_public_url = %q, want API public URL", cfg.AttachmentPublicURL)
-	}
-	if cfg.AllowSignup {
-		t.Fatalf("allow_signup: want false, got true")
-	}
-	if cfg.GoogleClientID != "google-client-id" {
-		t.Fatalf("google_client_id: want google-client-id, got %q", cfg.GoogleClientID)
-	}
-	if cfg.PosthogKey != "phc_test" {
-		t.Fatalf("posthog_key: want phc_test, got %q", cfg.PosthogKey)
-	}
-	if cfg.PosthogHost != "https://eu.i.posthog.com" {
-		t.Fatalf("posthog_host: want https://eu.i.posthog.com, got %q", cfg.PosthogHost)
-	}
-	if cfg.AnalyticsEnvironment != "dev" {
-		t.Fatalf("analytics_environment: want dev, got %q", cfg.AnalyticsEnvironment)
-	}
-	if cfg.WorkspaceCreationDisabled {
-		t.Fatalf("workspace_creation_disabled: want false by default, got true")
 	}
 	if cfg.DaemonServerURL != "https://api.example.com" {
 		t.Fatalf("daemon_server_url: want https://api.example.com, got %q", cfg.DaemonServerURL)
@@ -360,33 +338,6 @@ func TestURLHostEqualsCanonicalizesCommonHostForms(t *testing.T) {
 	}
 }
 
-// TestGetConfigExposesWorkspaceCreationDisabled verifies that the self-host
-// gate added by #3433 surfaces to the frontend through /api/config so the UI
-// can hide every "Create workspace" affordance.
-func TestGetConfigExposesWorkspaceCreationDisabled(t *testing.T) {
-	origStorage := testHandler.Storage
-	testHandler.Storage = &mockStorage{}
-	defer func() { testHandler.Storage = origStorage }()
-
-	t.Setenv("DISABLE_WORKSPACE_CREATION", "true")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
-	w := httptest.NewRecorder()
-
-	testHandler.GetConfig(w, req)
-	if w.Code != http.StatusOK {
-		t.Fatalf("GetConfig: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var cfg AppConfig
-	if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
-		t.Fatalf("decode config: %v", err)
-	}
-	if !cfg.WorkspaceCreationDisabled {
-		t.Fatalf("workspace_creation_disabled: want true with env on, got false (body=%s)", w.Body.String())
-	}
-}
-
 func TestGetConfigExposesAllowPrivateCliCallback(t *testing.T) {
 	fetch := func() map[string]json.RawMessage {
 		t.Helper()
@@ -501,11 +452,11 @@ func TestGetConfigExposesFrontendFeatureFlags(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
 		t.Fatalf("decode default config: %v", err)
 	}
-	if cfg.FeatureFlags["composio_mcp_apps"] {
-		t.Fatalf("composio_mcp_apps: want false by default, got true")
+	if cfg.FeatureFlags["connected_apps"] {
+		t.Fatalf("connected_apps: want false by default, got true")
 	}
-	if cfg.FeatureFlags["billing_workspace_subscriptions"] {
-		t.Fatalf("billing_workspace_subscriptions: want false by default, got true")
+	if _, exists := cfg.FeatureFlags["billing_workspace_subscriptions"]; exists {
+		t.Fatalf("removed billing flag should not be advertised")
 	}
 	if cfg.FeatureFlags["plugins_v1"] {
 		t.Fatalf("plugins_v1: want false by default, got true")
@@ -548,7 +499,7 @@ func TestGetConfigExposesFrontendFeatureFlags(t *testing.T) {
 		t.Fatalf("custom_issue_statuses: want unpublished, got %v", cfg.FeatureFlags["custom_issue_statuses"])
 	}
 
-	withComposioMCPAppsFlag(t, h, true)
+	withConnectedAppsFlag(t, h, true)
 	w = httptest.NewRecorder()
 	h.GetConfig(w, req)
 	if w.Code != http.StatusOK {
@@ -557,8 +508,17 @@ func TestGetConfigExposesFrontendFeatureFlags(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
 		t.Fatalf("decode enabled config: %v", err)
 	}
-	if !cfg.FeatureFlags["composio_mcp_apps"] {
-		t.Fatalf("composio_mcp_apps: want true with flag enabled, got false")
+	if cfg.FeatureFlags["connected_apps"] {
+		t.Fatal("connected apps advertised without an initialized gateway")
+	}
+	h.ConnectedApps = &connectedapps.Service{}
+	w = httptest.NewRecorder()
+	h.GetConfig(w, req)
+	if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.FeatureFlags["connected_apps"] {
+		t.Fatalf("connected_apps: want true with flag enabled, got false")
 	}
 }
 
@@ -729,35 +689,6 @@ func TestGetConfigDeclaresCommentDeleteKeepsReplies(t *testing.T) {
 	}
 	if raw["comment_delete_keep_replies_supported"] != true {
 		t.Fatalf("comment_delete_keep_replies_supported = %v, want true", raw["comment_delete_keep_replies_supported"])
-	}
-}
-
-func TestGetConfigReportsTheThemeStore(t *testing.T) {
-	orig := testHandler.ThemeStore
-	t.Cleanup(func() { testHandler.ThemeStore = orig })
-
-	fetch := func() map[string]json.RawMessage {
-		t.Helper()
-		w := httptest.NewRecorder()
-		testHandler.GetConfig(w, httptest.NewRequest(http.MethodGet, "/api/config", nil))
-		var cfg map[string]json.RawMessage
-		if err := json.Unmarshal(w.Body.Bytes(), &cfg); err != nil {
-			t.Fatalf("decode config: %v", err)
-		}
-		return cfg
-	}
-
-	testHandler.ThemeStore = nil
-	if _, ok := fetch()["theme_store_enabled"]; ok {
-		t.Fatal("theme_store_enabled must be omitted when the store is off")
-	}
-	store, err := themestore.New(themestore.Config{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	testHandler.ThemeStore = store
-	if raw := fetch()["theme_store_enabled"]; string(raw) != "true" {
-		t.Fatalf("theme_store_enabled: want true, got %s", raw)
 	}
 }
 

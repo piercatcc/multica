@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { ArrowUpRight, Bot, Check, Loader2, Lock, Users } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
@@ -15,14 +15,12 @@ import {
 } from "@multica/ui/components/ui/dialog";
 import { api } from "@multica/core/api";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { refreshFeaturesOnLockedError } from "@multica/core/billing";
 import { appsOverviewOptions } from "@multica/core/connected-apps";
 import { useActorName } from "@multica/core/workspace/hooks";
 import type { AppAccountScope, AppActionClass } from "@multica/core/types";
-import { ComposioToolkitLogo } from "./composio-toolkit-logo";
+import { AppLogo } from "./app-logo";
 import { ConnectLarkAppDialog } from "./connect-lark-app-dialog";
 import { useViewerAppsOverview } from "./use-viewer-apps-overview";
-import { usePaidFeatureErrorMessage } from "../billing";
 import { useT } from "../i18n";
 import { currentPath, useNavigation } from "../navigation";
 import { isDesktopShell, openExternal } from "../platform";
@@ -104,8 +102,6 @@ function StandardConnectAppDialog({
   const wsId = useWorkspaceId();
   const navigation = useNavigation();
   const { getActorName } = useActorName();
-  const qc = useQueryClient();
-  const paidFeatureError = usePaidFeatureErrorMessage();
   const overview = useQuery({ ...appsOverviewOptions(wsId), enabled: open });
   const viewerOverview = useViewerAppsOverview(wsId, overview.data);
   const [pending, setPending] = useState(false);
@@ -127,8 +123,7 @@ function StandardConnectAppDialog({
         onOpenChange(false);
       }
     } catch (e) {
-      refreshFeaturesOnLockedError(qc, wsId, e);
-      toast.error(paidFeatureError(e, e instanceof Error && e.message ? e.message : t(($) => $.connected_apps.toast_failed)));
+      toast.error(e instanceof Error && e.message ? e.message : t(($) => $.connected_apps.toast_failed));
       setPending(false);
     }
   };
@@ -138,7 +133,7 @@ function StandardConnectAppDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <ComposioToolkitLogo slug={slug} name={name} fallbackLogo={logo} className="size-5" />
+            <AppLogo slug={slug} name={name} logo={logo} className="size-5" />
             {t(($) => $.connected_apps.disclosure.title, { app: name })}
           </DialogTitle>
           <DialogDescription>

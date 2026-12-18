@@ -251,7 +251,7 @@ type TaskContextForEnv struct {
 	ProjectWorkflowStatusMap bool
 	// ConnectedApps lists per-run external app capabilities mounted through
 	// MCP overlays. Rendered briefly so the agent can map app names such as
-	// Notion to the actual MCP server name (`composio`).
+	// Notion to the corresponding MCP server name.
 	ConnectedApps []runtimeapps.ConnectedApp
 	// RequestingUserName + RequestingUserProfileDescription describe the
 	// human the agent is acting on behalf of. v1 sources them from the

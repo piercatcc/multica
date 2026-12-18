@@ -94,7 +94,6 @@ function renderThread(root: TimelineEntry, replies: TimelineEntry[]) {
         onReply={vi.fn().mockResolvedValue(true)}
         onEdit={vi.fn().mockResolvedValue(undefined)}
         onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
       />
     </QueryClientProvider>,
   );

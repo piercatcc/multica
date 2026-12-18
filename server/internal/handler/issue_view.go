@@ -38,7 +38,6 @@ var (
 	validIssueViewScopeTypes        = []string{"workspace", "my", "project"}
 	validIssueViewMyVariants        = []string{"assigned", "created", "involved", "any"}
 	validIssueViewWorkspaceVariants = []string{"members", "agents"}
-	validIssueViewVisibilities      = []string{"private", "workspace"}
 )
 
 // validateIssueViewVariant returns the pgtype value for a scope_variant
@@ -89,7 +88,7 @@ func issueViewToResponse(v db.IssueView) IssueViewResponse {
 		ScopeType:         v.ScopeType,
 		ScopeID:           uuidToPtr(v.ScopeID),
 		ScopeVariant:      textToPtr(v.ScopeVariant),
-		Visibility:        v.Visibility,
+		Visibility:        "private",
 		DefinitionVersion: v.DefinitionVersion,
 		Query:             json.RawMessage(v.Query),
 		Display:           json.RawMessage(v.Display),
@@ -99,17 +98,11 @@ func issueViewToResponse(v db.IssueView) IssueViewResponse {
 	}
 }
 
-// canReadIssueView: owner always; workspace-shared views for any member.
-// (My-scope views are constrained to private by the DB CHECK, so they only
-// ever match the owner branch.)
 func canReadIssueView(v db.IssueView, userID pgtype.UUID) bool {
-	return v.OwnerID == userID || v.Visibility == "workspace"
+	return userID.Valid && v.OwnerID == userID
 }
 
-// publishIssueViewChanged tells every member who can see the view, before or
-// after the write, to re-read their views. The payload names the view only, so
-// a view leaving the workspace never carries its content out with it.
-func (h *Handler) publishIssueViewChanged(view db.IssueView, wasShared bool, actorID, action string) {
+func (h *Handler) publishIssueViewChanged(view db.IssueView, actorID, action string) {
 	e := events.Event{
 		Type:        protocol.EventIssueViewChanged,
 		WorkspaceID: uuidToString(view.WorkspaceID),
@@ -120,9 +113,7 @@ func (h *Handler) publishIssueViewChanged(view db.IssueView, wasShared bool, act
 			"action":  action,
 		},
 	}
-	if !wasShared && view.Visibility != "workspace" {
-		e.MemberPrivateUserID = uuidToString(view.OwnerID)
-	}
+	e.MemberPrivateUserID = uuidToString(view.OwnerID)
 	h.Bus.Publish(e)
 }
 
@@ -183,11 +174,8 @@ func (h *Handler) CreateIssueView(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid scope_type")
 		return
 	}
-	if req.Visibility == "" {
-		req.Visibility = "private"
-	}
-	if !contains(validIssueViewVisibilities, req.Visibility) {
-		writeError(w, http.StatusBadRequest, "invalid visibility")
+	if req.Visibility != "" && req.Visibility != "private" {
+		writeError(w, http.StatusBadRequest, "shared views are not supported")
 		return
 	}
 	if req.DefinitionVersion <= 0 {
@@ -237,9 +225,6 @@ func (h *Handler) CreateIssueView(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		scopeID = projUUID
-	case "my":
-		// My Issues is a per-user perspective; sharing it is meaningless.
-		req.Visibility = "private"
 	}
 
 	view, err := h.Queries.CreateIssueView(r.Context(), db.CreateIssueViewParams{
@@ -249,7 +234,7 @@ func (h *Handler) CreateIssueView(w http.ResponseWriter, r *http.Request) {
 		ScopeType:         req.ScopeType,
 		ScopeID:           scopeID,
 		ScopeVariant:      scopeVariant,
-		Visibility:        req.Visibility,
+		Visibility:        "private",
 		DefinitionVersion: req.DefinitionVersion,
 		Query:             req.Query,
 		Display:           req.Display,
@@ -258,7 +243,7 @@ func (h *Handler) CreateIssueView(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create view")
 		return
 	}
-	h.publishIssueViewChanged(view, false, userID, "created")
+	h.publishIssueViewChanged(view, userID, "created")
 	writeJSON(w, http.StatusCreated, issueViewToResponse(view))
 }
 
@@ -363,21 +348,8 @@ func (h *Handler) GetIssueViewByID(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, issueViewToResponse(view))
 }
 
-// canManageIssueView: the owner, or a workspace admin/owner for shared
-// views. Private views of others are invisible (404 in the loader), so
-// admin powers never reach them.
 func (h *Handler) canManageIssueView(r *http.Request, view db.IssueView, userID string) bool {
-	if view.OwnerID == parseUUID(userID) && h.requestIsUser(r, view.OwnerID) {
-		return true
-	}
-	if view.Visibility != "workspace" {
-		return false
-	}
-	member, err := h.getWorkspaceMember(r.Context(), userID, uuidToString(view.WorkspaceID))
-	if err != nil {
-		return false
-	}
-	return roleAllowed(member.Role, "owner", "admin")
+	return view.OwnerID == parseUUID(userID) && h.requestIsUser(r, view.OwnerID)
 }
 
 type UpdateIssueViewRequest struct {
@@ -433,17 +405,9 @@ func (h *Handler) UpdateIssueView(w http.ResponseWriter, r *http.Request) {
 		}
 		name = *req.Name
 	}
-	visibility := view.Visibility
-	if req.Visibility != nil {
-		if !contains(validIssueViewVisibilities, *req.Visibility) {
-			writeError(w, http.StatusBadRequest, "invalid visibility")
-			return
-		}
-		if view.ScopeType == "my" && *req.Visibility != "private" {
-			writeError(w, http.StatusBadRequest, "my views are always private")
-			return
-		}
-		visibility = *req.Visibility
+	if req.Visibility != nil && *req.Visibility != "private" {
+		writeError(w, http.StatusBadRequest, "shared views are not supported")
+		return
 	}
 	query := json.RawMessage(view.Query)
 	if len(req.Query) > 0 {
@@ -476,7 +440,7 @@ func (h *Handler) UpdateIssueView(w http.ResponseWriter, r *http.Request) {
 		ID:           view.ID,
 		WorkspaceID:  wsUUID,
 		Name:         name,
-		Visibility:   visibility,
+		Visibility:   "private",
 		ScopeVariant: scopeVariant,
 		Query:        query,
 		Display:      display,
@@ -492,7 +456,7 @@ func (h *Handler) UpdateIssueView(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to update view")
 		return
 	}
-	h.publishIssueViewChanged(updated, view.Visibility == "workspace", userID, "updated")
+	h.publishIssueViewChanged(updated, userID, "updated")
 	writeJSON(w, http.StatusOK, issueViewToResponse(updated))
 }
 
@@ -515,12 +479,12 @@ func (h *Handler) DeleteIssueView(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete view")
 		return
 	}
-	h.publishIssueViewChanged(view, false, userID, "deleted")
+	h.publishIssueViewChanged(view, userID, "deleted")
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // visibleIssueViews drops project-scoped views on private projects the caller
-// cannot see (MUL-8472); a workspace-shared view would otherwise name one.
+// cannot see (MUL-8472); historical views can outlive their project access.
 func (h *Handler) visibleIssueViews(w http.ResponseWriter, r *http.Request, wsUUID pgtype.UUID, views []db.IssueView) ([]db.IssueView, bool) {
 	hidden, ok := h.requestHiddenProjects(w, r, uuidToString(wsUUID))
 	if !ok {

@@ -29,7 +29,7 @@ func TestUndoUnsubscribeRestoresTheSubscription(t *testing.T) {
 	reasonOf := func(userID string) string {
 		t.Helper()
 		var resp []SubscriberResponse
-		req := withURLParam(asUser(newRequest(http.MethodGet, issuePath+"/subscribers", nil), testUserID), "id", f.secretIssue)
+		req := withURLParam(asUser(newRequest(http.MethodGet, issuePath+"/subscription", nil), userID), "id", f.secretIssue)
 		testutil.Call(t, testHandler.ListIssueSubscribers, req).Want(http.StatusOK).JSON(&resp)
 		for _, s := range resp {
 			if s.UserType == "member" && s.UserID == userID {

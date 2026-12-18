@@ -1,6 +1,6 @@
 // Package fieldlimit holds the size limits on text fields the server stores.
 // Every path that writes a field checks the same limit here, so HTTP, CLI,
-// plugin, IM channel and collaboration writes cannot disagree on it.
+// plugin and IM channel writes cannot disagree on it.
 package fieldlimit
 
 import (
@@ -32,10 +32,6 @@ const CommentContentMaxBytes = 4 * CommentContentMaxChars
 
 // DocContentMaxChars caps stored Markdown, counted in Unicode code points.
 const DocContentMaxChars = 262144
-
-// DocLiveMaxChars bounds synchronous conversions on the shared collaboration
-// service. Keep in sync with MAX_CONTENT_CHARS in apps/collab.
-const DocLiveMaxChars = 65536
 
 // commentTruncatedMarker ends a system-written comment that was cut down to
 // CommentContentMaxChars.
@@ -82,11 +78,6 @@ func CheckCommentContent(next, current string) error {
 // current for a new doc.
 func CheckDocContent(next, current string) error {
 	return checkGrandfathered("content", DocContentMaxChars, next, current)
-}
-
-// DocOverLiveLimit reports whether a doc must use revision-checked API writes.
-func DocOverLiveLimit(content string) bool {
-	return len(content) > DocLiveMaxChars && utf8.RuneCountInString(content) > DocLiveMaxChars
 }
 
 // DocEditMaxBytes bounds the text find-and-replace edits may build from a

@@ -15,9 +15,7 @@ const NOTIFICATION_GROUPS = [
   "status_changes",
   "comments",
   "mentions",
-  "reactions",
   "updates",
-  "new_issues",
   "agent_activity",
 ] as const;
 
@@ -65,12 +63,6 @@ export function useSettingsSearchIndex(
         title: t(($) => $.account.git_identity.section_title),
         description: t(($) => $.account.git_identity.section_description),
       },
-      {
-        tab: "profile",
-        anchor: "delete-account",
-        title: t(($) => $.account.delete.title),
-        description: t(($) => $.account.delete.description),
-      },
       { tab: "preferences", anchor: "language", title: t(($) => $.preferences.language.title) },
       {
         tab: "preferences",
@@ -84,12 +76,6 @@ export function useSettingsSearchIndex(
         anchor: "theme",
         title: t(($) => $.appearance.theme.title),
         description: t(($) => $.appearance.theme.description),
-      },
-      {
-        tab: "appearance",
-        anchor: "theme-import",
-        title: t(($) => $.appearance.own.title),
-        description: t(($) => $.appearance.own.description),
       },
       {
         tab: "appearance",
@@ -267,67 +253,6 @@ export function useSettingsSearchIndex(
         title: t(($) => $.page.tabs.shortcuts),
         description: t(($) => $.shortcuts.description),
       },
-      {
-        tab: "voice-input",
-        title: t(($) => $.page.tabs.voice_input),
-        description: t(($) => $.voice_input.description),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-enabled",
-        title: t(($) => $.voice_input.enabled.title),
-        description: t(($) => $.voice_input.enabled.hint),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-model",
-        title: t(($) => $.voice_input.model_title),
-        description: t(($) => $.voice_input.model_hint),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-shortcut",
-        title: t(($) => $.voice_input.shortcut.title),
-        description: t(($) => $.voice_input.shortcut.hint),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-activation",
-        title: t(($) => $.voice_input.activation.title),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-language",
-        title: t(($) => $.voice_input.language.title),
-        description: t(($) => $.voice_input.language.hint),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-fillers",
-        title: t(($) => $.voice_input.fillers.title),
-        description: t(($) => $.voice_input.fillers.hint),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-vocabulary",
-        title: t(($) => $.voice_input.vocabulary.title),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-device",
-        title: t(($) => $.voice_input.device.title),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-test",
-        title: t(($) => $.voice_input.test.title),
-      },
-      {
-        tab: "voice-input",
-        anchor: "voice-history",
-        title: t(($) => $.voice_input.history.title),
-        description: t(($) => $.voice_input.history.description),
-      },
       // Workspace
       { tab: "workspace", anchor: "name", title: t(($) => $.workspace.name_label) },
       { tab: "workspace", anchor: "description", title: t(($) => $.workspace.description_label) },
@@ -343,15 +268,6 @@ export function useSettingsSearchIndex(
         anchor: "issue-prefix",
         title: t(($) => $.workspace.issue_prefix_label),
       },
-      {
-        tab: "workspace",
-        anchor: "private-projects",
-        title: t(($) => $.private_projects.title),
-      },
-      { tab: "workspace", anchor: "leave", title: t(($) => $.workspace.leave_title) },
-      { tab: "workspace", anchor: "delete", title: t(($) => $.workspace.delete_title) },
-      { tab: "members", anchor: "invitations", title: t(($) => $.members.pending_label) },
-      { tab: "members", anchor: "links", title: t(($) => $.members.share_links_label) },
       {
         tab: "labels",
         title: t(($) => $.page.tabs.labels),

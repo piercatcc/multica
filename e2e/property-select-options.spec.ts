@@ -7,10 +7,9 @@ for (const type of ["select", "multi_select"] as const) {
     const suffix = Date.now().toString(36);
     let workspaceCreated = false;
     try {
-      await api.login(`select-options-${type}-${suffix}@multica.ai`, "Property owner");
-      const workspace = await api.ensureWorkspace("Select options", `options-${type === "select" ? "s" : "m"}-${suffix}`);
+      await api.login();
+      const workspace = await api.ensureWorkspace();
       workspaceCreated = true;
-      await api.markUserOnboarded();
       const property = await api.createProperty("Services", type, {
         options: Array.from({ length: 200 }, (_, i) => ({ name: `Service ${i + 1}`, color: "#3b82f6" })),
       });
@@ -21,7 +20,6 @@ for (const type of ["select", "multi_select"] as const) {
       const token = api.getToken();
       if (!token) throw new Error("Owner login did not return a token");
       await page.addInitScript((value) => {
-        localStorage.setItem("multica_token", value);
         localStorage.setItem("multica:chat:isOpen", "false");
       }, token);
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -62,7 +60,6 @@ for (const type of ["select", "multi_select"] as const) {
       await expect(page.locator("[data-right-sidebar-panel]").getByText("Service 200 updated", { exact: true })).toBeVisible();
     } finally {
       await api.cleanup();
-      if (workspaceCreated) await api.deleteWorkspace();
     }
   });
 }

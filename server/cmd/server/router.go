@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -25,10 +24,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
-	"github.com/multica-ai/multica/server/internal/collab"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/extension"
 	"github.com/multica-ai/multica/server/internal/featureflags"
@@ -36,12 +33,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/integrations/channel"
 	"github.com/multica-ai/multica/server/internal/integrations/channel/engine"
-	composiointeg "github.com/multica-ai/multica/server/internal/integrations/composio"
-	"github.com/multica-ai/multica/server/internal/integrations/dingtalk"
 	"github.com/multica-ai/multica/server/internal/integrations/lark"
-	"github.com/multica-ai/multica/server/internal/integrations/slack"
-	"github.com/multica-ai/multica/server/internal/integrations/telegram"
-	"github.com/multica-ai/multica/server/internal/integrations/wecom"
 	"github.com/multica-ai/multica/server/internal/integrations/weixin"
 	"github.com/multica-ai/multica/server/internal/mcpoauth"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -49,13 +41,10 @@ import (
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/publicmcp"
 	"github.com/multica-ai/multica/server/internal/realtime"
-	"github.com/multica-ai/multica/server/internal/seatcapacity"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/storage"
-	"github.com/multica-ai/multica/server/internal/themestore"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/internal/util/secretbox"
-	composiosdk "github.com/multica-ai/multica/server/pkg/composio"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
@@ -77,6 +66,7 @@ const pluginBridgePrefix = "/api/plugin-bridge/v1"
 // preflighted) until the web app started advertising chat-draft-restore-v1 on
 // cancel.
 var corsAllowedHeaders = []string{
+	"X-Multica-Local",
 	"Accept",
 	"Authorization",
 	"Content-Type",
@@ -111,7 +101,6 @@ var corsExposedHeaders = append([]string{
 	handler.HeaderTimelineTruncated,
 	handler.HeaderActiveRunsTruncated,
 	handler.HeaderAgentTasksNextCursor,
-	handler.HeaderDashboardHistoryLimit,
 }, middleware.APIRateLimitHeaders()...)
 
 // logSecretboxGateDisabled explains why a secretbox-gated integration stayed
@@ -183,7 +172,7 @@ func allowedOrigins() []string {
 // appURLFromEnv resolves the user-facing web app URL. It prefers
 // MULTICA_APP_URL and falls back to FRONTEND_ORIGIN, matching how the backend
 // resolves the app URL elsewhere (handler.daemonSetupURLsFromEnv) and the CLI
-// login flow (cmd/multica tryResolveAppURL). Empty when neither is set.
+// login flow (cmd/multica resolveAppURL). Empty when neither is set.
 func appURLFromEnv() string {
 	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_APP_URL")), "/"); v != "" {
 		return v
@@ -270,28 +259,9 @@ type RouterOptions struct {
 	// ChannelLeaseRedis is a dedicated non-blocking Redis client/pool. It is
 	// required only when CHANNEL_WS_LEASE_BACKEND=redis.
 	ChannelLeaseRedis redis.UniversalClient
-	// WecomRelay is the realtime relay, seen through the two halves the WeCom
-	// adapter needs: publish a reply to the other replicas, and register as
-	// the consumer that delivers the ones they publish. Nil on a deployment
-	// with no Redis — where it is also unnecessary, because one replica both
-	// publishes the completion and holds the socket.
-	// WecomSenders is the process-wide installation→socket registry, minted in
-	// main so the relay's deliverer can be registered before the shard readers
-	// start. Nil is tolerated (tests, embedders): one is minted here instead.
-	WecomSenders *wecom.SendersRegistry
-
-	// WecomRelayOutbound is the cross-replica router, already registered with
-	// the relay and running. Nil on a deployment with no Redis, where it is
-	// also unnecessary: one replica publishes the completion and holds the
-	// socket both.
-	WecomRelayOutbound *wecom.RelayOutbound
-
-	// WecomMetrics is the WeCom adapter's health sink. Nil discards every
-	// counter, which is what a deployment with /metrics turned off gets.
-	WecomMetrics *obsmetrics.WecomMetrics
-	DaemonHub    *daemonws.Hub
-	DaemonWakeup service.TaskWakeupNotifier
-	FeatureFlags *featureflag.Service
+	DaemonHub         *daemonws.Hub
+	DaemonWakeup      service.TaskWakeupNotifier
+	FeatureFlags      *featureflag.Service
 	// HeartbeatScheduler, when non-nil, replaces the default synchronous
 	// passthrough scheduler on the constructed Handler. main.go injects a
 	// BatchedHeartbeatScheduler here so the caller can also drive Run/Stop;
@@ -309,9 +279,6 @@ type RouterOptions struct {
 	// than read here, for the same fail-the-boot-in-main-only reason: the raw
 	// value is validated by parseLLMDisableThinking before the router exists.
 	LLMDisableThinking bool
-	// EmailService optionally overrides the default service.NewEmailService()
-	// instance (primarily for integration tests capturing verification codes).
-	EmailService *service.EmailService
 	// APIRateLimitRedis is the API rate limiter's client. It must honor
 	// context deadlines (ContextTimeoutEnabled) so a slow Redis admits
 	// requests instead of delaying them. Nil falls back to the store client.
@@ -433,23 +400,6 @@ func strictPositiveDurationEnv(name string, fallback time.Duration) (time.Durati
 	return value, nil
 }
 
-func seatCapacityExecutor(cloudURL, serviceToken string) seatcapacity.Executor {
-	executor, err := seatcapacity.New(seatcapacity.Config{
-		BaseURL:      cloudURL,
-		ServiceToken: serviceToken,
-	})
-	if err == nil {
-		return executor
-	}
-	// A Cloud-connected deployment with malformed connection settings must not
-	// silently restore unlimited membership. The fail-closed executor returns
-	// 503 until the operator repairs the Cloud URL; it is deliberately
-	// ineligible for recovery-worker startup so queued intents keep their retry
-	// budget while configuration is broken.
-	slog.Error("subscription seat capacity executor unavailable", "error", err)
-	return seatcapacity.NewUnavailable(err)
-}
-
 // NewRouterWithOptions builds the fully-configured Chi router and
 // returns the *handler.Handler it was constructed from. Callers that
 // need to drive background lifecycle on services attached to the
@@ -459,10 +409,6 @@ func seatCapacityExecutor(cloudURL, serviceToken string) seatcapacity.Executor {
 // NewRouter shim) discard the second value.
 func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analyticsClient analytics.Client, rdb redis.UniversalClient, opts RouterOptions) (chi.Router, *handler.Handler) {
 	queries := db.New(pool)
-	emailSvc := opts.EmailService
-	if emailSvc == nil {
-		emailSvc = service.NewEmailService()
-	}
 	daemonHub := opts.DaemonHub
 	if daemonHub == nil {
 		daemonHub = daemonws.NewHub()
@@ -483,38 +429,28 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	cfSigner := auth.NewCloudFrontSignerFromEnv()
 	origins := allowedOrigins()
 
-	signupConfig := handler.Config{
-		AllowSignup:                    os.Getenv("ALLOW_SIGNUP") != "false",
-		AllowedEmails:                  splitAndTrim(os.Getenv("ALLOWED_EMAILS")),
-		AllowedEmailDomains:            splitAndTrim(os.Getenv("ALLOWED_EMAIL_DOMAINS")),
-		DisableWorkspaceCreation:       os.Getenv("DISABLE_WORKSPACE_CREATION") == "true",
-		WorkspaceCreationAllowedEmails: splitAndTrim(os.Getenv("WORKSPACE_CREATION_ALLOWED_EMAILS")),
-		VCSIntegrationEnabled:          os.Getenv("MULTICA_VCS_INTEGRATION_ENABLED") == "true",
-		PublicURL:                      strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PUBLIC_URL")), "/"),
-		AppURL:                         appURLFromEnv(),
-		TrustedProxies:                 parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
-		CloudURL:                       strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
-		CloudServiceToken:              strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
-		CloudTimeout:                   35 * time.Second,
-		AttachmentDownloadMode:         os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
-		AttachmentDownloadURLTTL:       envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
-		MaxPreviewSizeBytes:            attachmentpreview.ConfiguredMaxSizeBytes(os.Getenv("MULTICA_MAX_PREVIEW_SIZE")),
-		AttachmentFrameAncestors:       origins,
-		PluginSurfaceOrigin:            strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PLUGIN_SURFACE_ORIGIN")), "/"),
-		LLMAPIKey:                      strings.TrimSpace(os.Getenv("MULTICA_LLM_API_KEY")),
-		LLMBaseURL:                     strings.TrimSpace(os.Getenv("MULTICA_LLM_BASE_URL")),
-		LLMDefaultModel:                strings.TrimSpace(os.Getenv("MULTICA_LLM_DEFAULT_MODEL")),
-		LLMMaxRetries:                  opts.LLMMaxRetries,
-		LLMDisableThinking:             opts.LLMDisableThinking,
-		ServerVersion:                  normalizeServerVersion(version),
-		GitExtraCACerts:                gitca.Load(slog.Default()),
+	serverConfig := handler.Config{
+		VCSIntegrationEnabled:    os.Getenv("MULTICA_VCS_INTEGRATION_ENABLED") == "true",
+		PublicURL:                strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PUBLIC_URL")), "/"),
+		AppURL:                   appURLFromEnv(),
+		TrustedProxies:           parseTrustedProxies(os.Getenv("MULTICA_TRUSTED_PROXIES")),
+		CloudURL:                 strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
+		CloudServiceToken:        strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
+		CloudTimeout:             35 * time.Second,
+		AttachmentDownloadMode:   os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
+		AttachmentDownloadURLTTL: envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
+		MaxPreviewSizeBytes:      attachmentpreview.ConfiguredMaxSizeBytes(os.Getenv("MULTICA_MAX_PREVIEW_SIZE")),
+		AttachmentFrameAncestors: origins,
+		PluginSurfaceOrigin:      strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PLUGIN_SURFACE_ORIGIN")), "/"),
+		LLMAPIKey:                strings.TrimSpace(os.Getenv("MULTICA_LLM_API_KEY")),
+		LLMBaseURL:               strings.TrimSpace(os.Getenv("MULTICA_LLM_BASE_URL")),
+		LLMDefaultModel:          strings.TrimSpace(os.Getenv("MULTICA_LLM_DEFAULT_MODEL")),
+		LLMMaxRetries:            opts.LLMMaxRetries,
+		LLMDisableThinking:       opts.LLMDisableThinking,
+		ServerVersion:            normalizeServerVersion(version),
+		GitExtraCACerts:          gitca.Load(slog.Default()),
 	}
-	h := handler.New(queries, pool, hub, bus, emailSvc, store, cfSigner, analyticsClient, signupConfig, daemonHub)
-	invitationRateLimits := handler.DefaultInvitationRateLimits()
-	invitationRateLimits.Actor.Limit = envNonNegativeInt("RATE_LIMIT_INVITATION_ACTOR_10M", invitationRateLimits.Actor.Limit)
-	invitationRateLimits.Workspace.Limit = envNonNegativeInt("RATE_LIMIT_INVITATION_WORKSPACE_24H", invitationRateLimits.Workspace.Limit)
-	invitationRateLimits.Recipient.Limit = envNonNegativeInt("RATE_LIMIT_INVITATION_RECIPIENT_24H", invitationRateLimits.Recipient.Limit)
-	h.InvitationRateLimiters = handler.NewMemoryInvitationRateLimiters(invitationRateLimits)
+	h := handler.New(queries, pool, hub, bus, store, cfSigner, analyticsClient, serverConfig, daemonHub)
 	h.Metrics = opts.BusinessMetrics
 	if opts.BusinessMetrics != nil {
 		h.PRRefresh.SetRecorder(opts.BusinessMetrics)
@@ -525,57 +461,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	if h.TaskService != nil {
 		h.TaskService.AgentSecrets = opts.AgentSecrets
 	}
-	collabClient, err := collab.NewClient(os.Getenv("COLLAB_INTERNAL_URL"), os.Getenv("COLLAB_SECRET"))
-	if err != nil {
-		slog.Error("live doc editing disabled", "error", err)
-	}
-	h.Collab = collabClient
-	if collabClient != nil {
-		registerCollabListeners(bus, collabClient)
-	}
-	h.ThemeStore = themeStoreFromEnv()
 	h.TaskService.FeatureFlags = opts.FeatureFlags
 	h.TaskService.Metrics = opts.BusinessMetrics
 	h.IssueService.Metrics = opts.BusinessMetrics
-	if signupConfig.CloudURL != "" && signupConfig.CloudServiceToken == "" {
-		// Cloud rejects unauthenticated calls, so Billing, entitlement policy
-		// and seat capacity would all fail.
-		slog.Warn("MULTICA_CLOUD_URL is set but MULTICA_CLOUD_SERVICE_TOKEN is empty; Cloud will reject these requests")
-	}
-	entitlementClient, entitlementErr := entitlement.New(entitlement.Config{
-		BaseURL:      signupConfig.CloudURL,
-		ServiceToken: signupConfig.CloudServiceToken,
-		Observer:     opts.BusinessMetrics,
-	})
-	if entitlementErr != nil {
-		slog.Error("entitlement policy client disabled by malformed Multica Cloud URL", "error", entitlementErr)
-		opts.BusinessMetrics.RecordEntitlementConfigError()
-	} else if entitlementClient.Enabled() {
-		h.Entitlements = entitlementClient
-		h.Features = entitlementClient
-		h.AutopilotService.Entitlements = entitlementClient
-		h.AutopilotService.QuotaMetrics = opts.BusinessMetrics
-		storageQuota := service.StorageQuota{
-			Sums:         queries,
-			Entitlements: entitlementClient,
-			Overages:     service.EntitlementOverages{Queries: queries},
-		}
-		if opts.BusinessMetrics != nil {
-			storageQuota.Metrics = opts.BusinessMetrics
-		}
-		engine.SetMediaStoredHook(func(ctx context.Context, workspaceID pgtype.UUID) {
-			storageQuota.RecordStored(ctx, workspaceID, service.StorageSourceChannel)
-		})
-	}
-	// Multica Cloud billing and strict seat capacity are one managed deployment. Reuse
-	// the same base URL so Billing cannot be readable while invitation writes
-	// silently skip Cloud's authoritative seat policy.
-	h.SeatCapacity = seatCapacityExecutor(signupConfig.CloudURL, signupConfig.CloudServiceToken)
-	capacityLocker := seatcapacity.NewWorkspaceLocker(pool)
-	h.SeatCapacityLocker = capacityLocker
-	if seatcapacity.CanRunWorker(h.SeatCapacity) {
-		h.SeatCapacityWorker = seatcapacity.NewWorker(queries, h.SeatCapacity, capacityLocker, seatcapacity.WorkerConfig{})
-	}
 	if opts.BusinessMetrics != nil {
 		// Wire the BusinessMetrics receiver into the cloud client so every
 		// outbound Multica Cloud request feeds the
@@ -618,24 +506,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		h.LocalSkillListStore = handler.NewRedisLocalSkillListStore(rdb)
 		h.LocalSkillImportStore = handler.NewRedisLocalSkillImportStore(rdb)
 		h.LivenessStore = handler.NewRedisLivenessStore(rdb)
-		h.QoderRateLimiter = handler.NewRedisWebhookRateLimiter(rdb, handler.WebhookRateLimit{Limit: 6, Window: time.Minute})
 		h.WebhookRateLimiter = handler.NewRedisWebhookRateLimiter(rdb, handler.DefaultWebhookRateLimit())
 		h.WebhookIPRateLimiter = handler.NewRedisWebhookIPRateLimiter(rdb, handler.DefaultWebhookIPRateLimit())
 		h.WebhookAbsoluteIPRateLimiter = handler.NewRedisWebhookAbsoluteIPRateLimiter(rdb, handler.DefaultWebhookAbsoluteIPRateLimit())
-		h.InvitationRateLimiters = handler.NewRedisInvitationRateLimiters(rdb, invitationRateLimits)
 	}
 
-	// Channel engine (MUL-3620): the platform-agnostic inbound runtime.
-	// Built UNCONDITIONALLY — it drives any channel.Channel, not just
-	// Feishu, so it must not depend on the Lark master key (a future
-	// Slack-only deployment has no Lark key). Platform adapters register a
-	// Factory + ResolverSet into it below; the Supervisor enumerates active
-	// installations across ALL channel types and routes each to its
-	// registered platform's Factory. Installations whose channel_type has no
-	// registered Factory are skipped by the Supervisor — either no platform is
-	// configured, or (Slack/B2) the platform drives ONE deployment-level
-	// connection of its own outside the per-installation supervisor. The Router
-	// is the single shared inbound handler injected into every Channel.
+	// Register only configured channel adapters. The supervisor skips historical
+	// installations whose channel type no longer has a registered factory.
 	channelRegistry := channel.NewRegistry()
 	channelRouter := engine.NewRouter(h.IssueService, h.TaskService, queries, engine.RouterConfig{
 		Logger: slog.Default(), Lifecycle: h,
@@ -880,474 +757,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		logSecretboxGateDisabled("lark integration", "MULTICA_LARK_SECRET_KEY", err)
 	}
 
-	// Slack integration. Multi-tenant B2 model (MUL-3666): Multica hosts ONE
-	// Slack app, workspaces self-install via OAuth, and inbound runs on a single
-	// deployment-level Socket Mode connection routed by team_id — replacing the
-	// stage-3 per-installation connection model (MUL-3516).
-	//
-	// Two deployment-level env vars gate the two halves:
-	//   - MULTICA_SLACK_SECRET_KEY decrypts the per-installation bot token
-	//     (xoxb-) stored on the channel_installation row. It gates the inbound
-	//     ResolverSet + the outbound reply subscriber, so without it there is no
-	//     Slack at all.
-	//   - MULTICA_SLACK_APP_TOKEN is the app-level token (xapp-) authorizing the
-	//     single Socket Mode connection. It cannot be obtained via OAuth, so it
-	//     is a one-time operator config. Without it, inbound is disabled (the
-	//     ResolverSet + outbound are still wired so an existing install's replies
-	//     keep flowing, but no new events are received).
-	//
-	// The ResolverSet/Outbound share the same engine.ChatSession, channel_*
-	// tables, IssueService and TaskService as Feishu, so /issue, dedup, and
-	// run-triggering behave identically. Feishu is untouched. Each Slack
-	// installation is a bring-your-own-app (BYO) install carrying its OWN
-	// app-level token, so a per-installation Slack Factory is registered and the
-	// Supervisor drives one Socket Mode connection per installation (like Feishu).
-	if slackKey, err := secretbox.LoadKey("MULTICA_SLACK_SECRET_KEY"); err == nil {
-		box, err := newSecretBox("MULTICA_SLACK_SECRET_KEY", slackKey)
-		if err != nil {
-			slog.Error("slack: secretbox.New failed; slack integration disabled", "error", err)
-		} else {
-			// Outbound replier (MUL-3666): delivers NeedsBinding prompt /
-			// AgentOffline / AgentArchived / issue-created notices. The binding
-			// token service mints the single-use token embedded in the prompt's
-			// redeem link; the redeem endpoint (registered below, public) binds
-			// the Slack user to their Multica account.
-			slackBindingSvc := slack.NewBindingTokenService(queries, pool)
-			h.SlackBindingTokens = slackBindingSvc
-			slackReplier := slack.NewOutboundReplier(slack.OutboundReplierConfig{
-				Binding: slackBindingSvc,
-				Decrypt: box.Open,
-				// The bind link (/slack/bind) is a web-app page, so it must use the
-				// app URL (MULTICA_APP_URL ?? FRONTEND_ORIGIN), NOT MULTICA_PUBLIC_URL
-				// (the backend/API URL). Mirrors the Lark replier (appURLFromEnv).
-				AppURL:  appURLFromEnv(),
-				Queries: queries,
-				Logger:  slog.Default(),
-			})
-			// Typing indicator (MUL-3874): a 👀 reaction on the user's message
-			// while the agent works, cleared when the run finishes or fails.
-			// Best-effort; failures are logged only. Registered before the
-			// outbound reply subscriber so, on EventChatDone, the reaction clears
-			// ahead of the reply (bus delivery is synchronous, in subscription
-			// order). Subscribing here is also the only path that clears the
-			// reaction on a failed run, which the outbound replier does not handle.
-			slackTyping := slack.NewTypingIndicatorManager(queries, box.Open, slog.Default())
-			slackTyping.Register(bus)
-			// Slack attachments require object storage because each chat
-			// attachment points to an uploaded object. When storage is disabled,
-			// leave the media resolver unset and ingest Slack messages as text.
-			var slackMedia engine.MediaResolver
-			if store != nil {
-				slackMedia = slack.NewMediaResolver(
-					box.Open,
-					store,
-					engine.NewDBMediaIntentLedger(queries),
-					slog.Default(),
-				)
-			}
-			channelRouter.Register(slack.TypeSlack, slack.NewSlackResolverSet(queries, pool, slackReplier, slackTyping, slackMedia))
-			slack.NewOutbound(queries, box.Open, slog.Default()).Register(bus)
-
-			// On-demand history reader behind the unified `multica chat history`
-			// command (MUL-3871): pull the session's Slack conversation when the
-			// agent asks, instead of force-assembling it on every inbound.
-			h.SlackHistory = slack.NewHistory(queries, box.Open, slog.Default())
-
-			// `/issue`, `/new`, and `/clear` are real Slack slash commands delivered
-			// over the same Socket Mode connection. `/issue` enqueues quick-create;
-			// the two session controls reuse the shared route/context and task
-			// services. Every outcome receives a private ephemeral acknowledgement.
-			slackSlash := slack.NewSlashCommandProcessor(slack.SlashCommandConfig{
-				Queries: queries,
-				Tasks:   h.TaskService,
-				Control: slack.NewSlackDMControlStarter(queries, pool, h.TaskService, h),
-				Binding: slackBindingSvc,
-				AppURL:  appURLFromEnv(),
-				Logger:  slog.Default(),
-			})
-
-			// Per-installation inbound: the Supervisor builds + supervises one
-			// Socket Mode connection per active Slack installation, authenticated
-			// with that installation's OWN app-level token (xapp-, pasted at BYO
-			// install) — no deployment-level app token, no single connection.
-			slack.RegisterSlack(channelRegistry, slack.ChannelDeps{Decrypt: box.Open, Logger: slog.Default(), Slash: slackSlash})
-
-			// BYO self-serve install (paste bot token + app-level token). The
-			// InstallService needs only the at-rest encryption key — there is no
-			// hosted OAuth client credential.
-			installSvc, ierr := slack.NewInstallService(queries, pool, box, slog.Default())
-			if ierr != nil {
-				slog.Error("slack: InstallService init failed; install disabled", "error", ierr)
-			} else {
-				h.SlackInstall = installSvc
-			}
-			slog.Info("slack integration enabled (BYO per-installation socket mode)")
-		}
-	} else {
-		logSecretboxGateDisabled("slack integration", "MULTICA_SLACK_SECRET_KEY", err)
-	}
-
-	// DingTalk uses one outbound Stream connection per BYO installation. The
-	// AppSecret is encrypted at rest and the integration is inert unless its
-	// dedicated deployment key is configured.
-	if dingtalkKey, err := secretbox.LoadKey("MULTICA_DINGTALK_SECRET_KEY"); err == nil {
-		box, err := newSecretBox("MULTICA_DINGTALK_SECRET_KEY", dingtalkKey)
-		if err != nil {
-			slog.Error("dingtalk: secretbox.New failed; integration disabled", "error", err)
-		} else {
-			dingtalkClient := dingtalk.NewClient(nil, "")
-			bindingSvc := dingtalk.NewBindingTokenService(queries, pool)
-			h.DingTalkBindingTokens = bindingSvc
-			replier := dingtalk.NewOutboundReplier(dingtalk.OutboundReplierConfig{
-				Binding: bindingSvc,
-				Decrypt: box.Open,
-				Client:  dingtalkClient,
-				AppURL:  appURLFromEnv(),
-				Logger:  slog.Default(),
-			})
-			ack := dingtalk.NewAckNotifier(dingtalkClient, box.Open, slog.Default(), queries)
-			var media engine.MediaResolver
-			if store != nil {
-				media = dingtalk.NewMediaResolver(
-					dingtalkClient,
-					box.Open,
-					store,
-					engine.NewDBMediaIntentLedger(queries),
-					slog.Default(),
-				)
-			}
-			botNames := dingtalk.NewBotNameResolver(dingtalkClient, box.Open)
-			channelRouter.Register(dingtalk.TypeDingTalk, dingtalk.NewDingTalkResolverSet(queries, pool, replier, ack, media, botNames))
-			dingtalk.NewOutbound(queries, box.Open, dingtalkClient, ack, slog.Default()).Register(bus)
-			dingtalk.RegisterDingTalk(channelRegistry, dingtalk.ChannelDeps{
-				Decrypt:  box.Open,
-				Client:   dingtalkClient,
-				BotNames: botNames,
-				Logger:   slog.Default(),
-			})
-			installSvc, installErr := dingtalk.NewInstallService(queries, pool, box, slog.Default())
-			if installErr != nil {
-				slog.Error("dingtalk: InstallService init failed; install disabled", "error", installErr)
-			} else {
-				h.DingTalkInstall = installSvc
-			}
-			slog.Info("dingtalk integration enabled (BYO per-installation stream mode)")
-		}
-	} else {
-		logSecretboxGateDisabled("dingtalk integration", "MULTICA_DINGTALK_SECRET_KEY", err)
-	}
-
-	// WeCom smart-bot integration ("智能机器人" / aibot). Per-installation
-	// WebSocket long connection to wss://openws.work.weixin.qq.com; the
-	// Supervisor drives one connection per active wecom installation, gated
-	// by the shared ws_lease_token so multi-replica deployments still hold
-	// at most one active socket per bot (WeCom itself only permits one).
-	//
-	// Gated by MULTICA_WECOM_SECRET_KEY. Without it, the whole block is
-	// skipped and the wecom Web-UI endpoints return 503; existing deployments
-	// are unaffected. The smart-bot flow does NOT require any public HTTP
-	// callback, so nothing else needs to be exposed to the internet.
-	if wecomKey, err := secretbox.LoadKey("MULTICA_WECOM_SECRET_KEY"); err == nil {
-		box, err := newSecretBox("MULTICA_WECOM_SECRET_KEY", wecomKey)
-		if err != nil {
-			slog.Error("wecom: secretbox.New failed; wecom integration disabled", "error", err)
-		} else {
-			credsResolver, err := wecom.NewSecretboxCredentialsResolver(box)
-			if err != nil {
-				slog.Error("wecom: credentials resolver init failed; wecom integration disabled", "error", err)
-			} else {
-				wecomStore := wecom.NewStore(queries)
-				h.WecomStore = wecomStore
-				h.WecomCredentials = credsResolver
-
-				// Binding tokens back the per-user "link your Multica account"
-				// prompt sent to first-time WeCom senders. aibot userids are
-				// anonymized T-prefixed ids with no relation to real userids
-				// or emails, so an explicit binding table is the only correct
-				// answer — see wecom/binding.go for the rationale.
-				wecomBinding := wecom.NewBindingTokenService(queries, pool)
-				h.WecomBindingTokens = wecomBinding
-
-				// Senders registry: the wecom OutboundReplier is created here
-				// at boot, but the live wsSender it needs to push
-				// aibot_send_msg only exists inside a running wecomChannel.
-				// wecom.NewSendersRegistry mints a shared map; the
-				// ChannelDeps write side and the Replier read side both
-				// receive it, and each Channel.Connect self-registers on
-				// entry and clears on exit.
-				wecomSenders := opts.WecomSenders
-				if wecomSenders == nil {
-					wecomSenders = wecom.NewSendersRegistry()
-				}
-				// One registry, one metrics sink. Every outbound write goes
-				// through here, and so do the counters that say how the
-				// bubble ended — which is why the outbound subscriber takes
-				// no sink of its own.
-				wecomSenders.WithMetrics(wecomMetricsOrNil(opts.WecomMetrics))
-
-				// Which language the bot writes its OWN copy in for readers
-				// it cannot look a language up for — a group chat, or anyone
-				// not linked to a Multica account yet. A linked person always
-				// overrides this with their profile language. An unrecognised
-				// value leaves the default (zh-Hans) in place, which is why
-				// the resolved one is logged rather than the raw one.
-				slog.Info("wecom deployment locale",
-					"locale", wecom.SetDeploymentLocale(os.Getenv("MULTICA_WECOM_DEFAULT_LOCALE")))
-
-				wecomReplier := wecom.NewOutboundReplier(wecom.OutboundReplierConfig{
-					Binding: wecomBinding,
-					Senders: wecomSenders,
-					AppURL:  appURLFromEnv(),
-					// Without this the replier has no way to read a reader's
-					// profile language and every notice falls back to the
-					// deployment's, which is the whole of what this is for.
-					Languages: queries,
-					Logger:    slog.Default(),
-				})
-
-				// Wecom shares the engine.ChatSession (channel_type-keyed) so
-				// /issue, dedup, and run-triggering behave identically across
-				// platforms. Session titles use the wecom-flavored wording
-				// (Chinese product voice — wecom deployments are China-only).
-				wecomSession := engine.NewChatSession(queries, pool, wecom.TypeWecom, engine.SessionTitles{
-					Group:    "企业微信群聊",
-					Direct:   "企业微信单聊",
-					Fallback: "企业微信会话",
-				})
-
-				wecom.RegisterWecom(channelRegistry, wecom.ChannelDeps{
-					Credentials: credsResolver,
-					Senders:     wecomSenders,
-					Metrics:     wecomMetricsOrNil(opts.WecomMetrics),
-					// Same store the Router claims on, so the receipt this
-					// adapter sends before the Router sees the message cannot
-					// also be answered there.
-					Dedup: wecom.NewDeduper(wecomStore),
-					// The receipt for a message the bot cannot read is written
-					// in the sender's profile language in a 1:1.
-					Languages: queries,
-					Logger:    slog.Default(),
-				})
-				// Streaming replies: WeCom's smart-bot protocol has no
-				// typing indicator, no reaction and no read receipt, so the
-				// only way to say "working on it" is to open the reply early.
-				// The typing indicator paints a stream bubble the moment a
-				// message is ingested and the outbound subscriber replaces
-				// that same bubble with the answer. The store is the seam
-				// between them — it carries the inbound frame's req_id, which
-				// only the read loop ever sees and every stream frame must
-				// echo — so both sides are built with the one instance.
-				wecomStreams := wecom.NewStreamStore()
-				wecomTyping := wecom.NewTypingIndicator(wecom.TypingIndicatorConfig{
-					Senders: wecomSenders,
-					Streams: wecomStreams,
-					// The origin gate. A failure notice is written into a
-					// group chat, so before saying one the adapter reads the
-					// run's input batch to establish the question was asked
-					// over WeCom and not by the installer in their own
-					// browser — both runs fail on this same bus carrying the
-					// same session. Also backs the retry-clone lookup, and a
-					// fallback read of the session off the task row for a
-					// task:failed that carries none.
-					Tasks: queries,
-					// A run that fails after its bubble is gone — the process
-					// restarted mid-run, or the opening frame was refused —
-					// still gets its notice, addressed by the task's own
-					// delivery row the way the answer is.
-					Deliveries: queries,
-					// The bubble's own words are written in the reader's
-					// language, resolved when the round is opened and carried
-					// on the handle to whichever closer gets there.
-					Languages: queries,
-					// Who is asking, which is what decides whether their
-					// bubble may show the run's steps. Without it every
-					// bubble falls to the closed tier and shows none.
-					Identities: queries,
-					Logger:     slog.Default(),
-				})
-				// Subscribes task:failed and task:cancelled — neither a failed
-				// nor a cancelled run publishes chat:done, so this is the sole
-				// path that stops the bubble spinning once a run ends without
-				// an answer.
-				wecomTyping.Register(bus)
-
-				// Inbound media: a callback carries a pre-signed COS url and
-				// a per-url key, so the resolver needs no WeCom credential —
-				// only somewhere durable to put the bytes. Without an object
-				// store there is nothing to point an attachment at, so the
-				// resolver is left nil and attachments stay as their
-				// placeholder text. Same nil-guard as DingTalk above.
-				var wecomMedia engine.MediaResolver
-				if store != nil {
-					wecomMedia = wecom.NewMediaResolver(
-						store,
-						engine.NewDBMediaIntentLedger(queries),
-						wecomSenders,
-						queries,
-						slog.Default(),
-					)
-				}
-				wecomSet := wecom.NewResolverSet(wecomStore, wecomSession, wecomReplier, wecomMedia)
-				// The bubble IS this platform's typing indicator, so the
-				// notifier slot the other adapters leave empty is the one that
-				// opens it. NewResolverSet does not take it: the set is shaped
-				// by the engine, and the engine's own tests build a WeCom set
-				// without one.
-				wecomSet.Typing = wecomTyping
-				channelRouter.Register(wecom.TypeWecom, wecomSet)
-
-				// EventChatDone subscriber: pushes the agent's chat reply
-				// back over the same aibot WebSocket the inbound loop owns —
-				// into the open bubble when there is one, as a new message
-				// when there is not. Mirrors slack.NewOutbound(...).Register(bus).
-				// Without it the agent's reply lands only in Multica's web UI
-				// — the user in WeCom sees no response.
-				//
-				// WithAttachments adds the second hop: the files the agent
-				// bound to that reply are read back out of object storage and
-				// sent into the chat behind it. Passed only when this
-				// deployment configured storage — with none there is nothing
-				// to read an attachment out of, and the option is what the
-				// delivery path checks for.
-				//
-				// DeclareChannelFileDelivery is the same condition said to the
-				// agent: a run only gets told it can send a file where this
-				// branch actually built the hop that sends it. The two lines
-				// sit together on purpose — a deployment that has the storage
-				// and a deployment whose agents are promised delivery must be
-				// the same deployment, and the only way to keep that true is
-				// for one `if` to decide both.
-				wecomOutboundOpts := []wecom.OutboundOption{}
-				if store != nil {
-					wecomOutboundOpts = append(wecomOutboundOpts, wecom.WithAttachments(store))
-					h.DeclareChannelFileDelivery(string(wecom.TypeWecom))
-				}
-				// The outbound subscriber reports to the same sink the
-				// connection path uses, so an operator reads "replies are
-				// being dropped, and for which reason" off the same dashboard
-				// as "the bot cannot connect".
-				wecomOutboundOpts = append(wecomOutboundOpts,
-					wecom.WithOutboundMetrics(wecomMetricsOrNil(opts.WecomMetrics)))
-				// Cross-replica routing. Built here rather than in main
-				// because the senders registry it guards is created here, and
-				// registered back onto the relay so every node's read loop
-				// reaches it. See wecom/relay_outbound.go.
-				if opts.WecomRelayOutbound != nil {
-					opts.WecomRelayOutbound.SetMetrics(wecomMetricsOrNil(opts.WecomMetrics))
-					wecomOutboundOpts = append(wecomOutboundOpts, wecom.WithRelay(opts.WecomRelayOutbound))
-					// The indicator routes too. A run's ending can be produced
-					// on any replica while exactly one holds the socket, so
-					// without this a failure notice is delivered only when the
-					// two happen to coincide.
-					wecomTyping.WithRelay(opts.WecomRelayOutbound)
-					slog.Info("wecom integration: cross-replica outbound routing enabled")
-				}
-				// wecomStreams is the same store the typing indicator paints
-				// into: the subscriber closes the bubble that indicator opened
-				// by writing the answer into it, so both sides must hold the
-				// one instance or the answer lands as a new message and the
-				// bubble spins until the protocol's window runs out on it.
-				wecomOutbound := wecom.NewOutbound(queries, wecomSenders, wecomStreams, slog.Default(), wecomOutboundOpts...)
-				wecomOutbound.Register(bus)
-				// The dispatcher has been consuming since before this router
-				// existed; this is where it learns who performs a delivery.
-				// Anything it read in the meantime is waiting in its queue.
-				if opts.WecomRelayOutbound != nil {
-					opts.WecomRelayOutbound.Attach(wecomOutbound)
-				}
-
-				// Ranges the media fetcher may dial despite looking reserved.
-				// Empty by default, which leaves the SSRF guard exactly as
-				// strict as it ships. A deployment behind a fake-IP proxy
-				// needs it: there, every public hostname resolves into the
-				// proxy's pool (198.18.0.0/15 is the common one), so WeCom's
-				// own COS host is indistinguishable from a metadata endpoint
-				// by address alone and every attachment is refused.
-				if raw := strings.TrimSpace(os.Getenv("MULTICA_WECOM_MEDIA_ALLOW_CIDRS")); raw != "" {
-					for _, err := range wecom.SetMediaAllowedPrefixes(strings.Split(raw, ",")) {
-						slog.Error("wecom: ignoring malformed media allow cidr", "error", err)
-					}
-					slog.Warn("wecom: media guard has an operator allow-list; those ranges are reachable by a URL WeCom supplies",
-						"cidrs", raw)
-				}
-
-				// Frame tracing: off unless an operator asks for it. It
-				// records a bounded prefix of message text, so the fact that
-				// it is on has to be visible in the log it is writing into —
-				// otherwise a session gets left switched on and nobody
-				// notices message content accumulating.
-				if wecom.SetTrace(os.Getenv("MULTICA_WECOM_TRACE") == "1") {
-					slog.Warn("wecom: frame tracing ON — records message text; unset MULTICA_WECOM_TRACE when done")
-				}
-
-				// Scan-code install: the admin scans a QR in WeCom and the bot is
-				// created and bound without anyone handling its secret. The
-				// worker drives the WeCom calls out of band and runs even when
-				// the scan flow is off, so a session already in flight reaches a
-				// terminal state instead of spinning in the admin's dialog.
-				var wecomProvider wecom.Provider
-				wecomSourceID := strings.TrimSpace(os.Getenv("MULTICA_WECOM_SOURCE_ID"))
-				if wecomSourceID == "" {
-					wecomSourceID = wecom.DefaultSourceID
-				}
-				if provider, provErr := wecom.NewHTTPProvider(wecom.HTTPProviderConfig{
-					SourceID: wecomSourceID,
-					Logger:   slog.Default(),
-				}); provErr != nil {
-					slog.Error("wecom: QR provider init failed; scan install disabled", "error", provErr)
-				} else {
-					wecomProvider = provider
-				}
-				// Assigned through the interface only when non-nil: a nil
-				// *InstallationService in a BotBinder is a non-nil interface,
-				// which would defeat Configured() and panic at finalize.
-				var wecomBotBinder wecom.BotBinder
-				if svc, instErr := wecom.NewInstallationService(queries, pool, box); instErr != nil {
-					slog.Error("wecom: InstallationService init failed; scan install disabled", "error", instErr)
-				} else {
-					wecomBotBinder = svc
-				}
-				wecomInstall := wecom.NewInstallService(queries, pool, wecomBotBinder, wecom.InstallServiceConfig{
-					Provider: wecomProvider,
-					Box:      box,
-					Logger:   slog.Default(),
-				})
-				// Same typed-nil hazard: the supervisor is nil when its lease
-				// configuration is invalid, and a nil *Supervisor in the
-				// Notifier interface would panic on the first scanned bot.
-				var wecomInstallNotifier wecom.Notifier
-				if h.ChannelSupervisor != nil {
-					wecomInstallNotifier = h.ChannelSupervisor
-				}
-				h.WecomInstall = wecomInstall
-				h.WecomInstallWorker = wecom.NewInstallWorker(wecomInstall, wecom.InstallWorkerConfig{
-					Bus:        bus,
-					Supervisor: wecomInstallNotifier,
-				})
-
-				slog.Info("wecom integration enabled (smart bot, long connection)")
-				// REPLICA TOPOLOGY: WeCom outbound (agent replies + inbox
-				// pushes) is written only by the replica holding each bot's
-				// in-process WebSocket lease. With a sharded/dual realtime relay,
-				// an EventChatDone/EventInboxNew published on another replica is
-				// forwarded to the lease holder; without one (legacy relay mode,
-				// or no Redis) it cannot reach the lease holder and is dropped,
-				// so the backend has to run as a single replica. This is stated
-				// conditionally rather than gated on a replica-count signal: the
-				// server has no reliable count here, and REDIS_URL means "Redis
-				// configured" (it also gates rate limiting), not "more than one
-				// replica". See wecom/outbound.go and SELF_HOSTING.md.
-				if opts.WecomRelayOutbound != nil {
-					slog.Info("wecom integration: cross-replica outbound routing enabled — agent replies and inbox pushes produced on a replica that does not hold the bot's WebSocket lease are forwarded to the lease holder over the realtime relay. A reply produced while NO replica holds a live connection (every one mid-reconnect) is still lost; see wecom/relay_outbound.go.")
-				} else {
-					slog.Warn("wecom integration: WeCom agent replies and inbox pushes are delivered only by the replica holding each bot's WebSocket lease. If you run more than one backend replica, responses produced on a replica that does not hold the lease will be dropped — run the WeCom-enabled backend as a single replica, or run a sharded/dual realtime relay (REDIS_URL), which enables cross-replica outbound routing.")
-				}
-			}
-		}
-	} else {
-		logSecretboxGateDisabled("wecom integration", "MULTICA_WECOM_SECRET_KEY", err)
-	}
-
 	// WeChat iLink needs only an at-rest key; users authorize their bot by QR.
 	if key, err := secretbox.LoadKey("MULTICA_WEIXIN_SECRET_KEY"); err == nil {
 		box, boxErr := newSecretBox("MULTICA_WEIXIN_SECRET_KEY", key)
@@ -1373,180 +782,33 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		logSecretboxGateDisabled("weixin integration", "MULTICA_WEIXIN_SECRET_KEY", err)
 	}
 
-	// Telegram integration. Same shape as Slack: BYO bot token pasted at
-	// install, one getUpdates long-polling loop per active installation
-	// supervised by the shared engine.Supervisor, resolvers on the generic
-	// channel_* tables, outbound streaming via throttled editMessageText on
-	// the event bus. Gated by MULTICA_TELEGRAM_SECRET_KEY (the at-rest token
-	// encryption key); when unset the handlers return 503 and no Factory is
-	// registered.
-	if telegramKey, err := secretbox.LoadKey("MULTICA_TELEGRAM_SECRET_KEY"); err == nil {
-		box, err := newSecretBox("MULTICA_TELEGRAM_SECRET_KEY", telegramKey)
-		if err != nil {
-			slog.Error("telegram: secretbox.New failed; telegram integration disabled", "error", err)
-		} else {
-			telegramBindingSvc := telegram.NewBindingTokenService(queries, pool)
-			h.TelegramBindingTokens = telegramBindingSvc
-			telegramReplier := telegram.NewOutboundReplier(telegram.OutboundReplierConfig{
-				Binding: telegramBindingSvc,
-				Decrypt: box.Open,
-				// The bind link (/telegram/bind) is a web-app page: app URL, not
-				// the API URL. Mirrors the Slack replier.
-				AppURL: appURLFromEnv(),
-				Logger: slog.Default(),
-			})
-			telegramTyping := telegram.NewTypingNotifier(box.Open, "", nil, slog.Default())
-			// Media both ways needs object storage: inbound photos/files become
-			// chat attachments only when there is somewhere to put the bytes,
-			// and the agent is promised outbound file delivery only where the
-			// same storage exists to read them back from. One `if` decides both
-			// halves so the capability and the promise cannot drift (same rule
-			// as WeCom above).
-			var telegramMedia engine.MediaResolver
-			telegramOutbound := telegram.NewOutbound(queries, box.Open, "", nil, slog.Default())
-			// How much of a run's tool calls the streamed reply shows: auto
-			// (default), off, summary or detail.
-			progressMode, known := telegram.ParseProgressMode(os.Getenv("MULTICA_TELEGRAM_TOOL_PROGRESS"))
-			if !known {
-				slog.Warn("telegram: unknown MULTICA_TELEGRAM_TOOL_PROGRESS; using auto",
-					"value", os.Getenv("MULTICA_TELEGRAM_TOOL_PROGRESS"))
-			}
-			telegramOutbound.SetProgressMode(progressMode)
-			telegramOutbound.SetAppURL(appURLFromEnv())
-			if store != nil {
-				telegramMedia = telegram.NewMediaResolver(box.Open, store, engine.NewDBMediaIntentLedger(queries), "", nil, slog.Default())
-				telegramOutbound.EnableFileDelivery(store)
-				h.DeclareChannelFileDelivery(string(telegram.TypeTelegram))
-			}
-			channelRouter.Register(telegram.TypeTelegram, telegram.NewTelegramResolverSet(queries, pool, telegramReplier, telegramTyping, telegramMedia))
-			telegramOutbound.Register(bus)
-			h.TelegramOutbound = telegramOutbound
-
-			// Per-installation inbound: the Supervisor builds + supervises one
-			// long-polling loop per active Telegram installation.
-			telegram.RegisterTelegram(channelRegistry, telegram.ChannelDeps{
-				Decrypt:           box.Open,
-				Logger:            slog.Default(),
-				RecentContextSize: telegram.DefaultRecentContextSize,
-				AcceptsMedia:      store != nil,
-				MoveChat:          telegram.NewChatMover(queries),
-				AlbumLedger:       telegram.NewAlbumLedger(queries),
-			})
-
-			installSvc, ierr := telegram.NewInstallService(queries, pool, box, slog.Default())
-			if ierr != nil {
-				slog.Error("telegram: InstallService init failed; install disabled", "error", ierr)
-			} else {
-				h.TelegramInstall = installSvc
-			}
-			slog.Info("telegram integration enabled (per-installation long polling)")
-		}
-	} else {
-		logSecretboxGateDisabled("telegram integration", "MULTICA_TELEGRAM_SECRET_KEY", err)
-	}
-
-	// Composio integration (MUL-3720). Gated by COMPOSIO_API_KEY plus the
-	// composio_mcp_apps feature flag. The env var is the project-scoped key the
-	// standalone SDK authenticates Composio with (sent as x-api-key; the project
-	// is resolved from the key, so NO project id is configured). When unset or
-	// flag-disabled the whole block is skipped and the composio HTTP handlers
-	// return 503; existing deployments are unaffected. An operator opts in by
-	// setting COMPOSIO_API_KEY plus a callback base
-	// (COMPOSIO_CALLBACK_BASE_URL, falling back to MULTICA_PUBLIC_URL). The
-	// toolkit→auth-config mapping is NOT configured here — it is resolved
-	// dynamically from the project's /auth_configs at request time, so enabling
-	// a toolkit is a dashboard action, not a redeploy. State signing uses
-	// COMPOSIO_STATE_SECRET, or a key derived from JWT_SECRET when that is unset.
-	// COMPOSIO_BASE_URL replaces the Composio API root; local environments set
-	// it to scripts/fake-composio.mjs. Unset means the real Composio API.
-	if composioAPIKey := strings.TrimSpace(os.Getenv("COMPOSIO_API_KEY")); composioAPIKey != "" {
-		if !featureflags.ComposioMCPAppsEnabled(context.Background(), opts.FeatureFlags) {
-			slog.Info("composio integration disabled (feature flag off)")
-		} else {
-			composioBaseURL := strings.TrimSpace(os.Getenv("COMPOSIO_BASE_URL"))
-			if composioBaseURL != "" {
-				slog.Warn("composio: COMPOSIO_BASE_URL overrides the Composio API", "base_url", composioBaseURL)
-			}
-			sdkClient, err := composiosdk.NewClient(composiosdk.Options{APIKey: composioAPIKey, BaseURL: composioBaseURL})
-			if err != nil {
-				slog.Error("composio: SDK client init failed; composio integration disabled", "error", err)
-			} else {
-				stateSecret := composioStateSecret()
-				callbackBase := composioCallbackBaseURL(signupConfig.PublicURL)
-				switch {
-				case len(stateSecret) == 0:
-					slog.Error("composio: no state secret (set COMPOSIO_STATE_SECRET or JWT_SECRET); composio integration disabled")
-				case callbackBase == "":
-					slog.Error("composio: no callback base url (set COMPOSIO_CALLBACK_BASE_URL or MULTICA_PUBLIC_URL); composio integration disabled")
-				default:
-					svc, serr := composiointeg.NewService(sdkClient, queries, composiointeg.Config{
-						StateSecret:     stateSecret,
-						CallbackBaseURL: callbackBase,
-						FrontendBaseURL: appURLFromEnv(),
-					})
-					if serr != nil {
-						slog.Error("composio: service init failed; composio integration disabled", "error", serr)
-					} else {
-						h.Composio = svc
-						// Team Apps accounts are a paid feature (MUL-9491): the
-						// callback re-checks it right before writing an account.
-						svc.SetTeamConnectGate(h.TeamAppConnectGate)
-						// Connected Apps v2 (MUL-8516): runs reach their apps
-						// through the Multica gateway, which holds the Composio
-						// key and applies account rules and confirmations.
-						appsCfg := connectedapps.Config{
-							Queries:       queries,
-							TxStarter:     pool,
-							Composio:      svc,
-							TokenSecret:   connectedapps.DeriveTokenSecret(stateSecret),
-							PublicBaseURL: callbackBase,
-							Bus:           bus,
-						}
-						// Monthly app calls (MUL-10047) are metered only
-						// while Multica Cloud is connected.
-						if h.Entitlements != nil {
-							appsCfg.CallQuota = service.AppToolCallQuota{
-								Queries: queries, Entitlements: h.Entitlements, TxStarter: pool, Bus: bus,
-							}
-						}
-						// Remote MCP apps (MUL-9792) store OAuth tokens, so
-						// they need their own at-rest key; without it they
-						// stay off and Composio apps work as before.
-						if appsKey, kerr := secretbox.LoadKey("MULTICA_APPS_SECRET_KEY"); kerr == nil {
-							if box, berr := newSecretBox("MULTICA_APPS_SECRET_KEY", appsKey); berr == nil {
-								appsCfg.SecretBox, appsCfg.DB = box, pool
-							} else {
-								slog.Error("connected apps: secretbox.New failed; remote MCP apps disabled", "error", berr)
-							}
-						} else {
-							slog.Info("connected apps: remote MCP apps disabled (MULTICA_APPS_SECRET_KEY not set)")
-						}
-						appsSvc, aerr := connectedapps.New(appsCfg)
-						if aerr != nil {
-							slog.Error("connected apps: init failed; agents run without apps", "error", aerr)
-						} else {
-							appsSvc.SetResumer(h)
-							appsSvc.SetTeamConnectGate(h.TeamAppConnectGate)
-							h.ConnectedApps = appsSvc
-						}
-						// Stage 3 (MUL-3721) hook: feed the per-task MCP
-						// overlay builder into TaskService so every Enqueue*
-						// path attaches the initiator user's Composio session
-						// URL to the task row before the daemon claims it.
-						// taskSvc already exists by this point — it was
-						// constructed inside NewHandler — and exposes its
-						// Composio field for exactly this kind of late wiring,
-						// so no Handler-level mutation is needed.
-						if h.TaskService != nil && h.ConnectedApps != nil {
-							h.TaskService.Composio = h.ConnectedApps
-						}
-						slog.Info("composio integration enabled")
+	// Personal remote MCP and CLI connections share a task-scoped gateway.
+	if featureflags.ConnectedAppsEnabled(context.Background(), opts.FeatureFlags) {
+		if appsKey, keyErr := secretbox.LoadKey("MULTICA_APPS_SECRET_KEY"); keyErr == nil {
+			if box, boxErr := newSecretBox("MULTICA_APPS_SECRET_KEY", appsKey); boxErr == nil {
+				base := serverConfig.PublicURL
+				if base == "" {
+					base = appURLFromEnv()
+				}
+				svc, err := connectedapps.New(connectedapps.Config{
+					Queries: queries, TxStarter: pool, DB: pool, Bus: bus, SecretBox: box,
+					TokenSecret: connectedapps.DeriveTokenSecret(appsKey), PublicBaseURL: base,
+				})
+				if err != nil {
+					slog.Error("connected apps: initialization failed", "error", err)
+				} else {
+					svc.SetResumer(h)
+					h.ConnectedApps = svc
+					if h.TaskService != nil {
+						h.TaskService.AppOverlay = svc
 					}
 				}
+			} else {
+				slog.Error("connected apps: encryption key unavailable", "error", boxErr)
 			}
+		} else {
+			slog.Info("connected apps disabled: MULTICA_APPS_SECRET_KEY not configured")
 		}
-	} else {
-		slog.Info("composio integration disabled (COMPOSIO_API_KEY not set)")
 	}
 
 	// VCS at-rest encryption: the box encrypts per-workspace access tokens and
@@ -1601,7 +863,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// Omitted rather than sent relative: a third-party hook server cannot
 		// call a path-only URL, and a broken absolute URL is harder to diagnose
 		// than an absent one.
-		if baseURL := pluginActionBaseURL(signupConfig.PublicURL); baseURL != "" {
+		if baseURL := pluginActionBaseURL(serverConfig.PublicURL); baseURL != "" {
 			h.PluginService.CallbackBaseURL = baseURL
 		} else {
 			slog.Warn("plugins: MULTICA_PLUGIN_API_URL and MULTICA_PUBLIC_URL are not set; hook callbacks will carry no callback_url")
@@ -1664,7 +926,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Share the same trusted-proxy CIDRs (MULTICA_TRUSTED_PROXIES) so the
 	// WebSocket origin check honors X-Forwarded-Host only from trusted proxies,
 	// using one config source instead of a parallel one.
-	realtime.SetTrustedProxies(signupConfig.TrustedProxies)
+	realtime.SetTrustedProxies(serverConfig.TrustedProxies)
 
 	r.Use(cors.Handler(cors.Options{
 		AllowedOrigins:   origins,
@@ -1696,7 +958,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/health/realtime", realtimeMetricsHandler(os.Getenv("REALTIME_METRICS_TOKEN")))
 
 	// WebSocket
-	mc := &membershipChecker{queries: queries}
+	mc := &membershipChecker{queries: queries, handler: h}
 	hub.SetMembershipChecker(mc)
 	pr := &patResolver{queries: queries, cache: patCache}
 	slugResolver := realtime.SlugResolver(func(ctx context.Context, slug string) (string, error) {
@@ -1709,22 +971,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
 		realtime.HandleWebSocket(hub, mc, pr, slugResolver, w, r)
 	})
-
-	// Live doc editing. Editors authenticate with a ticket from
-	// POST /api/docs/{id}/collab-ticket. The service calls back on its own
-	// listener (collabCallbackRouter), not this one.
-	if h.Collab != nil {
-		collabProxyTrust := middleware.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
-		r.Get("/collab", h.Collab.Proxy(
-			envPositiveInt("COLLAB_MAX_SOCKETS_PER_CLIENT", defaultCollabMaxSocketsPerClient),
-			func(r *http.Request) string { return middleware.ClientIP(r, collabProxyTrust) },
-		).ServeHTTP)
-		// A service still pointed at this listener hears why, instead of a
-		// 404 it would take for a deleted doc.
-		r.HandleFunc("/internal/collab/*", func(w http.ResponseWriter, _ *http.Request) {
-			http.Error(w, "collab callbacks are served on COLLAB_CALLBACK_ADDR, not the public listener", http.StatusForbidden)
-		})
-	}
 
 	// Capability-authenticated attachment download (MUL-5292). Public by
 	// necessity: a native download (Electron's webContents.downloadURL, a
@@ -1777,31 +1023,15 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		}
 		return middleware.MemoryRateLimit(limit, window, trustedProxies)
 	}
-	authRL := authRateLimiter(envPositiveInt("RATE_LIMIT_AUTH", 5), time.Minute)
 	authVerifyRL := authRateLimiter(envPositiveInt("RATE_LIMIT_AUTH_VERIFY", 20), time.Minute)
-	contactSalesRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_CONTACT_SALES", 5), time.Hour, trustedProxies)
-	siteStarReadRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_READ", 30), time.Minute, trustedProxies)
-	siteStarSpinRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_SITE_STAR_SPIN", 40), time.Minute, trustedProxies)
-	r.With(authRL).Post("/auth/send-code", h.SendCode)
-	r.With(authVerifyRL).Post("/auth/verify-code", h.VerifyCode)
-	r.With(authRL).Post("/auth/google", h.GoogleLogin)
 	// `multica login --remote` redeems its one-time code here (MUL-11130).
 	// Public because the CLI has no credential yet; redeeming also needs the
 	// PKCE verifier only that CLI holds.
 	r.With(authVerifyRL).Post("/auth/cli-login", h.ExchangeCLILoginCode)
-	r.Post("/auth/logout", h.Logout)
+	r.Post("/auth/local", h.LocalLogin)
 
 	// Public API
 	r.Get("/api/config", h.GetConfig)
-	r.With(contactSalesRL).Post("/api/contact-sales", h.CreateContactSales)
-	// The marketing site's shared footer star. Reads and spins live on
-	// separate paths because the limiter keys on path and IP.
-	r.With(siteStarReadRL).Get("/api/site/star", h.GetSiteStar)
-	r.With(siteStarSpinRL).Post("/api/site/star/turns", h.AddSiteStarTurns)
-	// Public share-link preview — no auth: shows the workspace name/slug and
-	// inviter so a not-yet-logged-in visitor can see what they're joining.
-	r.Get("/api/share-links/{code}", h.GetShareLinkInfo)
-
 	// Webhook ingress for autopilots. Outside the authenticated group on
 	// purpose: the bearer token in the URL path IS the credential. Workspace
 	// context is derived from the trigger row, never from request headers.
@@ -1810,32 +1040,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// HMAC-SHA256 signature in the handler) and post-install setup callback.
 	r.Post("/api/webhooks/github", h.HandleGitHubWebhook)
 	r.Get("/api/github/setup", h.GitHubSetupCallback)
-	// Slack OAuth callback (no Multica auth in the path — it is hit by Slack's
-	// browser redirect; the workspace/agent/initiator are recovered from the
-	// sealed state). It exchanges the code, upserts the install, then bounces
-	// the browser back to Settings → Integrations.
 	// VCS webhook for token-based providers (Forgejo / Gitea / GitLab). No Multica
 	// auth — authenticated per-connection by the provider's signature scheme;
 	// the connection id in the path selects the workspace, provider, and
 	// decryption secret.
 	r.Post("/api/webhooks/vcs/{connectionId}", h.HandleVCSWebhook)
-	// Stripe webhook (no Multica auth — Stripe signs the raw body
-	// with a shared secret, the multica-cloud upstream verifies. We
-	// only forward the bytes + the Stripe-Signature header; see
-	// HandleCloudBillingStripeWebhook for the rationale).
-	r.Post("/api/webhooks/stripe", h.HandleCloudBillingStripeWebhook)
 
-	// Composio OAuth callback (MUL-3843). NOT under the Auth group on purpose:
-	// Composio 302-redirects the user's browser here at the end of the OAuth
-	// flow, and the cookie session is frequently absent (expired session,
-	// SameSite=Strict / Safari ITP stripping cross-site cookies, private
-	// windows, self-hosted callbacks on a different subdomain). Identity is NOT
-	// taken from the session — it comes from the HMAC-signed `state` query
-	// param, which CompleteCallback verifies (signature, expiry, replay) before
-	// doing anything. h.Composio == nil still returns 503. Keeping it inside the
-	// Auth group made a missing cookie a hard 401, breaking the flow for exactly
-	// the browsers above; the other four composio endpoints stay session-gated.
-	r.Get("/api/integrations/composio/callback", h.ComposioCallback)
 	// Apps MCP gateway (MUL-8516). Outside the Auth group: a run presents its
 	// task-scoped bearer token, verified by the gateway itself.
 	r.Post("/api/apps/mcp", h.AppsGateway)
@@ -1843,13 +1053,13 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Native Lark/Feishu CLI app proxy (MUL-11014). Authenticated by the
 	// task-scoped run token presented by the daemon's local auth sidecar.
 	r.Post("/api/apps/lark/proxy", h.AppsLarkProxy)
-	// Remote MCP app OAuth callback (MUL-9792). Public for the same reason
-	// as the Composio callback; the sealed state identifies the handshake.
+	// The remote MCP OAuth callback authenticates the sealed state.
 	r.Get("/api/apps/oauth/callback", h.AppsOAuthCallback)
 
 	// Daemon API routes (require daemon token or valid user token)
 	r.Route("/api/daemon", func(r chi.Router) {
 		r.Use(middleware.DaemonAuth(queries, patCache, daemonTokenCache))
+		r.Use(h.PersonalScope)
 
 		r.Post("/register", h.DaemonRegister)
 		r.Post("/deregister", h.DaemonDeregister)
@@ -1954,6 +1164,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Group(func(r chi.Router) {
 		r.Use(mcpoauth.PublicCORS)
 		r.Use(middleware.MCPAuthWithPublicURL(queries, patCache, mcpPublicURL))
+		r.Use(h.PersonalScope)
 		r.Use(middleware.MCPRateLimit(rdb, envPositiveInt("RATE_LIMIT_PUBLIC_MCP", 120), time.Minute))
 		r.Handle("/mcp", mcpService)
 		r.Handle("/w/{slug}/mcp", mcpService)
@@ -1982,7 +1193,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	if apiRateLimitRedis == nil {
 		apiRateLimitRedis = rdb
 	}
-	apiRateLimiter := newAPIRateLimiter(apiRateLimitConfigFromEnv(trustedProxies), apiRateLimitRedis, queries, entitlementClient, opts.BusinessMetrics)
+	apiRateLimiter := newAPIRateLimiter(apiRateLimitConfigFromEnv(trustedProxies), apiRateLimitRedis, queries, opts.BusinessMetrics)
 
 	// Browser-session relay for sandboxed plugin surfaces. The iframe talks to
 	// the host over MessagePort; the host calls this internal route with the
@@ -1992,6 +1203,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Use(apiRateLimiter.AuthFailures)
 		r.Use(middleware.Auth(queries, patCache, cfSigner))
 		r.Use(apiRateLimiter.Middleware)
+		r.Use(h.PersonalScope)
 		r.Route(pluginBridgePrefix, func(r chi.Router) {
 			registerPluginActionRoutes(r, h)
 			// ui / manual only. `event` is dispatched by the host off the event
@@ -2004,6 +1216,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.Use(apiRateLimiter.AuthFailures)
 		r.Use(middleware.Auth(queries, patCache, cfSigner))
 		r.Use(apiRateLimiter.Middleware)
+		r.Use(h.PersonalScope)
 		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 
 		// Plugin Action API. Called by the HOST PAGE on the signed-in user's
@@ -2015,9 +1228,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// against it. Sits in the user-scoped group for that reason: there is
 		// no workspace in the path to gate on.
 		// --- User-scoped routes (no workspace context required) ---
-		r.Get("/api/theme-store/themes", h.ListStoreThemes)
-		r.Get("/api/theme-store/themes/{themeId}/package", h.GetStoreThemePackage)
-		r.Get("/api/theme-store/themes/{themeId}/screenshots/{mode}", h.GetStoreThemeScreenshot)
 		r.Get("/api/me", h.GetMe)
 		// A task token authenticates as its runtime owner whoever triggered
 		// the run. The profile is who the person is, so changing it needs that
@@ -2027,17 +1237,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		r.With(h.RequireSelf).Patch("/api/me", h.UpdateMe)
 		r.With(handler.RequireHumanActor).Get("/api/me/github/connect", h.MyGitHubConnect)
 		r.With(handler.RequireHumanActor).Delete("/api/me/github", h.DisconnectMyGitHub)
-		r.With(h.RequireTrigger).Patch("/api/me/onboarding", h.PatchOnboarding)
-		r.With(h.RequireTrigger).Post("/api/me/onboarding/complete", h.CompleteOnboarding)
-		r.With(h.RequireTrigger).Post("/api/me/onboarding/cloud-waitlist", h.JoinCloudWaitlist)
-		r.With(h.RequireTrigger).Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
-		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/claim", h.ClaimStarPromptShowing)
-		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/starred", h.MarkStarPromptStarred)
-		// Account deletion (MUL-10578) is for the person themselves, signed in
-		// through a session: the handlers also refuse personal access tokens.
-		r.With(handler.RequireHumanActor).Get("/api/me/deletion/preflight", h.GetAccountDeletionPreflight)
-		r.With(handler.RequireHumanActor).Post("/api/me/deletion/code", h.SendAccountDeletionCode)
-		r.With(handler.RequireHumanActor).Post("/api/me/deletion", h.DeleteAccount)
 		// Credential minting is human-only (MUL-8154): an agent task token
 		// (mat_) authenticates as its owner, so
 		// without this guard a prompt-injected agent could trade its scoped,
@@ -2051,8 +1250,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// middleware.Auth and never call this (MUL-7436).
 		r.Post("/api/auth/refresh", h.RefreshSession)
 		r.Post("/api/upload-file", h.UploadFile)
-		r.Post("/api/feedback", h.CreateFeedback)
-		r.With(handler.RequireHumanActor).Post("/api/client-usage", h.UpsertClientUsage)
 
 		// Note (MUL-4309): the generic OpenAI-compatible passthrough endpoints
 		// (POST /api/llm/v1/chat/completions[/stream]) were intentionally
@@ -2084,25 +1281,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 		r.Route("/api/workspaces", func(r chi.Router) {
 			r.Get("/", h.ListWorkspaces)
-			r.With(h.RequireSelf).Post("/", h.CreateWorkspace)
 			r.Route("/{id}", func(r chi.Router) {
 				// Member-level access
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
 					r.Get("/", h.GetWorkspace)
-					r.With(h.RequireTrigger).Put("/pin", h.SetWorkspacePinned)
 					r.Get("/members", h.ListMembersWithUser)
-					// Paid-feature states for read-only and upgrade UI; the
-					// server enforces on every write regardless.
-					r.Get("/features", h.GetWorkspaceFeatures)
-					// The plan's member and guest limits for upgrade UI; every admission
-					// is checked on the server regardless.
-					r.Get("/member-limit", h.GetMemberLimit)
-					r.Get("/guest-limit", h.GetGuestLimit)
-					r.Get("/storage-usage", h.GetStorageUsage)
-					r.Get("/app-call-usage", h.GetAppCallUsage)
-					r.With(handler.RequireHumanActor).Post("/leave", h.LeaveWorkspace)
-					r.Get("/invitations", h.ListWorkspaceInvitations)
 					// Listing GitHub installations is member-visible so the
 					// integrations tab no longer renders blank for non-admins;
 					// the handler strips the management handle and adds a
@@ -2112,8 +1296,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// for the same reason as GitHub installations; connect /
 					// disconnect are admin-gated in the group below.
 					r.Get("/vcs/connections", h.ListVCSConnections)
-					r.Get("/qoder", h.GetQoderConnection)
-					r.Get("/qoder/agents", h.ListQoderAgents)
 					// Custom runtime profiles — listing/reading is member-visible
 					// (the Runtime page renders for everyone; create/edit/delete
 					// are admin-gated below).
@@ -2142,26 +1324,12 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// steered by the content it works on.
 					r.With(handler.RequireHumanActor).Put("/", h.UpdateWorkspace)
 					r.With(handler.RequireHumanActor).Patch("/", h.UpdateWorkspace)
-					// Who belongs to the workspace, and with what role, is decided by a
-					// human: an agent run would otherwise manage members with its
-					// runtime owner's authority.
-					r.With(handler.RequireHumanActor).Post("/members", h.CreateInvitation)
-					r.Route("/members/{memberId}", func(r chi.Router) {
-						r.Use(handler.RequireHumanActor)
-						r.Patch("/", h.UpdateMember)
-						r.Delete("/", h.DeleteMember)
-						r.Put("/projects", h.SetMemberProjects)
-					})
-					r.With(handler.RequireHumanActor).Delete("/invitations/{invitationId}", h.RevokeInvitation)
 					// Curating the shared MCP library is an admin action.
 					// Creating an entry binds it to no agent; an agent owner
 					// adds it to their own agent through the agent routes.
 					r.With(handler.RequireHumanActor).Post("/mcp-servers", h.CreateWorkspaceMcpServer)
 					r.With(handler.RequireHumanActor).Put("/mcp-servers/{serverId}", h.UpdateWorkspaceMcpServer)
 					r.With(handler.RequireHumanActor).Delete("/mcp-servers/{serverId}", h.DeleteWorkspaceMcpServer)
-					r.With(handler.RequireHumanActor).Post("/share-links", h.CreateShareLink)
-					r.With(handler.RequireHumanActor).Delete("/share-links/{linkId}", h.RevokeShareLink)
-					r.With(handler.RequireHumanActor).Get("/share-links", h.ListShareLinks)
 					// Custom runtime profile mutations (admin-only).
 					r.With(handler.RequireHumanActor).Post("/runtime-profiles", h.CreateRuntimeProfile)
 					r.With(handler.RequireHumanActor).Patch("/runtime-profiles/{profileId}", h.UpdateRuntimeProfile)
@@ -2197,9 +1365,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.With(handler.RequireHumanActor).Post("/plugins/{installationId}/disable", h.DisablePlugin)
 					r.With(handler.RequireHumanActor).Delete("/plugins/{installationId}", h.UninstallPlugin)
 				})
-				// Owner-only access
-				r.With(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner")).Delete("/", h.DeleteWorkspace)
-
 				// GitHub integration — connect / disconnect remain admin-only;
 				// the read-only list endpoint lives in the member-level group
 				// above so non-admins can see the workspace's connection state.
@@ -2213,17 +1378,11 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/github/installations/{installationId}", h.DeleteGitHubInstallation)
 					// VCS connect / disconnect / webhook regeneration (admin-only).
 					r.Post("/vcs/connections", h.ConnectVCS)
-					r.Put("/qoder", h.SaveQoderConnection)
-					r.Post("/qoder/check", h.CheckQoderConnection)
-					r.Post("/qoder/environments", h.ListQoderEnvironments)
-					r.Post("/qoder/stop", h.StopQoderConnection)
-					r.Post("/qoder/resume", h.ResumeQoderConnection)
-					r.Delete("/qoder", h.DisconnectQoderConnection)
 					r.Post("/vcs/connections/{connectionId}/rotate-webhook", h.RotateVCSConnectionWebhook)
 					r.Delete("/vcs/connections/{connectionId}", h.DeleteVCSConnection)
 				})
 
-				// Chat-platform bots (Lark through Telegram) are installed, bound and
+				// Chat-platform bots are installed, bound and
 				// revoked by people in the browser; agent runs never manage them.
 				//
 				// Lark integration. Every endpoint here only requires
@@ -2255,40 +1414,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/lark/install/{sessionId}/status", h.GetLarkInstallStatus)
 				})
 
-				// Slack integration (MUL-3666). Like Lark, DingTalk and WeChat,
-				// every endpoint here requires workspace membership at the router;
-				// install and revoke enforce per-agent canManageAgent (with an
-				// owner/admin fallback for orphaned installations).
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
-					r.Use(handler.RequireHumanActor)
-					r.Get("/slack/installations", h.ListSlackInstallations)
-					r.Delete("/slack/installations/{installationId}", h.RevokeSlackInstallation)
-					r.Post("/slack/install/byo", h.RegisterSlackBYO)
-					r.Get("/wecom/installations", h.ListWecomInstallations)
-				})
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
-					r.Use(handler.RequireHumanActor)
-					r.Delete("/wecom/installations/{installationId}", h.RevokeWecomInstallation)
-					r.Post("/wecom/install/byo", h.RegisterWecomBYO)
-					// Scan-code install creates and binds a bot, so it sits with
-					// the manual install and the revoke: whoever can connect a
-					// bot this way can also disconnect it.
-					r.Post("/wecom/install/begin", h.BeginWecomInstall)
-					r.Get("/wecom/install/{sessionId}", h.GetWecomInstallStatus)
-				})
-
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
-					r.Use(handler.RequireHumanActor)
-					r.Get("/dingtalk/installations", h.ListDingTalkInstallations)
-					r.Get("/dingtalk/groups", h.ListDingTalkGroups)
-					r.Delete("/dingtalk/installations/{installationId}/groups/{conversationId}", h.ForgetDingTalkGroup)
-					r.Delete("/dingtalk/installations/{installationId}", h.RevokeDingTalkInstallation)
-					r.Post("/dingtalk/install/byo", h.RegisterDingTalkBYO)
-				})
-
 				r.Group(func(r chi.Router) {
 					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
 					r.Use(handler.RequireHumanActor)
@@ -2299,19 +1424,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Delete("/weixin/installations/{installationId}", h.RevokeWeixinInstallation)
 				})
 
-				// Telegram integration. Same admin/member split as Slack:
-				// listing is member-visible; install + revoke are admin-only.
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceMemberFromURL(queries, "id"))
-					r.Use(handler.RequireHumanActor)
-					r.Get("/telegram/installations", h.ListTelegramInstallations)
-				})
-				r.Group(func(r chi.Router) {
-					r.Use(middleware.RequireWorkspaceRoleFromURL(queries, "id", "owner", "admin"))
-					r.Use(handler.RequireHumanActor)
-					r.Delete("/telegram/installations/{installationId}", h.RevokeTelegramInstallation)
-					r.Post("/telegram/install", h.RegisterTelegramBot)
-				})
 			})
 		})
 
@@ -2325,49 +1437,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// the token only proves "this open_id requested binding," and
 		// is combined with the logged-in user to create the mapping.
 		r.With(handler.RequireHumanActor).Post("/api/lark/binding/redeem", h.RedeemLarkBindingToken)
-		// Slack binding-token redemption. Same rationale as Lark: NOT
-		// workspace-scoped because the redeemer hits this before they have any
-		// workspace context — the redemption itself mints their binding row. The
-		// logged-in user (from the session) is bound to the Slack id the token
-		// carries.
-		r.With(handler.RequireHumanActor).Post("/api/slack/binding/redeem", h.RedeemSlackBindingToken)
-		// DingTalk binding redemption is user-scoped for the same reason as
-		// Slack: the token is redeemed before workspace context is selected.
-		r.With(handler.RequireHumanActor).Post("/api/dingtalk/binding/redeem", h.RedeemDingTalkBindingToken)
-		// WeCom smart-bot binding-token redemption. Same rationale as
-		// Lark/Slack: the session is the source of truth for the redeemer's
-		// Multica identity; the token only carries the WeCom userid to bind.
-		r.With(handler.RequireHumanActor).Post("/api/wecom/binding/redeem", h.RedeemWecomBindingToken)
-		// Telegram binding-token redemption. Same rationale: not
-		// workspace-scoped, identity from the session, token proves only
-		// "this Telegram user id requested binding".
-		r.With(handler.RequireHumanActor).Post("/api/telegram/binding/redeem", h.RedeemTelegramBindingToken)
-
-		// Composio integration (MUL-3720). User-scoped (no workspace context):
-		// a connection belongs to a user. These four require a logged-in
-		// session; the OAuth callback is the outlier and lives outside the Auth
-		// group (registered above with the other public OAuth/webhook routes —
-		// see MUL-3843). All return 503 when COMPOSIO_API_KEY is unset.
-		r.Route("/api/integrations/composio", func(r chi.Router) {
-			r.Use(handler.RequireHumanActor)
-			r.Post("/connect/init", h.ComposioConnectInit)
-			r.Get("/toolkits", h.ListComposioToolkits)
-			r.Get("/connections", h.ListComposioConnections)
-			r.Delete("/connections/{id}", h.DeleteComposioConnection)
-			r.Get("/connections/{id}/impact", h.GetComposioConnectionImpact)
-		})
-
-		// User-scoped invitation routes (no workspace context required).
-		// Joining a workspace is the person's own decision, never an agent
-		// run's: a task token is not bound to the workspace it would join.
-		r.Group(func(r chi.Router) {
-			r.Use(handler.RequireHumanActor)
-			r.Get("/api/invitations", h.ListMyInvitations)
-			r.Get("/api/invitations/{id}", h.GetMyInvitation)
-			r.Post("/api/invitations/{id}/accept", h.AcceptInvitation)
-			r.Post("/api/invitations/{id}/decline", h.DeclineInvitation)
-			r.Post("/api/share-links/join", h.JoinByShareLink)
-		})
 
 		// PAT management is human-only (MUL-8154): a machine credential must
 		// not mint a non-expiring PAT, enumerate the owner's PATs, or revoke
@@ -2390,71 +1459,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 			r.Post("/authorize", mcpOAuthService.HandleAuthorize)
 			r.Get("/grants", mcpOAuthService.HandleListGrants)
 			r.Delete("/grants/{id}", mcpOAuthService.HandleRevokeGrant)
-		})
-
-		// Cloud Billing proxy. multica-cloud serves billing on its
-		// shared :8080 /api/v1 listener. All routes here forward
-		// to /api/v1/billing/* with X-User-ID stamped from the
-		// authenticated context.
-		//
-		// User-scoped (account-level), NOT workspace-scoped — sits
-		// outside the RequireWorkspaceMember group so a user can
-		// inspect their balance, top up, and open the Billing Portal
-		// without an active workspace selected. The upstream owner
-		// model is single-user; X-Workspace-ID would be ignored even
-		// if we sent it. The Stripe webhook is the public outlier
-		// and lives outside the entire Auth group (see above).
-		//
-		// IMPORTANT — task-token actors are blocked here. The Auth
-		// middleware happily turns an mat_ task token into a normal
-		// X-User-ID stamp (so agents can comment, claim issues, etc.
-		// as their owner), but billing is account-level and a running
-		// agent reading its owner's balance / opening a checkout
-		// session is the kind of lateral-movement we're explicitly
-		// trying to prevent. handler.RequireHumanActor checks the
-		// authoritative server-set X-Actor-Source header and 403s
-		// any task-token request. See actor_guards.go for the full
-		// rationale.
-		r.Route("/api/cloud-billing", func(r chi.Router) {
-			r.Use(handler.RequireHumanActor)
-
-			r.Get("/balance", h.GetCloudBillingBalance)
-			r.Get("/transactions", h.ListCloudBillingTransactions)
-			r.Get("/batches", h.ListCloudBillingBatches)
-			r.Get("/topups", h.ListCloudBillingTopups)
-			r.Get("/price-tiers", h.ListCloudBillingPriceTiers)
-			r.Post("/checkout-sessions", h.CreateCloudBillingCheckoutSession)
-			r.Get("/checkout-sessions/{sessionId}", h.GetCloudBillingCheckoutSession)
-			r.Post("/portal-sessions", h.CreateCloudBillingPortalSession)
-		})
-
-		// Workspace subscriptions use the same cloud transport and Stripe
-		// webhook as the existing owner-credit billing surface, but every request
-		// is workspace-scoped. Summary and prices are member-readable. Local role
-		// checks cheaply reject unauthorized writes; Cloud remains the final
-		// authority and validates every mutation before external writes. Handlers
-		// also enforce billing_workspace_subscriptions so a route refactor cannot
-		// accidentally bypass the rollout flag.
-		r.Route("/api/cloud-subscriptions", func(r chi.Router) {
-			r.Use(handler.RequireHumanActor)
-			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireWorkspaceMember(queries))
-				r.Get("/summary", h.GetCloudWorkspaceSubscriptionSummary)
-				r.Get("/prices", h.GetCloudWorkspaceSubscriptionPrices)
-			})
-			r.Group(func(r chi.Router) {
-				r.Use(middleware.RequireWorkspaceRole(queries, "owner", "admin"))
-				r.Post("/checkout-sessions", h.CreateCloudWorkspaceSubscriptionCheckout)
-				r.Post("/seats/purchase-preview", h.PreviewCloudWorkspaceSubscriptionSeatPurchase)
-				r.Post("/seats/purchases", h.PurchaseCloudWorkspaceSubscriptionSeats)
-				r.Post("/seats/reconcile", h.ReconcileCloudWorkspaceSubscriptionSeats)
-				r.Post("/plan-changes/preview", h.PreviewCloudWorkspaceSubscriptionPlanChange)
-				r.Post("/plan-changes", h.ChangeCloudWorkspaceSubscriptionPlan)
-				r.Post("/portal-sessions", h.CreateCloudWorkspaceSubscriptionPortal)
-				r.Post("/trial", h.StartCloudWorkspaceSubscriptionTrial)
-				r.Post("/autopilot-addon/checkout-sessions", h.CreateCloudWorkspaceAutopilotAddonCheckout)
-				r.Get("/autopilot-addon/checkout-sessions/{sessionId}", h.GetCloudWorkspaceAutopilotAddonCheckout)
-			})
 		})
 
 		// --- Workspace-scoped routes (all require workspace membership) ---
@@ -2490,9 +1494,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// The caller's issues with an agent result they have not seen
 				// yet; backs the sidebar's unread dot.
 				r.Get("/unread", h.ListIssueUnread)
-				// The caller's subscribed issue ids; backs the "subscribed"
-				// relation filter on client-filtered surfaces.
-				r.Get("/subscribed", h.ListSubscribedIssueIDs)
 				r.Get("/", h.ListIssues)
 				// POST twin of GET /api/issues for oversized filter sets
 				// (agents-working ids facet) — see QueryIssues.
@@ -2506,7 +1507,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/", h.GetIssue)
 					r.Put("/", h.UpdateIssue)
 					r.Post("/description/edits", h.EditIssueDescription)
-					r.Post("/collab-ticket", h.CreateIssueCollabTicket)
 					r.Post("/move", h.MoveIssue)
 					r.Delete("/", h.DeleteIssue)
 					r.Post("/comments/trigger-preview", h.PreviewCommentTriggers)
@@ -2516,7 +1516,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/pinned-comments", h.ListPinnedComments)
 					r.Get("/timeline", h.ListTimeline)
 					r.Get("/workflow-handoff", h.PreviewWorkflowHandoff)
-					r.Get("/subscribers", h.ListIssueSubscribers)
+					r.Get("/subscription", h.ListIssueSubscribers)
 					r.Post("/subscribe", h.SubscribeToIssue)
 					r.Post("/unsubscribe", h.UnsubscribeFromIssue)
 					r.Post("/unsubscribe/subtree", h.UnsubscribeFromIssueSubtree)
@@ -2544,8 +1544,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/quick-actions/{quickActionId}/render", h.RenderQuickAction)
 					r.Get("/task-runs", h.ListTasksByIssue)
 					r.Get("/usage", h.GetIssueUsage)
-					r.Post("/reactions", h.AddIssueReaction)
-					r.Delete("/reactions", h.RemoveIssueReaction)
 					r.Get("/attachments", h.ListAttachments)
 					r.Get("/children", h.ListChildIssues)
 					r.Get("/duplicates", h.ListIssueDuplicates)
@@ -2653,7 +1651,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/", h.GetDoc)
 					r.Patch("/", h.UpdateDoc)
 					r.Post("/edits", h.EditDoc)
-					r.Post("/collab-ticket", h.CreateDocCollabTicket)
 					r.With(handler.RequireHumanActor).Delete("/", h.DeleteDoc)
 					r.Post("/move", h.MoveDoc)
 					r.Get("/versions", h.ListDocVersions)
@@ -2688,7 +1685,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// Workspace owner only: every private project, joined or not.
 				// Human-only: a machine credential carries its owner's user
 				// id and must not use the owner's way into private projects.
-				r.With(handler.RequireHumanActor).Get("/private", h.ListPrivateProjectsForOwner)
 				r.Get("/", h.ListProjects)
 				r.Post("/", h.CreateProject)
 				r.Route("/{id}", func(r chi.Router) {
@@ -2697,16 +1693,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Get("/activity", h.ListProjectActivity)
 					r.Put("/", h.UpdateProject)
 					r.Delete("/", h.DeleteProject)
-					r.With(handler.RequireHumanActor).Post("/join", h.JoinPrivateProject)
 					r.Post("/archive", h.ArchiveProject)
 					r.Post("/restore", h.RestoreProject)
 					r.Post("/workflow", h.SetProjectWorkflow)
-					r.Get("/members", h.ListProjectMembers)
-					r.Post("/members", h.AddProjectMembers)
-					r.Delete("/members/{userId}", h.RemoveProjectMember)
-					r.Get("/subscription", h.GetProjectSubscription)
-					r.Put("/subscription", h.SubscribeToProject)
-					r.Delete("/subscription", h.UnsubscribeFromProject)
 					r.Get("/resources", h.ListProjectResources)
 					r.Post("/resources", h.CreateProjectResource)
 					r.Put("/resources/{resourceId}", h.UpdateProjectResource)
@@ -2742,7 +1731,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.ListAutopilots)
 				r.Post("/", h.CreateAutopilot)
 				r.Get("/cron-preview", h.CronPreview)
-				r.Get("/usage", h.GetAutopilotQuotaUsage)
 				r.Route("/{id}", func(r chi.Router) {
 					r.Get("/", h.GetAutopilot)
 					r.Patch("/", h.UpdateAutopilot)
@@ -2760,8 +1748,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 						r.Post("/rotate-webhook-token", h.RotateAutopilotTriggerWebhookToken)
 						r.Put("/signing-secret", h.SetAutopilotTriggerSigningSecret)
 					})
-					r.Post("/collaborators", h.AddAutopilotCollaborator)
-					r.Delete("/collaborators/{userId}", h.RemoveAutopilotCollaborator)
 				})
 			})
 
@@ -2820,8 +1806,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// Agent questions (MUL-7067): a member answers the card.
 				r.With(handler.RequireHumanActor).Post("/question-answer", h.AnswerCommentQuestion)
 				r.Delete("/pin", h.UnpinComment)
-				r.Post("/reactions", h.AddReaction)
-				r.Delete("/reactions", h.RemoveReaction)
 			})
 
 			// Agents
@@ -2833,7 +1817,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				// caller supplies only a runtime and a language, so a client
 				// cannot mint an agent carrying `system_key` and thereby claim
 				// the system instruction layer. Idempotent per workspace.
-				r.Post("/mika", h.CreateMikaAgent)
 				// Set or remove env keys on many agents at once from the
 				// agents list. Same access rule as /{id}/env below, applied
 				// per agent; never returns values. See
@@ -2848,7 +1831,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Post("/restore", h.RestoreAgent)
 					r.Post("/cancel-tasks", h.CancelAgentTasks)
 					r.Get("/tasks", h.ListAgentTasks)
-					r.Get("/dingtalk/groups", h.ListDingTalkGroupsForAgent)
 					r.Get("/skills", h.ListAgentSkills)
 					r.Put("/skills", h.SetAgentSkills)
 					r.Post("/skills/add", h.AddAgentSkills)
@@ -2960,7 +1942,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// returns a structured plan when teammates still have agents
 					// or active work on the runtime; this route applies that plan
 					// atomically after the owner reviews it.
-					r.Post("/revoke-workspace-access", h.RevokeRuntimeWorkspaceAccess)
 					// Legacy path for installed clients built against the
 					// archive-and-delete contract (MUL-5559 renamed the
 					// behaviour, not just the route). Same handler.
@@ -3004,7 +1985,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					r.Patch("/archive", h.SetChatSessionArchived)
 					r.Delete("/", h.DeleteChatSession)
 					r.Post("/messages", h.SendChatMessage)
-					r.Post("/onboarding", h.StartMikaOnboarding)
 					// Explicit "refresh" of a turn's quick actions: re-runs the
 					// daemon suggestion pass for the latest assistant reply (MUL-5149).
 					r.Post("/quick-actions/regenerate", h.RegenerateChatQuickActions)
@@ -3059,12 +2039,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.GetAppsOverview)
 				r.Get("/catalog", h.ListAppCatalog)
 				r.Put("/settings", h.UpdateAppSettings)
-				r.Post("/team/connect", h.ConnectTeamApp)
-				r.Get("/team/impact", h.GetTeamAppImpact)
-				r.Delete("/team/connections/{id}", h.DisconnectTeamApp)
-				r.Post("/team/requests", h.RequestTeamApp)
-				r.Delete("/team/requests", h.DismissTeamAppRequests)
 				r.Post("/personal/connect", h.ConnectPersonalApp)
+				r.Get("/personal/connections/{id}/impact", h.GetAppConnectionImpact)
+				r.Delete("/personal/connections/{id}", h.DeleteAppConnection)
 				r.Get("/rules", h.GetAppRules)
 				r.Put("/rules", h.UpdateAppRules)
 				r.Get("/activity", h.ListAppActivity)
@@ -3209,12 +2186,19 @@ func buildLarkConnector(installSvc *lark.InstallationService, apiClient lark.API
 
 // membershipChecker implements realtime.MembershipChecker using database queries.
 type membershipChecker struct {
+	handler *handler.Handler
 	queries *db.Queries
 }
 
 // IsMember answers for realtime, which guests (MUL-9420) do not get: see
 // GetRealtimeMemberships.
 func (mc *membershipChecker) IsMember(ctx context.Context, userID, workspaceID string) (bool, error) {
+	if mc.handler != nil && mc.handler.Personal != nil {
+		p := mc.handler.Personal
+		if userID != p.UserID || workspaceID != p.WorkspaceID {
+			return false, nil
+		}
+	}
 	member, err := mc.queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
 		UserID:      parseUUID(userID),
 		WorkspaceID: parseUUID(workspaceID),
@@ -3255,6 +2239,12 @@ func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.
 	// different from the database's canonical lowercase rendering.
 	members := make(map[realtime.MembershipIdentity]bool, len(rows))
 	for i, identity := range identities {
+		if mc.handler != nil && mc.handler.Personal != nil {
+			p := mc.handler.Personal
+			if identity.UserID != p.UserID || identity.WorkspaceID != p.WorkspaceID {
+				continue
+			}
+		}
 		if current[pair{params.WorkspaceIds[i], params.UserIds[i]}] {
 			members[identity] = true
 		}
@@ -3264,10 +2254,11 @@ func (mc *membershipChecker) Members(ctx context.Context, identities []realtime.
 
 // patResolver implements realtime.PATResolver using database queries.
 // newPublicMCPBackendRouter builds the strictly allowlisted in-process router
-// invoked by the public MCP gateway. Sensitive routes (billing, PAT minting,
+// invoked by the public MCP gateway. Sensitive routes (PAT minting,
 // agent secrets, member admin, destructive deletes) are intentionally absent.
 func newPublicMCPBackendRouter(h *handler.Handler, queries *db.Queries) http.Handler {
 	r := chi.NewRouter()
+	r.Use(h.PersonalScope)
 	r.Get("/api/workspaces", h.ListWorkspaces)
 	r.With(middleware.RequireWorkspaceMemberFromURL(queries, "id")).Get("/api/workspaces/{id}/members", h.ListMembersWithUser)
 
@@ -3397,20 +2388,6 @@ func optionalUUID(s string) pgtype.UUID {
 	return util.MustParseUUID(s)
 }
 
-// themeStoreFromEnv builds the community theme store, which is always on.
-// MULTICA_THEME_REGISTRY_URL points it at another registry's index.json. A
-// URL that does not parse turns the store off rather than failing the boot.
-func themeStoreFromEnv() *themestore.Store {
-	store, err := themestore.New(themestore.Config{
-		IndexURL: strings.TrimSpace(os.Getenv("MULTICA_THEME_REGISTRY_URL")),
-	})
-	if err != nil {
-		slog.Error("theme store: turned off", "error", err)
-		return nil
-	}
-	return store
-}
-
 func splitAndTrim(s string) []string {
 	if s == "" {
 		return nil
@@ -3424,52 +2401,4 @@ func splitAndTrim(s string) []string {
 		}
 	}
 	return res
-}
-
-// composioStateSecret resolves the HMAC key for the connect-state. Prefers an
-// explicit COMPOSIO_STATE_SECRET; otherwise derives a composio-specific key
-// from JWT_SECRET via SHA-256 so the two signing domains never share an
-// identical key. Returns nil when neither is set (composio stays disabled).
-func composioStateSecret() []byte {
-	if v := strings.TrimSpace(os.Getenv("COMPOSIO_STATE_SECRET")); v != "" {
-		return []byte(v)
-	}
-	if v := strings.TrimSpace(os.Getenv("JWT_SECRET")); v != "" {
-		sum := sha256.Sum256([]byte("composio-state:" + v))
-		return sum[:]
-	}
-	return nil
-}
-
-// composioCallbackBaseURL resolves the public API base used to build the
-// Composio callback URL. Prefers COMPOSIO_CALLBACK_BASE_URL, then the
-// already-resolved MULTICA_PUBLIC_URL, then the app URL.
-func composioCallbackBaseURL(publicURL string) string {
-	if v := strings.TrimRight(strings.TrimSpace(os.Getenv("COMPOSIO_CALLBACK_BASE_URL")), "/"); v != "" {
-		return v
-	}
-	if publicURL != "" {
-		return publicURL
-	}
-	return appURLFromEnv()
-}
-
-// WecomRelay is what the WeCom adapter needs from the realtime relay:
-// publish under ScopeWecomOutbound, and register the consumer that acts on
-// frames the other replicas publish. *realtime.ShardedStreamRelay and
-// *realtime.RedisRelay both satisfy it.
-type WecomRelay interface {
-	PublishWithID(scopeType, scopeID, exclude string, frame []byte, id string) error
-	SetWecomOutboundDeliverer(d realtime.WecomOutboundDeliverer)
-}
-
-// wecomMetricsOrNil keeps a typed nil out of the adapter's interface field.
-// A *WecomMetrics that is nil still satisfies wecom.Metrics, so assigning it
-// directly would give the adapter a non-nil interface holding a nil pointer —
-// and the first counter call would panic on a deployment with /metrics off.
-func wecomMetricsOrNil(m *obsmetrics.WecomMetrics) wecom.Metrics {
-	if m == nil {
-		return nil
-	}
-	return m
 }

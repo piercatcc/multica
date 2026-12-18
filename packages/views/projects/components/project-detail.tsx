@@ -3,18 +3,17 @@
 import { useMemo, useState, useCallback, useRef, useEffect } from "react";
 import { useRegisterCommandBarContext } from "../../search/register-context";
 import { useDefaultLayout, usePanelRef } from "react-resizable-panels";
-import { Archive, ArchiveRestore, BellOff, BellRing, FileQuestion, Link2, PanelRight, Pencil, Pin, PinOff, Trash2, Type } from "@multica/ui/icons";
+import { Archive, ArchiveRestore, FileQuestion, Link2, PanelRight, Pencil, Pin, PinOff, Trash2, Type } from "@multica/ui/icons";
 import { useQuery } from "@tanstack/react-query";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText, copyTextAndHtml } from "@multica/ui/lib/clipboard";
 import { toast } from "sonner";
-import { isFeatureLockedError } from "@multica/core/billing";
 import type { ProjectStatus } from "@multica/core/types";
 import { useAuthStore } from "@multica/core/auth";
 import { canDeleteProject } from "@multica/core/projects/deletion-permissions";
-import { projectDetailOptions, projectSubscriptionOptions } from "@multica/core/projects/queries";
+import { projectDetailOptions } from "@multica/core/projects/queries";
 import { Spinner } from "@multica/ui/components/ui/spinner";
-import { useUpdateProject, useDeleteProject, useSetProjectSubscription, ProjectDeletionOfflineError } from "@multica/core/projects/mutations";
+import { useUpdateProject, useDeleteProject, ProjectDeletionOfflineError } from "@multica/core/projects/mutations";
 import { pinListOptions } from "@multica/core/pins";
 import { useCreatePin, useDeletePin } from "@multica/core/pins";
 import { useModalStore } from "@multica/core/modals";
@@ -36,7 +35,6 @@ import {
   type ProjectTab,
 } from "@multica/core/projects/tab-store";
 import { AppLink, currentPath, useNavigation } from "../../navigation";
-import { usePaidFeatureErrorMessage } from "../../billing";
 import { ProjectWorkflowMenuItem, ProjectWorkflowSheet } from "../../workflows/project-workflow-sheet";
 import { IssueSurface } from "../../issues/surface/issue-surface";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -264,7 +262,6 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const updateProject = useUpdateProject();
-  const paidFeatureError = usePaidFeatureErrorMessage();
   const deleting = deleteProject.isPending;
   const { data: pinnedItems = [] } = useQuery({
     ...pinListOptions(wsId, userId ?? ""),
@@ -272,28 +269,12 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   });
   const isPinned = pinnedItems.some((p) => p.item_type === "project" && p.item_id === projectId);
   const role = members.find((m) => m.user_id === userId)?.role ?? null;
-  // A guest (MUL-9420) reads the project, follows it and pins it; it changes
+  // A guest (MUL-9420) reads the project and pins it; it changes
   // nothing about it.
   const guest = role === "guest";
   const canDelete = !!project && canDeleteProject(project, userId ?? null, role, agents);
   const createPin = useCreatePin();
   const deletePinMut = useDeletePin();
-  const { data: isSubscribed = false } = useQuery({
-    ...projectSubscriptionOptions(wsId, projectId),
-    enabled: !!project,
-  });
-  const setSubscription = useSetProjectSubscription();
-  const handleToggleSubscription = () => {
-    setSubscription.mutate(
-      { id: projectId, subscribed: !isSubscribed },
-      {
-        onSuccess: (subscribed) => {
-          if (subscribed) toast.success(t(($) => $.detail.toast_subscribed));
-        },
-        onError: () => toast.error(t(($) => $.detail.toast_subscription_failed)),
-      },
-    );
-  };
   const isMobileViewport = useMobileBreakpoint();
   const breakpointReady = isMobileViewport !== undefined;
   const isMobile = isMobileViewport === true;
@@ -388,13 +369,9 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const handleUpdateField = useCallback(
     (data: Parameters<typeof updateProject.mutate>[0] extends { id: string } & infer R ? R : never) => {
       if (!project) return;
-      // Field edits roll back silently; a plan refusal (a lead who would join
-      // a private project) needs saying why.
-      updateProject.mutateAsync({ id: project.id, ...data }).catch((err: unknown) => {
-        if (isFeatureLockedError(err)) toast.error(paidFeatureError(err, ""));
-      });
+      updateProject.mutate({ id: project.id, ...data });
     },
-    [project, updateProject, paidFeatureError],
+    [project, updateProject],
   );
 
   const handleStatusChange = useCallback(
@@ -535,13 +512,6 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       }}>
         {isPinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
         {isPinned ? t(($) => $.detail.unpin_tooltip) : t(($) => $.detail.pin_tooltip)}
-      </DropdownMenuItem>
-      <DropdownMenuItem
-        disabled={setSubscription.isPending}
-        onClick={handleToggleSubscription}
-      >
-        {isSubscribed ? <BellOff className="h-3.5 w-3.5" /> : <BellRing className="h-3.5 w-3.5" />}
-        {isSubscribed ? t(($) => $.detail.unsubscribe_action) : t(($) => $.detail.subscribe_action)}
       </DropdownMenuItem>
       {!guest && (
         <>

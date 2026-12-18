@@ -228,7 +228,7 @@ export function IssueStatusesTab({
 
   const body = (
     <>
-      {myRole && !isAdmin ? <SettingsReadOnlyNotice wsId={wsId} /> : null}
+      {myRole && !isAdmin ? <SettingsReadOnlyNotice /> : null}
       <div className="space-y-4">
         {embedded && archivedToggle}
 

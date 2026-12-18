@@ -4,13 +4,6 @@ import { useActiveIssueViewStore } from "@multica/core/issue-views/active-view-s
 import { getActiveTab, useTabStore } from "@/stores/tab-store";
 
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
-vi.mock("@/stores/window-overlay-store", () => ({
-  useWindowOverlayStore: Object.assign(() => null, { getState: () => ({ overlay: null, open: vi.fn(), close: vi.fn() }) }),
-}));
-vi.mock("@multica/core/auth", () => ({
-  useAuthStore: Object.assign(() => null, { getState: () => ({ logout: vi.fn() }) }),
-}));
-
 import { DesktopNavigationProvider } from "./navigation";
 import { IssueViewUrlSync, __resetIssueViewTabsForTests, initIssueViewTabs } from "./issue-view-tabs";
 

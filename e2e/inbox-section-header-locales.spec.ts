@@ -36,9 +36,8 @@ test("Work panel Inbox header keeps every tab label whole and clear of its actio
   // and the counts are exactly the ones seeded here.
   const api = new TestApiClient();
   const run = `${Date.now()}-${process.pid}`;
-  const login = await api.login(`inbox-header-${run}@localhost`, "Inbox header test");
-  const workspace = await api.ensureWorkspace("Inbox header", `inbox-header-${run}`);
-  await api.markUserOnboarded();
+  const login = await api.login();
+  const workspace = await api.ensureWorkspace();
   const db = new pg.Client(process.env.DATABASE_URL);
   await db.connect();
   try {
@@ -60,7 +59,6 @@ test("Work panel Inbox header keeps every tab label whole and clear of its actio
     // appears once the language changes.
     await page.addInitScript(
       ({ token, width }) => {
-        localStorage.setItem("multica_token", token);
         localStorage.setItem("multica:chat:isOpen", "false");
         localStorage.setItem("sidebar_width", String(width));
       },
@@ -145,6 +143,5 @@ test("Work panel Inbox header keeps every tab label whole and clear of its actio
     expect(problems).toEqual([]);
   } finally {
     await db.end();
-    await api.deleteWorkspace();
   }
 });

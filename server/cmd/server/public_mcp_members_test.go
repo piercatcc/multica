@@ -64,8 +64,8 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 	bus := events.New()
 	registerActivityListeners(bus, db.New(testPool))
 	var (
-		eventsMu     sync.Mutex
-		updatedEvts  []map[string]any
+		eventsMu    sync.Mutex
+		updatedEvts []map[string]any
 	)
 	bus.Subscribe(protocol.EventIssueUpdated, func(e events.Event) {
 		if payload, ok := e.Payload.(map[string]any); ok {
@@ -115,8 +115,8 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		return payload, false
 	}
 
-	// 1. Owner discovers member by query; gets user_id (not membership row id) and current_user_id.
-	foundPayload, failed := call(ownerRead, "list_members", map[string]any{"query": "alice assignee"})
+	// 1. Owner discovers their own account; gets user_id (not membership row id) and current_user_id.
+	foundPayload, failed := call(ownerRead, "list_members", map[string]any{})
 	if failed {
 		t.Fatalf("list_members failed: %v", foundPayload)
 	}
@@ -134,7 +134,7 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		t.Fatalf("filtered members = %v", members)
 	}
 	alice := members[0].(map[string]any)
-	if alice["user_id"] != targetUser || alice["user_id"] == targetMemberRow || len(alice) != 4 {
+	if alice["user_id"] != fx.UserID || alice["user_id"] == targetMemberRow || len(alice) != 4 {
 		t.Fatalf("unexpected member projection: %v", alice)
 	}
 
@@ -149,7 +149,7 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		t.Fatalf("create_issue with discovered user_id failed: %v", created)
 	}
 	issue := created["issue"].(map[string]any)
-	if issue["assignee_id"] != targetUser || issue["assignee_type"] != "member" {
+	if issue["assignee_id"] != fx.UserID || issue["assignee_type"] != "member" {
 		t.Fatalf("assigned issue = %v", issue)
 	}
 	issueIdent := issue["identifier"].(string)
@@ -174,7 +174,7 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		t.Fatalf("expected unassigned issue, got assignee_id=%v assignee_type=%v", unassignedIssue["assignee_id"], unassignedIssue["assignee_type"])
 	}
 
-	// 3. Guest visibility: sees regular member, self, and shared-project guest, but NOT hidden guest on another project.
+	// 3. A historical guest may only read their own profile.
 	guestPayload, failed := call(guestRead, "list_members", map[string]any{})
 	if failed {
 		t.Fatalf("guest list_members failed: %v", guestPayload)
@@ -190,8 +190,8 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		}
 		seen[row["user_id"].(string)] = true
 	}
-	if !seen[guestCaller] || !seen[sharedGuest] || !seen[targetUser] || seen[hiddenGuest] {
-		t.Fatalf("guest visibility = %v (want caller/shared/target visible, hidden excluded)", seen)
+	if !seen[guestCaller] || len(seen) != 1 {
+		t.Fatalf("unexpected third-party members: %v", seen)
 	}
 
 	// 4. Unassigning an agent-assigned issue via single-sided empty string must

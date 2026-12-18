@@ -31,7 +31,6 @@ import type { EditorState, Transaction } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { Mark, Node as PMNode, NodeType } from "@tiptap/pm/model";
 import type { RefObject } from "react";
-import { ySyncPluginKey } from "@tiptap/y-tiptap";
 
 export interface ResolvedIssueRef {
   /** Issue UUID. */
@@ -230,14 +229,8 @@ export function createIssueIdentifierAutolinkExtension(
                 pending = pending.filter((c) => !rm.has(c.key));
               }
 
-              // 3. Capture new candidates from a genuine user edit only (never
-              //    programmatic setContent, our own replacement, or a
-              //    collaborator's change arriving).
-              const isUserEdit =
-                tr.docChanged &&
-                !tr.getMeta("preventUpdate") &&
-                !remove &&
-                !tr.getMeta(ySyncPluginKey)?.isChangeOrigin;
+              // Ignore programmatic setContent and our own link replacements.
+              const isUserEdit = tr.docChanged && !tr.getMeta("preventUpdate") && !remove;
               if (isUserEdit) {
                 const fresh = candidatesFromUserTransaction(tr, newState);
                 if (fresh.length > 0) {

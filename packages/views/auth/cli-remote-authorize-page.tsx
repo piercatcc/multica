@@ -20,7 +20,6 @@ export interface CliRemoteAuthorizePageProps {
   email: string;
   /** PKCE S256 challenge from the URL `multica login --remote` printed. */
   codeChallenge: string;
-  onSwitchAccount: () => void;
 }
 
 // An S256 challenge is an unpadded base64url SHA-256 digest: 43 characters.
@@ -55,7 +54,6 @@ function LinkNotice({ title, description }: { title: string; description: string
 export function CliRemoteAuthorizePage({
   email,
   codeChallenge,
-  onSwitchAccount,
 }: CliRemoteAuthorizePageProps) {
   const { t } = useT("auth");
   const [code, setCode] = useState<string | null>(null);
@@ -136,13 +134,6 @@ export function CliRemoteAuthorizePage({
             ) : (
               <>
                 {t(($) => $.cli_remote.signed_in_as, { email })}{" "}
-                <button
-                  type="button"
-                  onClick={onSwitchAccount}
-                  className="font-medium text-brand hover:underline"
-                >
-                  {t(($) => $.cli_remote.switch_account)}
-                </button>
               </>
             )}
           </CardDescription>

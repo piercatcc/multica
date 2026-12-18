@@ -30,13 +30,12 @@ func TestIssueSubscribersMarkProjectCoveredRows(t *testing.T) {
 		}
 	}
 
-	var resp []SubscriberResponse
-	req := withURLParam(asUser(newRequest(http.MethodGet, "/api/issues/"+f.secretIssue+"/subscribers", nil), testUserID), "id", f.secretIssue)
-	testutil.Call(t, testHandler.ListIssueSubscribers, req).Want(http.StatusOK).JSON(&resp)
-
 	got := map[string][]SubscriberResponse{}
-	for _, s := range resp {
-		got[s.UserID] = append(got[s.UserID], s)
+	for _, id := range []string{testUserID, f.insider} {
+		var rows []SubscriberResponse
+		req := withURLParam(asUser(newRequest(http.MethodGet, "/api/issues/"+f.secretIssue+"/subscription", nil), id), "id", f.secretIssue)
+		testutil.Call(t, testHandler.ListIssueSubscribers, req).Want(http.StatusOK).JSON(&rows)
+		got[id] = rows
 	}
 	if rows := got[f.insider]; len(rows) != 1 || rows[0].Reason != "commenter" || !rows[0].ProjectCovered {
 		t.Fatalf("project watcher rows = %+v, want one commenter row marked project_covered", rows)

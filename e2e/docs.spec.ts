@@ -1,23 +1,5 @@
 import { test, expect, type FileChooser, type Page } from "@playwright/test";
-// The spec passes with or without collab, and each covers a different save path:
-// - `make up` (API + collab + Web): docs edit live (`data-doc-mode="live"`),
-//   and collab stores the body. Reads pass `flush` so they see what was typed
-//   without waiting out collab's store debounce.
-// - `make up C=api,web` after `make down C=collab`: docs save through the API
-//   (`data-doc-mode="solo"`, and the header says "Saved"). A running collab
-//   stays wired to the API whatever `C=` says, so stop it first.
-// Tests read the mode from `data-doc-mode`. The few that exist in one mode only
-// skip in the other and say why; run both setups to cover everything.
 import { TestApiClient } from "./fixtures";
-
-type DocMode = "live" | "solo";
-
-/** Waits for the open doc to settle into a mode. The wait outlasts the page's 8s fallback to solo. */
-async function docMode(page: Page): Promise<DocMode> {
-  const doc = page.locator("[data-doc-mode]");
-  await expect(doc).toBeVisible({ timeout: 10_000 });
-  return (await doc.getAttribute("data-doc-mode")) === "live" ? "live" : "solo";
-}
 
 let api: TestApiClient;
 let slug: string;
@@ -28,19 +10,16 @@ test.beforeEach(async ({ page }) => {
   });
   api = new TestApiClient();
   const suffix = `${Date.now()}-${test.info().workerIndex}`;
-  await api.login(`docs-${suffix}@multica.ai`, "Alex Morgan");
-  const ws = await api.ensureWorkspace("Product team", `docs-${suffix}`);
+  await api.login();
+  const ws = await api.ensureWorkspace();
   slug = ws.slug;
-  await api.markUserOnboarded();
   await page.addInitScript((token) => {
-    localStorage.setItem("multica_token", token!);
     localStorage.setItem("multica:chat:isOpen", "false");
   }, api.getToken());
   await page.setViewportSize({ width: 1440, height: 1000 });
 });
 test.afterEach(async () => {
   await api?.cleanup();
-  await api?.deleteWorkspace();
 });
 
 test("Markdown autosave, folder move, immutable history and restore", async ({
@@ -102,7 +81,6 @@ test("navigating to history saves the last title and Markdown before the debounc
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   const editor = page.locator('[contenteditable="true"]').first();
   await expect(title).toHaveValue("Quick edit");
-  const mode = await docMode(page);
   await expect(editor).toBeVisible();
   await page.clock.install({ time: new Date("2026-11-09T12:00:00Z") });
   await page.clock.pauseAt(new Date("2026-11-09T12:00:01Z"));
@@ -115,21 +93,12 @@ test("navigating to history saves the last title and Markdown before the debounc
   await page.getByRole("link", { name: /^Edited / }).click();
   await expect(page).toHaveURL(new RegExp(`/${doc.id}/history$`));
   const sent = (await saving).postDataJSON();
-  if (mode === "solo") {
     expect(sent).toMatchObject({
       title: "Final title", content: "Last Markdown edit before leaving.", base_revision: 1,
     });
     await expect.poll(async () => api.getDoc(doc.id)).toMatchObject({
       title: "Final title", content: "Last Markdown edit before leaving.", revision: 2, version_count: 2,
     });
-  } else {
-    // Live, the request carries the title alone; the body went to collab as it was typed.
-    expect(sent).toMatchObject({ title: "Final title" });
-    expect(sent).not.toHaveProperty("content");
-    await expect.poll(async () => api.getDoc(doc.id, { flush: true })).toMatchObject({
-      title: "Final title", content: "Last Markdown edit before leaving.",
-    });
-  }
 });
 
 test("stale save keeps a draft across reload and lets the human load the latest", async ({
@@ -139,10 +108,6 @@ test("stale save keeps a draft across reload and lets the human load the latest"
   await page.goto(`/${slug}/docs/${doc.id}`);
   const title = page.getByRole("textbox", { name: "Title", exact: true });
   await expect(title).toHaveValue("Design notes");
-  test.skip(
-    (await docMode(page)) === "live",
-    "Live editing merges a colleague's write instead of rejecting a stale save; the next test covers that.",
-  );
   await title.fill("My unsaved title");
   await api.updateDoc(doc.id, 1, "A colleague's newer content");
   await expect(
@@ -169,30 +134,9 @@ test("stale save keeps a draft across reload and lets the human load the latest"
   );
 });
 
-test("a colleague's write merges into a doc open for live editing", async ({ page }) => {
-  const doc = await api.createDoc("Design notes", "Original shared content");
-  await page.goto(`/${slug}/docs/${doc.id}`);
-  const title = page.getByRole("textbox", { name: "Title", exact: true });
-  await expect(title).toHaveValue("Design notes");
-  test.skip(
-    (await docMode(page)) === "solo",
-    "Without collab a colleague's write makes the open page's save stale; the previous test covers that.",
-  );
-  await title.fill("My new title");
-  await expect.poll(async () => (await api.getDoc(doc.id)).title).toBe("My new title");
-  await api.updateDoc(doc.id, 1, "A colleague's newer content");
-  const editor = page.locator('.ProseMirror[contenteditable="true"]').first();
-  await expect(editor).toHaveText("A colleague's newer content");
-  await expect(title).toHaveValue("My new title");
-  await expect(page.getByRole("alert").filter({ hasText: "Your draft is kept" })).toHaveCount(0);
-  await expect.poll(async () => api.getDoc(doc.id, { flush: true })).toMatchObject({
-    title: "My new title", content: "A colleague's newer content",
-  });
-});
-
 test("create a nested doc, edit Markdown, and delete it with confirmation", async ({page}) => {
   await page.goto(`/${slug}/docs`);
-  await page.getByRole("button", {name: "New in Workspace", exact: true}).click();
+  await page.getByRole("button", {name: "New", exact: true}).click();
   await page.getByRole("menuitem", {name: "New folder", exact: true}).click();
   const folderInput = page.getByRole("textbox", {name: "New folder", exact: true});
   await folderInput.fill("Product");
@@ -204,10 +148,9 @@ test("create a nested doc, edit Markdown, and delete it with confirmation", asyn
   await expect(page.getByRole("textbox", {name: "Title", exact: true})).toBeFocused();
   await page.keyboard.type("Architecture notes");
   const id = page.url().split("/").at(-1)!;
-  await docMode(page);
   const editor = page.locator('[contenteditable="true"]').first();
   await editor.fill("A shared architecture decision.");
-  await expect.poll(async () => (await api.getDoc(id, { flush: true })).content).toContain("A shared architecture decision.");
+  await expect.poll(async () => (await api.getDoc(id)).content).toContain("A shared architecture decision.");
   expect((await api.getDoc(id)).folder_id).not.toBeNull();
   await page.getByRole("button", {name: "More", exact: true}).click();
   await page.getByRole("menuitem", {name: "Delete", exact: true}).click();
@@ -231,7 +174,7 @@ test("block menu, block handle and outline shape a document", async ({ page }, i
   const choosers: FileChooser[] = [];
   page.on("filechooser", (chooser) => choosers.push(chooser));
   await page.goto(`/${slug}/docs/${doc.id}`);
-  const content = async () => (await api.getDoc(doc.id, { flush: true })).content;
+  const content = async () => (await api.getDoc(doc.id)).content;
   await docMode(page);
   await expect(page.locator("time")).toHaveText(/^Edited /);
 
@@ -498,14 +441,13 @@ test("comment on selected text, reply, find it again after reload, resolve and r
   await expect(panel.getByRole("group", { name: selected! })).toContainText("1 reply");
 });
 
-test("create a personal doc, publish it to a workspace folder, and reclaim it", async ({
+test("creates a document and moves it without an access prompt", async ({
   page,
 }) => {
   const folder = await api.createDocFolder("Product");
   await page.goto(`/${slug}/docs`);
 
-  // Create a personal doc from the "Only me" section '+' menu.
-  await page.getByRole("button", { name: "New in Only me", exact: true }).click();
+  await page.getByRole("button", { name: "New", exact: true }).click();
   await page.getByRole("menuitem", { name: "New doc", exact: true }).click();
   await expect(page).toHaveURL(/\/docs\/[0-9a-f-]{36}$/);
   const docId = page.url().split("/").at(-1)!;
@@ -513,27 +455,11 @@ test("create a personal doc, publish it to a workspace folder, and reclaim it", 
   await page.keyboard.type("Weekly scratchpad");
   await expect.poll(async () => (await api.getDoc(docId)).title).toBe("Weekly scratchpad");
   const created = await api.getDoc(docId);
-  expect(created.visibility).toBe("private");
-  expect(created.owner_id).toBeTruthy();
-
-  // Publish to the "Product" workspace folder via the header visibility popover.
-  const privateBadge = page.locator("header").getByRole("button", { name: "Only me", exact: true });
-  await expect(privateBadge).toBeVisible();
-  await privateBadge.click();
-  await page.getByRole("option", { name: "Product", exact: true }).click();
-  await page.getByRole("button", { name: 'Publish to "Product"', exact: true }).click();
-
-  await expect.poll(async () => (await api.getDoc(docId)).visibility).toBe("workspace");
-  expect((await api.getDoc(docId)).folder_id).toBe(folder.id);
-  await expect(page).toHaveURL(new RegExp(`/${slug}/docs/${docId}$`));
-  await expect(privateBadge).toHaveCount(0);
-
-  // Reclaim back to "Only me" via More -> Make private -> confirm.
+  expect(created.visibility).toBe("workspace");
   await page.getByRole("button", { name: "More", exact: true }).click();
-  await page.getByRole("menuitem", { name: "Make private", exact: true }).click();
-  await page.getByRole("alertdialog").getByRole("button", { name: "Make private", exact: true }).click();
-
-  await expect.poll(async () => (await api.getDoc(docId)).visibility).toBe("private");
-  expect((await api.getDoc(docId)).folder_id).toBeNull();
-  await expect(privateBadge).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Make private" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Move to..." }).click();
+  await page.getByRole("option", { name: "Product", exact: true }).click();
+  await page.getByRole("button", { name: "Move", exact: true }).click();
+  await expect.poll(async () => (await api.getDoc(docId)).folder_id).toBe(folder.id);
 });

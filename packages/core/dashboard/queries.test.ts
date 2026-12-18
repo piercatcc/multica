@@ -54,7 +54,7 @@ describe("dashboard range placeholders", () => {
     },
   );
 
-  it("does not carry placeholder data across workspace, project, timezone, or history-limit scopes", () => {
+  it("does not carry placeholder data across workspace, project, or timezone scopes", () => {
     const previous = [{ sentinel: "previous-scope" }];
     const nextOptions = dashboardUsageDailyOptions(
       "ws-1",
@@ -73,8 +73,6 @@ describe("dashboard range placeholders", () => {
       ),
       dashboardUsageDailyOptions("ws-1", 30, "project-2", "Asia/Shanghai", null),
       dashboardUsageDailyOptions("ws-1", 30, "project-1", "UTC", null),
-      // A tightened plan limit: the 90-day result is outside the new plan.
-      dashboardUsageDailyOptions("ws-1", 30, "project-1", "Asia/Shanghai", 30),
     ];
 
     for (const previousOptions of previousScopes) {
@@ -88,15 +86,5 @@ describe("dashboard range placeholders", () => {
     const options = dashboardUsageDailyOptions("ws-1", 30, null, "UTC", null);
 
     expect(resolvePlaceholder(options, undefined, undefined)).toBeUndefined();
-  });
-});
-
-describe("dashboard history limit in queries", () => {
-  it.each(optionBuilders)("waits for the limit and keys %s on it", (buildOptions) => {
-    expect(buildOptions("ws-1", 30, null, "UTC", undefined).enabled).toBe(false);
-    expect(buildOptions("ws-1", 30, null, "UTC", null).enabled).toBe(true);
-    expect(buildOptions("ws-1", 30, null, "UTC", 30).queryKey).not.toEqual(
-      buildOptions("ws-1", 30, null, "UTC", 90).queryKey,
-    );
   });
 });

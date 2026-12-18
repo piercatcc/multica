@@ -11,17 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
+	chimw "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/featureflags"
-	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
-	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -31,7 +26,6 @@ import (
 
 var nonAlpha = regexp.MustCompile(`[^a-zA-Z]`)
 var nonAlphanumeric = regexp.MustCompile(`[^a-zA-Z0-9]`)
-var workspaceSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 var issuePrefixPattern = regexp.MustCompile(`^[A-Z0-9]{1,10}$`)
 
 // defaultIssuePrefixFromSlug derives a new workspace's default issue prefix
@@ -43,10 +37,6 @@ var issuePrefixPattern = regexp.MustCompile(`^[A-Z0-9]{1,10}$`)
 // an ASCII-only prefix from it forced every CJK/emoji-named workspace onto the
 // same "WS" fallback. Slug is validated as `^[a-z0-9]+(-[a-z0-9]+)*$` and
 // required, so it always yields a non-empty, workspace-specific prefix.
-//
-// Kept byte-for-byte in sync with the client-side preview in
-// packages/views/onboarding/steps/step-workspace.tsx — what the user sees on
-// the create screen has to be what the server would derive.
 func defaultIssuePrefixFromSlug(slug string) string {
 	head := nonAlphanumeric.ReplaceAllString(slug, "")
 	if head == "" {
@@ -176,24 +166,6 @@ func (h *Handler) workspaceResponseFor(w db.Workspace, role string) WorkspaceRes
 	return resp
 }
 
-type MemberResponse struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id"`
-	UserID      string `json:"user_id"`
-	Role        string `json:"role"`
-	CreatedAt   string `json:"created_at"`
-}
-
-func memberToResponse(m db.Member) MemberResponse {
-	return MemberResponse{
-		ID:          uuidToString(m.ID),
-		WorkspaceID: uuidToString(m.WorkspaceID),
-		UserID:      uuidToString(m.UserID),
-		Role:        m.Role,
-		CreatedAt:   timestampToString(m.CreatedAt),
-	}
-}
-
 func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	userID, ok := requireUserID(w, r)
 	if !ok {
@@ -218,7 +190,7 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 
 	resp := make([]WorkspaceResponse, 0, len(workspaces))
 	for _, ws := range workspaces {
-		if boundWorkspaceID != "" && uuidToString(ws.ID) != boundWorkspaceID {
+		if !h.personalWorkspaceVisible(ws.ID) || (boundWorkspaceID != "" && uuidToString(ws.ID) != boundWorkspaceID) {
 			continue
 		}
 		item := h.workspaceResponseFor(db.Workspace{
@@ -236,41 +208,6 @@ func (h *Handler) ListWorkspaces(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, resp)
-}
-
-func (h *Handler) SetWorkspacePinned(w http.ResponseWriter, r *http.Request) {
-	id, ok := parseUUIDOrBadRequest(w, workspaceIDFromURL(r, "id"), "workspace id")
-	if !ok {
-		return
-	}
-	member, ok := h.workspaceMember(w, r, uuidToString(id))
-	if !ok {
-		return
-	}
-	var req struct {
-		Pinned *bool `json:"pinned"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Pinned == nil {
-		writeError(w, http.StatusBadRequest, "pinned must be a boolean")
-		return
-	}
-	pinnedAt, err := h.Queries.SetWorkspacePinned(r.Context(), db.SetWorkspacePinnedParams{
-		WorkspaceID: id, UserID: member.UserID, Pinned: *req.Pinned,
-	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "workspace not found")
-		return
-	}
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to update workspace pin")
-		return
-	}
-	var result *string
-	if pinnedAt.Valid {
-		value := timestampToString(pinnedAt)
-		result = &value
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"pinned_at": result})
 }
 
 func (h *Handler) GetWorkspace(w http.ResponseWriter, r *http.Request) {
@@ -291,168 +228,6 @@ func (h *Handler) GetWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.workspaceResponseFor(ws, member.Role))
-}
-
-type CreateWorkspaceRequest struct {
-	Name        string  `json:"name"`
-	Slug        string  `json:"slug"`
-	Description *string `json:"description"`
-	Context     *string `json:"context"`
-	IssuePrefix *string `json:"issue_prefix"`
-}
-
-func (h *Handler) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
-	userID, ok := requireUserID(w, r)
-	if !ok {
-		return
-	}
-
-	// Self-host gate (#3433): when the operator has set
-	// DISABLE_WORKSPACE_CREATION=true, no caller — including existing
-	// workspace owners — may create additional workspaces. The frontend
-	// hides every "Create workspace" affordance via /api/config, but the
-	// 403 here is the only authoritative check.
-	if h.cfg.DisableWorkspaceCreation {
-		writeError(w, http.StatusForbidden, "workspace creation is disabled for this instance")
-		return
-	}
-
-	// Self-host allowlist (#9400): when WORKSPACE_CREATION_ALLOWED_EMAILS is
-	// set, only those accounts may create workspaces. The UI does not hide
-	// the entry points for other users; this 403 is the enforcement point.
-	if len(h.cfg.WorkspaceCreationAllowedEmails) > 0 {
-		user, err := h.Queries.GetUser(r.Context(), parseUUID(userID))
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				writeError(w, http.StatusUnauthorized, "user not found")
-				return
-			}
-			writeError(w, http.StatusInternalServerError, "failed to load user")
-			return
-		}
-		if !contains(h.cfg.WorkspaceCreationAllowedEmails, strings.TrimSpace(user.Email)) {
-			writeError(w, http.StatusForbidden, "workspace creation is restricted to selected users on this instance")
-			return
-		}
-	}
-
-	var req CreateWorkspaceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-
-	req.Name = strings.TrimSpace(req.Name)
-	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
-	if req.Name == "" || req.Slug == "" {
-		writeError(w, http.StatusBadRequest, "name and slug are required")
-		return
-	}
-	if !workspaceSlugPattern.MatchString(req.Slug) {
-		writeError(w, http.StatusBadRequest, "slug must contain only lowercase letters, numbers, and hyphens")
-		return
-	}
-	if isReservedSlug(req.Slug) {
-		writeError(w, http.StatusBadRequest, "slug is reserved")
-		return
-	}
-
-	// Resolve the prefix before opening the transaction: an invalid one is a
-	// 400 that should never cost a connection.
-	issuePrefix := ""
-	if req.IssuePrefix != nil {
-		prefix, ok := normalizeIssuePrefix(*req.IssuePrefix)
-		if !ok {
-			writeError(w, http.StatusBadRequest, issuePrefixFormatError)
-			return
-		}
-		issuePrefix = prefix
-	}
-	if issuePrefix == "" {
-		issuePrefix = defaultIssuePrefixFromSlug(req.Slug)
-	}
-
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create workspace")
-		return
-	}
-	defer tx.Rollback(r.Context())
-
-	qtx := h.Queries.WithTx(tx)
-	ws, err := qtx.CreateWorkspace(r.Context(), db.CreateWorkspaceParams{
-		Name:        req.Name,
-		Slug:        req.Slug,
-		Description: ptrToText(req.Description),
-		Context:     ptrToText(req.Context),
-		IssuePrefix: issuePrefix,
-	})
-	if err != nil {
-		if isUniqueViolation(err) {
-			writeError(w, http.StatusConflict, "workspace slug already exists")
-			return
-		}
-		slog.Warn("create workspace failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to create workspace")
-		return
-	}
-	// New workspaces default to Managed Bot Git identity; existing workspaces
-	// without this key retain host compatibility mode until opted in (MUL-10855).
-	updatedWS, err := qtx.UpdateWorkspace(r.Context(), db.UpdateWorkspaceParams{
-		ID:       ws.ID,
-		Settings: []byte(`{"agent_git_identity_mode":"bot"}`),
-	})
-	if err != nil {
-		slog.Warn("initialize workspace default settings failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to create workspace")
-		return
-	}
-	ws = updatedWS
-
-	_, err = qtx.CreateMember(r.Context(), db.CreateMemberParams{
-		WorkspaceID: ws.ID,
-		UserID:      parseUUID(userID),
-		Role:        "owner",
-	})
-	if err != nil {
-		slog.Warn("add owner failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to add owner")
-		return
-	}
-
-	// Seed the 7 built-in issue statuses inside the same transaction, so a
-	// workspace is never visible without its status catalog — an issue cannot
-	// be created before its status can be resolved. (MUL-6243, MUL-11419)
-	if err := issuestatus.EnsureNewWorkspace(r.Context(), qtx, ws.ID); err != nil {
-		slog.Warn("seed issue statuses failed", append(logger.RequestAttrs(r), "error", err)...)
-		writeError(w, http.StatusInternalServerError, "failed to seed issue statuses")
-		return
-	}
-
-	// NOTE: CreateWorkspace deliberately does NOT mark the user as
-	// onboarded. The `onboarded_at` flag is owned by CompleteOnboarding
-	// (Step 3 of the flow) and by AcceptInvitation (invitee joining an
-	// existing workspace). This decouples "the user has a workspace"
-	// from "the user has finished setup"; the workspace-layer route
-	// gate (web layout / desktop App.tsx overlay) redirects un-onboarded
-	// users back to /onboarding instead.
-
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to create workspace")
-		return
-	}
-
-	wsID := uuidToString(ws.ID)
-
-	// "Is this the user's first workspace?" is derived in PostHog by looking
-	// at whether they have a prior workspace_created event, not stamped at
-	// emit time. Stamping here would race under concurrent creates without
-	// a schema change, and the event stream answers the question exactly.
-	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.WorkspaceCreated(userID, wsID))
-	h.notifyDaemonWorkspacesChanged(userID)
-
-	slog.Info("workspace created", append(logger.RequestAttrs(r), "workspace_id", wsID, "name", ws.Name, "slug", ws.Slug)...)
-	writeJSON(w, http.StatusCreated, h.workspaceToResponse(ws))
 }
 
 type UpdateWorkspaceRequest struct {
@@ -621,27 +396,6 @@ func (h *Handler) UpdateWorkspace(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, h.workspaceToResponse(ws))
 }
 
-func (h *Handler) ListMembers(w http.ResponseWriter, r *http.Request) {
-	workspaceID := chi.URLParam(r, "id")
-	member, ok := h.requireWorkspaceMember(w, r, workspaceID, "workspace not found")
-	if !ok {
-		return
-	}
-
-	members, err := h.Queries.ListMembers(r.Context(), member.WorkspaceID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list members")
-		return
-	}
-
-	resp := make([]MemberResponse, len(members))
-	for i, m := range members {
-		resp[i] = memberToResponse(m)
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
 type MemberWithUserResponse struct {
 	ID          string  `json:"id"`
 	WorkspaceID string  `json:"workspace_id"`
@@ -663,84 +417,16 @@ func (h *Handler) ListMembersWithUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	members, err := h.Queries.ListMembersWithUser(r.Context(), wsUUID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list members")
+	member, ok := h.workspaceMember(w, r, uuidToString(wsUUID))
+	if !ok {
 		return
 	}
-
-	rows, err := h.Queries.ListGuestProjects(r.Context(), wsUUID)
+	user, err := h.Queries.GetUser(r.Context(), member.UserID)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list members")
+		writeError(w, http.StatusInternalServerError, "failed to read profile")
 		return
 	}
-	guestProjects := map[[16]byte][]string{}
-	for _, row := range rows {
-		guestProjects[row.UserID.Bytes] = append(guestProjects[row.UserID.Bytes], uuidToString(row.ProjectID))
-	}
-	// A guest sees the members, itself, and only those guests it shares a
-	// project with: guests are often outside people who should not learn of
-	// each other. Nobody's projects are listed to a guest.
-	requester, _ := ctxMember(r.Context())
-	requesterIsGuest := projectaccess.IsGuestRole(requester.Role)
-	includeGuests := clientRendersGuestRole(r)
-	// Everyone else sees a guest's grants only on projects they can see
-	// themselves: a private project's id is not shown outside its members,
-	// owners and admins included (MUL-9284).
-	var requesterHidden projectaccess.Hidden
-	if !requesterIsGuest {
-		if requesterHidden, ok = h.requestHiddenProjects(w, r, uuidToString(wsUUID)); !ok {
-			return
-		}
-	}
-	visibleGuests := map[[16]byte]bool{requester.UserID.Bytes: true}
-	if requesterIsGuest {
-		mine := map[string]bool{}
-		for _, id := range guestProjects[requester.UserID.Bytes] {
-			mine[id] = true
-		}
-		for userID, ids := range guestProjects {
-			for _, id := range ids {
-				if mine[id] {
-					visibleGuests[userID] = true
-					break
-				}
-			}
-		}
-	}
-	resp := make([]MemberWithUserResponse, 0, len(members))
-	for _, m := range members {
-		guest := projectaccess.IsGuestRole(m.Role)
-		if guest && !includeGuests {
-			continue
-		}
-		if requesterIsGuest && guest && !visibleGuests[m.UserID.Bytes] {
-			continue
-		}
-		item := MemberWithUserResponse{
-			ID:          uuidToString(m.ID),
-			WorkspaceID: uuidToString(m.WorkspaceID),
-			UserID:      uuidToString(m.UserID),
-			Role:        m.Role,
-			CreatedAt:   timestampToString(m.CreatedAt),
-			Name:        m.UserName,
-			Email:       m.UserEmail,
-			AvatarURL:   h.resolveAvatarURLPtr(textToPtr(m.UserAvatarUrl)),
-		}
-		if guest && !requesterIsGuest {
-			item.ProjectIDs = visibleProjectIDs(requesterHidden, guestProjects[m.UserID.Bytes])
-		}
-		resp = append(resp, item)
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-type CreateMemberRequest struct {
-	Email string `json:"email"`
-	Role  string `json:"role"`
-	// ProjectIDs are required for a guest and ignored otherwise.
-	ProjectIDs []string `json:"project_ids,omitempty"`
+	writeJSON(w, http.StatusOK, []MemberWithUserResponse{h.memberWithUserResponse(member, user)})
 }
 
 func (h *Handler) memberWithUserResponse(member db.Member, user db.User) MemberWithUserResponse {
@@ -754,280 +440,6 @@ func (h *Handler) memberWithUserResponse(member db.Member, user db.User) MemberW
 		Email:       user.Email,
 		AvatarURL:   h.resolveAvatarURLPtr(textToPtr(user.AvatarUrl)),
 	}
-}
-
-// clientRendersGuestRole reports whether the caller declared it can render
-// guest rows. Member and invitation lists hide guests from older clients,
-// whose role tables have no guest entry and crash on one.
-func clientRendersGuestRole(r *http.Request) bool {
-	return requestHasClientCapability(r, protocol.AppCapabilityWorkspaceGuestsV1)
-}
-
-func normalizeMemberRole(role string) (string, bool) {
-	if role == "" {
-		return "member", true
-	}
-
-	role = strings.TrimSpace(role)
-	switch role {
-	case "owner", "admin", "member", projectaccess.RoleGuest:
-		return role, true
-	default:
-		return "", false
-	}
-}
-
-type UpdateMemberRequest struct {
-	Role string `json:"role"`
-	// ProjectIDs are required when the member becomes a guest.
-	ProjectIDs []string `json:"project_ids,omitempty"`
-}
-
-func (h *Handler) UpdateMember(w http.ResponseWriter, r *http.Request) {
-	workspaceID := workspaceIDFromURL(r, "id")
-	requester, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-
-	memberID := chi.URLParam(r, "memberId")
-	memberUUID, ok := parseUUIDOrBadRequest(w, memberID, "member id")
-	if !ok {
-		return
-	}
-	target, err := h.Queries.GetMember(r.Context(), memberUUID)
-	if err != nil || uuidToString(target.WorkspaceID) != uuidToString(requester.WorkspaceID) {
-		writeError(w, http.StatusNotFound, "member not found")
-		return
-	}
-
-	var req UpdateMemberRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	if strings.TrimSpace(req.Role) == "" {
-		writeError(w, http.StatusBadRequest, "role is required")
-		return
-	}
-
-	role, valid := normalizeMemberRole(req.Role)
-	if !valid {
-		writeError(w, http.StatusBadRequest, "invalid member role")
-		return
-	}
-
-	if (target.Role == "owner" || role == "owner") && requester.Role != "owner" {
-		writeError(w, http.StatusForbidden, "insufficient permissions")
-		return
-	}
-
-	if target.Role == "owner" && role != "owner" {
-		members, err := h.Queries.ListMembers(r.Context(), target.WorkspaceID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to update member")
-			return
-		}
-		if countOwners(members) <= 1 {
-			writeError(w, http.StatusBadRequest, "workspace must have at least one owner")
-			return
-		}
-	}
-
-	wasGuest := projectaccess.IsGuestRole(target.Role)
-	toGuest := projectaccess.IsGuestRole(role)
-	var updatedMember db.Member
-	var guestProjects []pgtype.UUID
-	switch {
-	case toGuest && !wasGuest:
-		var admission featureAdmission
-		if admission, ok = h.requireGuestAddition(w, r, target.WorkspaceID, "make_guest"); !ok {
-			return
-		}
-		if guestProjects, ok = h.parseGuestProjectIDs(w, r, target.WorkspaceID, req.ProjectIDs); !ok {
-			return
-		}
-		updatedMember, ok = h.demoteMemberToGuest(w, r, requester, target, guestProjects)
-		if ok {
-			admission.admitted(r.Context())
-		}
-	case wasGuest && !toGuest:
-		updatedMember, ok = h.promoteGuest(w, r, target, role)
-	default:
-		updatedMember, err = h.updateMemberRoleFrom(r.Context(), target, role)
-		if err != nil {
-			writeMemberUpdateError(w, err)
-			return
-		}
-	}
-	if !ok {
-		return
-	}
-
-	h.MembershipCache.Invalidate(r.Context(), uuidToString(target.UserID), workspaceID)
-
-	user, err := h.Queries.GetUser(r.Context(), updatedMember.UserID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to load member")
-		return
-	}
-
-	resp := h.memberWithUserResponse(updatedMember, user)
-	userID := requestUserID(r)
-	// The event reaches every member, so it carries no projects: a guest's
-	// projects are shown per viewer (ListMembersWithUser).
-	h.publish(protocol.EventMemberUpdated, uuidToString(requester.WorkspaceID), "member", userID, map[string]any{
-		"member": resp,
-	})
-	if toGuest {
-		resp.ProjectIDs = uuidsToStrings(guestProjects)
-	}
-
-	writeJSON(w, http.StatusOK, resp)
-}
-
-// updateMemberRoleFrom changes a role that neither starts nor ends as guest.
-// The row is locked and must still hold target's role: a concurrent change
-// (say the member became a guest and gave up its seat) is never overwritten
-// by a request decided on the role it had before.
-func (h *Handler) updateMemberRoleFrom(ctx context.Context, target db.Member, role string) (db.Member, error) {
-	tx, err := h.TxStarter.Begin(ctx)
-	if err != nil {
-		return db.Member{}, err
-	}
-	defer tx.Rollback(ctx)
-	qtx := h.Queries.WithTx(tx)
-	if target.Role == "owner" && role != "owner" {
-		if err := lockOtherOwner(ctx, qtx, target.WorkspaceID, target.ID); err != nil {
-			return db.Member{}, err
-		}
-	}
-	if _, err := lockMemberRole(ctx, qtx, target.ID, target.Role); err != nil {
-		return db.Member{}, err
-	}
-	updated, err := qtx.UpdateMemberRole(ctx, db.UpdateMemberRoleParams{ID: target.ID, Role: role})
-	if err != nil {
-		return db.Member{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.Member{}, err
-	}
-	return updated, nil
-}
-
-func (h *Handler) DeleteMember(w http.ResponseWriter, r *http.Request) {
-	workspaceID := workspaceIDFromURL(r, "id")
-	requester, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-
-	memberID := chi.URLParam(r, "memberId")
-	memberUUID, ok := parseUUIDOrBadRequest(w, memberID, "member id")
-	if !ok {
-		return
-	}
-	target, err := h.Queries.GetMember(r.Context(), memberUUID)
-	if err != nil || uuidToString(target.WorkspaceID) != uuidToString(requester.WorkspaceID) {
-		writeError(w, http.StatusNotFound, "member not found")
-		return
-	}
-
-	if target.Role == "owner" && requester.Role != "owner" {
-		writeError(w, http.StatusForbidden, "insufficient permissions")
-		return
-	}
-
-	if target.Role == "owner" {
-		members, err := h.Queries.ListMembers(r.Context(), target.WorkspaceID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to delete member")
-			return
-		}
-		if countOwners(members) <= 1 {
-			writeError(w, http.StatusBadRequest, "workspace must have at least one owner")
-			return
-		}
-	}
-
-	requesterUserID := requestUserID(r)
-	result, err := h.revokeAndRemoveMember(r.Context(), target.WorkspaceID, target.UserID, target.ID, parseUUID(requesterUserID))
-	if errors.Is(err, errLastOwner) {
-		writeError(w, http.StatusBadRequest, errLastOwner.Error())
-		return
-	}
-	if err != nil {
-		slog.Warn("delete member failed", append(logger.RequestAttrs(r), "error", err, "member_id", memberID, "workspace_id", workspaceID)...)
-		writeError(w, http.StatusInternalServerError, "failed to delete member")
-		return
-	}
-	h.Hub.DisconnectMember(uuidToString(target.WorkspaceID), uuidToString(target.UserID), uuidToString(target.ID))
-	h.settleMemberCapacityRelease(r.Context(), uuid.UUID(target.WorkspaceID.Bytes), uuid.UUID(target.ID.Bytes))
-
-	h.MembershipCache.Invalidate(r.Context(), uuidToString(target.UserID), workspaceID)
-
-	wsIDStr := uuidToString(requester.WorkspaceID)
-	logRevocation(result, wsIDStr, uuidToString(target.UserID))
-	h.publishRevocation(r.Context(), result, wsIDStr, "member", requesterUserID)
-
-	slog.Info("member removed", append(logger.RequestAttrs(r), "member_id", uuidToString(target.ID), "workspace_id", workspaceID, "user_id", uuidToString(target.UserID))...)
-	h.publish(protocol.EventMemberRemoved, wsIDStr, "member", requesterUserID, map[string]any{
-		"member_id":    uuidToString(target.ID),
-		"workspace_id": wsIDStr,
-		"user_id":      uuidToString(target.UserID),
-	})
-	h.notifyDaemonWorkspacesChanged(uuidToString(target.UserID))
-
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (h *Handler) LeaveWorkspace(w http.ResponseWriter, r *http.Request) {
-	workspaceID := workspaceIDFromURL(r, "id")
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-
-	if member.Role == "owner" {
-		members, err := h.Queries.ListMembers(r.Context(), member.WorkspaceID)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to leave workspace")
-			return
-		}
-		if countOwners(members) <= 1 {
-			writeError(w, http.StatusBadRequest, "workspace must have at least one owner")
-			return
-		}
-	}
-
-	result, err := h.revokeAndRemoveMember(r.Context(), member.WorkspaceID, member.UserID, member.ID, member.UserID)
-	if errors.Is(err, errLastOwner) {
-		writeError(w, http.StatusBadRequest, errLastOwner.Error())
-		return
-	}
-	if err != nil {
-		slog.Warn("leave workspace failed", append(logger.RequestAttrs(r), "error", err, "workspace_id", workspaceID)...)
-		writeError(w, http.StatusInternalServerError, "failed to leave workspace")
-		return
-	}
-	h.Hub.DisconnectMember(uuidToString(member.WorkspaceID), uuidToString(member.UserID), uuidToString(member.ID))
-	h.settleMemberCapacityRelease(r.Context(), uuid.UUID(member.WorkspaceID.Bytes), uuid.UUID(member.ID.Bytes))
-
-	h.MembershipCache.Invalidate(r.Context(), uuidToString(member.UserID), workspaceID)
-
-	userID := requestUserID(r)
-	logRevocation(result, workspaceID, uuidToString(member.UserID))
-	h.publishRevocation(r.Context(), result, workspaceID, "member", userID)
-
-	slog.Info("member removed", append(logger.RequestAttrs(r), "member_id", uuidToString(member.ID), "workspace_id", workspaceID, "user_id", uuidToString(member.UserID))...)
-	h.publish(protocol.EventMemberRemoved, workspaceID, "member", userID, map[string]any{
-		"member_id":    uuidToString(member.ID),
-		"workspace_id": workspaceID,
-		"user_id":      uuidToString(member.UserID),
-	})
-	h.notifyDaemonWorkspacesChanged(uuidToString(member.UserID))
-
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // workspaceDeleteLockTimeout bounds every lock wait while a workspace is
@@ -1444,8 +856,13 @@ func (h *Handler) purgeWorkspaceIssueFeed(ctx context.Context, workspaceID pgtyp
 	return nil
 }
 
-// workspaceDeleteSubscriptionActiveCode is the error code of a delete refused
-// because the workspace still has a subscription that will renew.
+func cloudRequestID(r *http.Request) string {
+	if id := r.Header.Get("X-Request-ID"); id != "" {
+		return id
+	}
+	return chimw.GetReqID(r.Context())
+}
+
 const workspaceDeleteSubscriptionActiveCode = "workspace_subscription_active"
 
 // cloudSubscriptionDeleteGate is the part of Cloud's subscription summary that
@@ -1628,10 +1045,7 @@ func (h *Handler) deleteWorkspaceData(ctx context.Context, wsID pgtype.UUID, act
 // deleteWorkspaceDataTimed deletes a workspace: the bulk purge, the teardown
 // transaction and the post-commit side effects (runtime invalidation, stored
 // object purge, the workspace:deleted event and daemon refreshes).
-// DeleteWorkspace and account deletion (MUL-10578), which removes the
-// workspaces nobody else belongs to, share it; access and subscription checks
-// stay with the callers. actorUserID is who the workspace:deleted event is
-// attributed to.
+// The workspace:deleted event is attributed to actorUserID.
 func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID, actorUserID string) (workspaceDeleteTimings, error) {
 	var timings workspaceDeleteTimings
 	workspaceID := uuidToString(wsID)
@@ -1738,27 +1152,6 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 		{
 			name: "prepare relationship graph",
 			run:  func() error { return qtx.PrepareWorkspaceDeletionLinks(ctx, wsID) },
-		},
-		{
-			// These FK-free intents deliberately survive the transaction so the
-			// worker can release every invitation/member seat after local rows
-			// disappear. Skipped for self-hosted/unmanaged deployments.
-			name: "prepare seat capacity release",
-			run: func() error {
-				if !h.seatCapacityEnabled() {
-					return nil
-				}
-				if err := qtx.DeleteSeatCapacityConfirmIntentsForWorkspaceDeletion(ctx, wsID); err != nil {
-					return err
-				}
-				if err := qtx.PrepareSeatCapacityOperationReleasesForWorkspaceDeletion(ctx, wsID); err != nil {
-					return err
-				}
-				if err := qtx.PrepareSeatCapacityInvitationReleasesForWorkspaceDeletion(ctx, wsID); err != nil {
-					return err
-				}
-				return qtx.PrepareSeatCapacityMemberReleasesForWorkspaceDeletion(ctx, wsID)
-			},
 		},
 		{
 			name: "delete chat supplements",

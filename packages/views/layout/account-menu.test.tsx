@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_APPEARANCE, useAppearanceStore, useInstalledThemesStore } from "@multica/core/appearance";
+import { DEFAULT_APPEARANCE, useAppearanceStore } from "@multica/core/appearance";
 import { renderWithI18n } from "../test/i18n";
 import { AccountMenu } from "./account-menu";
 
@@ -37,7 +37,6 @@ vi.mock("@multica/core/paths", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@multica/core/paths")>();
   return { ...actual, useWorkspacePaths: () => actual.paths.workspace("acme") };
 });
-vi.mock("../auth", () => ({ useLogout: () => vi.fn() }));
 vi.mock("../common/use-language-switch", () => ({
   useLanguageSwitch: () => ({
     currentLocale: "en",
@@ -55,7 +54,6 @@ function openThemeMenu() {
 beforeEach(() => {
   theme.current = "light";
   useAppearanceStore.setState(DEFAULT_APPEARANCE);
-  useInstalledThemesStore.setState({ themes: [], folders: {}, fromStore: {} });
 });
 
 afterEach(() => {
@@ -69,24 +67,10 @@ describe("AccountMenu theme submenu", () => {
     renderWithI18n(<AccountMenu />);
     fireEvent.click(screen.getByRole("button", { name: "Account" }));
 
+    expect(screen.queryByRole("menuitem", { name: "Sign out" })).toBeNull();
     expect(screen.getByRole("menuitem", { name: /Theme/ })).toHaveTextContent("Dark·GitHub");
   });
 
-  it("truncates a long installed theme name instead of the row label", () => {
-    const name = "A very long community theme name, forty!";
-    useInstalledThemesStore.setState({
-      themes: [{ apiVersion: 1, id: "long", name, css: "" }],
-      folders: {},
-      fromStore: {},
-    });
-    useAppearanceStore.setState({ theme: "long" });
-    renderWithI18n(<AccountMenu />);
-    fireEvent.click(screen.getByRole("button", { name: "Account" }));
-
-    const row = screen.getByRole("menuitem", { name: /Theme/ });
-    expect(within(row).getByText("Theme")).toHaveClass("shrink-0");
-    expect(within(row).getByText(name)).toHaveClass("truncate");
-  });
 
   it("switches the colour theme and keeps the menu open to compare", async () => {
     openThemeMenu();

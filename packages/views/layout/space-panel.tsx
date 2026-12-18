@@ -12,20 +12,13 @@ import { useSidebar } from "@multica/ui/components/ui/sidebar";
 import { useAppShell } from "./app-shell-context";
 import { PanelResizeHandle } from "./panel-resize-handle";
 import { AutopilotsPanel } from "./panels/autopilots-panel";
-import { GuestWorkPanel } from "./panels/guest-work-panel";
 import { ChatPeek } from "./panels/list-space-peeks";
 import { LIST_COLUMN_WIDTH_CLASS, NAV_COLUMN_MOTION_CLASS, NAV_PEEK_CLASS } from "./rail-styles";
 import { TeamPanel } from "./panels/team-panel";
 import { KeptRowsRelease, WorkPanel } from "./panels/work-panel";
 
-/** A guest (MUL-9420) sees its own Work panel: only what is shared with it. */
-function WorkSpacePanel() {
-  const guest = useIsGuest(useCurrentWorkspace()?.id);
-  return guest ? <GuestWorkPanel /> : <WorkPanel />;
-}
-
 const PANELS: Partial<Record<AppSpaceId, () => React.ReactNode>> = {
-  work: WorkSpacePanel,
+  work: WorkPanel,
   docs: DocTree,
   team: TeamPanel,
   autopilots: AutopilotsPanel,
@@ -104,6 +97,7 @@ export function SpacePanel() {
   const { open, isCompact } = useSidebar();
   const reduceMotion = useReducedMotion();
   const panelRef = useRef<HTMLElement>(null);
+  const restricted = useIsGuest(useCurrentWorkspace()?.id);
   useEffect(() => {
     // Public state hook for themes (docs/theming.md).
     const root = document.documentElement;
@@ -111,7 +105,7 @@ export function SpacePanel() {
     return () => root.classList.remove("is-sidebar-collapsed");
   }, [open]);
   if (!shell) return null;
-  if (isCompact) return <KeptRowsRelease />;
+  if (isCompact || restricted) return <KeptRowsRelease />;
 
   const { space, hasPanel, peekSpace, navCollapsed } = shell;
   // The current space's own list column floats itself (`ListColumn`).

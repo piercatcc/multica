@@ -7,8 +7,8 @@ import { Skeleton } from "@multica/ui/components/ui/skeleton";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { appCatalogOptions, appsOverviewOptions } from "@multica/core/connected-apps";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
-import { useComposioAvailable } from "../../common/use-composio-available";
+import { AppLogo } from "../../common/app-logo";
+import { useConnectedAppsAvailable } from "../../common/use-connected-apps-available";
 import { CollectionPageState } from "../../layout/collection-page";
 import { OBJECT_PAGE_BODY, ObjectIdentity, ObjectPage } from "../../layout/object-page";
 import { useT } from "../../i18n";
@@ -27,7 +27,7 @@ export function AppDetailPage({ toolkitSlug }: { toolkitSlug: string }) {
   const { t: tl } = useT("layout");
   const wsId = useWorkspaceId();
   const paths = useWorkspacePaths();
-  const available = useComposioAvailable();
+  const available = useConnectedAppsAvailable();
   const overview = useQuery({ ...appsOverviewOptions(wsId), enabled: available });
   const catalog = useQuery({ ...appCatalogOptions(wsId), enabled: available });
   const categoryLabel = useAppCategoryLabel();
@@ -80,10 +80,10 @@ export function AppDetailPage({ toolkitSlug }: { toolkitSlug: string }) {
       <div className={`${OBJECT_PAGE_BODY} space-y-8`}>
         <ObjectIdentity
           media={
-            <ComposioToolkitLogo
+            <AppLogo
               slug={toolkitSlug}
               name={name}
-              fallbackLogo={entry?.logo}
+              logo={entry?.logo}
               className="size-12 rounded-xl"
             />
           }

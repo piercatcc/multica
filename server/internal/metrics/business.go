@@ -74,16 +74,6 @@ type BusinessMetrics struct {
 	runtimeGCDeleted               prometheus.Counter
 	runtimeGCFailed                prometheus.Counter
 	runtimeGCSkipped               *prometheus.CounterVec
-	entitlementConfigError         prometheus.Counter
-	entitlementCache               *prometheus.CounterVec
-	entitlementRefresh             *prometheus.CounterVec
-	entitlementRefreshDuration     *prometheus.HistogramVec
-	entitlementDecision            *prometheus.CounterVec
-	entitlementVersionRegression   prometheus.Counter
-	autopilotQuotaDecision         *prometheus.CounterVec
-	storageQuotaSum                *prometheus.CounterVec
-	storageQuotaSumDuration        *prometheus.HistogramVec
-	storageQuotaDecision           *prometheus.CounterVec
 	apiRateLimitDecision           *prometheus.CounterVec
 
 	// agentRuntimeLookup counts logical agent_runtime lookups by product
@@ -298,46 +288,6 @@ func NewBusinessMetrics() *BusinessMetrics {
 			Name:      "skipped_total",
 			Help:      "Total runtime garbage-collection candidates safely skipped by reason.",
 		}, metricLabels("multica_runtime_gc_skipped_total")),
-		entitlementConfigError: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "config_error_total",
-			Help: "Total startup failures caused by a malformed Multica Cloud URL for entitlement policy.",
-		}),
-		entitlementCache: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "cache_total",
-			Help: "Total entitlement cache outcomes.",
-		}, metricLabels("multica_entitlement_cache_total")),
-		entitlementRefresh: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "refresh_total",
-			Help: "Total entitlement refresh outcomes.",
-		}, metricLabels("multica_entitlement_refresh_total")),
-		entitlementRefreshDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "refresh_duration_seconds",
-			Help: "Duration of entitlement refreshes.", Buckets: chatClaimResumeQueryDurationBuckets,
-		}, metricLabels("multica_entitlement_refresh_duration_seconds")),
-		entitlementDecision: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "decision_total",
-			Help: "Total entitlement decisions by bounded gate, action, and reason.",
-		}, metricLabels("multica_entitlement_decision_total")),
-		entitlementVersionRegression: prometheus.NewCounter(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "entitlement", Name: "version_regression_total",
-			Help: "Total rejected entitlement subscription-version regressions.",
-		}),
-		autopilotQuotaDecision: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "autopilot_quota", Name: "decision_total",
-			Help: "Total autopilot quota admission outcomes.",
-		}, metricLabels("multica_autopilot_quota_decision_total")),
-		storageQuotaSum: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "storage_quota", Name: "sum_total",
-			Help: "Total attachment storage usage sums by source and result (ok, timeout, error).",
-		}, metricLabels("multica_storage_quota_sum_total")),
-		storageQuotaSumDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Namespace: "multica", Subsystem: "storage_quota", Name: "sum_duration_seconds",
-			Help: "Duration of attachment storage usage sums.", Buckets: chatClaimResumeQueryDurationBuckets,
-		}, metricLabels("multica_storage_quota_sum_duration_seconds")),
-		storageQuotaDecision: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Namespace: "multica", Subsystem: "storage_quota", Name: "decision_total",
-			Help: "Total attachment storage limit outcomes.",
-		}, metricLabels("multica_storage_quota_decision_total")),
 		apiRateLimitDecision: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "api_rate_limit", Name: "decision_total",
 			Help: "Total API rate limit decisions by caller class and decision.",
@@ -438,16 +388,6 @@ func (m *BusinessMetrics) Collectors() []prometheus.Collector {
 		m.runtimeGCDeleted,
 		m.runtimeGCFailed,
 		m.runtimeGCSkipped,
-		m.entitlementConfigError,
-		m.entitlementCache,
-		m.entitlementRefresh,
-		m.entitlementRefreshDuration,
-		m.entitlementDecision,
-		m.entitlementVersionRegression,
-		m.autopilotQuotaDecision,
-		m.storageQuotaSum,
-		m.storageQuotaSumDuration,
-		m.storageQuotaDecision,
 		m.apiRateLimitDecision,
 		m.agentRuntimeLookup,
 		m.issueMetadataMutation,
@@ -623,36 +563,8 @@ func (m *BusinessMetrics) RecordDaemonHTTPHeartbeat(reason string, runtimes int)
 	m.daemonHTTPHeartbeatRuntimes.WithLabelValues(daemonHTTPHeartbeatReasonLabel(reason)).Observe(float64(runtimes))
 }
 
-func (m *BusinessMetrics) RecordEntitlementConfigError() {
-	if m != nil {
-		m.entitlementConfigError.Inc()
-	}
-}
-
-func (m *BusinessMetrics) RecordEntitlementCache(outcome string) {
-	if m != nil {
-		m.entitlementCache.WithLabelValues(outcome).Inc()
-	}
-}
-
-func (m *BusinessMetrics) RecordEntitlementRefresh(outcome string, seconds float64) {
-	if m == nil {
-		return
-	}
-	m.entitlementRefresh.WithLabelValues(outcome).Inc()
-	m.entitlementRefreshDuration.WithLabelValues(outcome).Observe(seconds)
-}
-
-func (m *BusinessMetrics) RecordEntitlementDecision(gate, action, reason string) {
-	if m != nil {
-		m.entitlementDecision.WithLabelValues(gate, action, reason).Inc()
-	}
-}
-
 // RecordClaimDecision counts one claim-path decision. Labels are normalized
 // upstream by the single funnel in internal/service/task_claim_decision.go;
-// this method deliberately does not re-normalize (same contract as
-// RecordEntitlementDecision).
 func (m *BusinessMetrics) RecordClaimDecision(claimPath, outcome, reason string) {
 	if m == nil {
 		return
@@ -677,67 +589,6 @@ func (m *BusinessMetrics) RecordAgentRuntimeLookup(source, result string) {
 		NormalizeAgentRuntimeLookupSource(source),
 		NormalizeAgentRuntimeLookupResult(result),
 	).Inc()
-}
-
-func (m *BusinessMetrics) RecordEntitlementVersionRegression() {
-	if m != nil {
-		m.entitlementVersionRegression.Inc()
-	}
-}
-
-func (m *BusinessMetrics) RecordAutopilotQuotaDecision(action, source, result string) {
-	if m == nil {
-		return
-	}
-	switch source {
-	case "schedule", "webhook", "manual", "api":
-	default:
-		source = "other"
-	}
-	m.autopilotQuotaDecision.WithLabelValues(action, source, result).Inc()
-}
-
-func normalizeStorageQuotaSource(source string) string {
-	switch source {
-	case "upload", "sub_issue", "channel", "usage":
-		return source
-	default:
-		return "other"
-	}
-}
-
-// RecordStorageQuotaSum records one attachment storage usage sum.
-func (m *BusinessMetrics) RecordStorageQuotaSum(source, result string, durationSeconds float64) {
-	if m == nil {
-		return
-	}
-	switch result {
-	case "ok", "timeout", "error":
-	default:
-		result = "error"
-	}
-	source = normalizeStorageQuotaSource(source)
-	m.storageQuotaSum.WithLabelValues(source, result).Inc()
-	m.storageQuotaSumDuration.WithLabelValues(source).Observe(durationSeconds)
-}
-
-// RecordStorageQuotaDecision records one storage limit outcome: admitted,
-// observed, rejected, or fail_open.
-func (m *BusinessMetrics) RecordStorageQuotaDecision(action, source, result string) {
-	if m == nil {
-		return
-	}
-	switch action {
-	case "observe", "enforce":
-	default:
-		action = "other"
-	}
-	switch result {
-	case "admitted", "observed", "rejected", "fail_open":
-	default:
-		result = "other"
-	}
-	m.storageQuotaDecision.WithLabelValues(action, normalizeStorageQuotaSource(source), result).Inc()
 }
 
 // RecordAPIRateLimitDecision records one API rate limit decision: allow,

@@ -5,7 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { prefetchChatSession, sortChatSessions } from "@multica/core/chat/queries";
 import { chatAppRequestsOptions } from "@multica/core/connected-apps";
 import { useFeatureEnabled } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import type { ChatSession } from "@multica/core/types";
 
 /** Sessions warmed when idle and nothing is selected yet. */
@@ -80,7 +80,7 @@ export function useChatSessionPrefetch({
   isActive?: boolean;
 }) {
   const qc = useQueryClient();
-  const appRequestsEnabled = useFeatureEnabled(COMPOSIO_MCP_APPS_FLAG, false);
+  const appRequestsEnabled = useFeatureEnabled(CONNECTED_APPS_FLAG, false);
 
   const prefetchSession = useCallback(
     (sessionId: string) => {

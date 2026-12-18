@@ -20,7 +20,7 @@ import (
 //
 // chat_in_thread stays Slack-only and is asserted as such: it selects between
 // `multica chat history` and `multica chat thread`, and both endpoints are
-// hardwired to h.SlackHistory (chat_history.go). There is no Feishu reader, so
+// hardwired to h.ChannelHistory (chat_history.go). There is no Feishu reader, so
 // the flag has nothing to select between and must not imply one exists.
 
 // seedChannelBinding binds sessionID to a group room on an IM channel of

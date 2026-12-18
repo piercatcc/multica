@@ -1,7 +1,6 @@
 import type {
   Agent,
   Comment,
-  Member,
   MemberRole,
   RuntimeDevice,
   Skill,
@@ -209,14 +208,6 @@ export function canUpdateWorkspaceSettings(ctx: PermissionContext): Decision {
   );
 }
 
-export function canDeleteWorkspace(ctx: PermissionContext): Decision {
-  if (ctx.role === "owner") return ALLOW;
-  return deny(
-    "not_owner_role",
-    "Only the workspace owner can delete this workspace.",
-  );
-}
-
 /**
  * Clear a finished run's log. Mirrors `PurgeTaskTranscript`
  * (`server/internal/handler/task_transcript_purge.go`): owners and admins only.
@@ -227,46 +218,4 @@ export function canPurgeRunLog(ctx: PermissionContext): Decision {
     "not_admin_role",
     "Only workspace owners and admins can clear a run's log.",
   );
-}
-
-export function canManageMembers(ctx: PermissionContext): Decision {
-  if (isAdminLike(ctx.role)) return ALLOW;
-  return deny(
-    "not_admin_role",
-    "Only workspace owners and admins can manage members.",
-  );
-}
-
-/**
- * Encodes the role-change matrix from `workspace.go:458-530`:
- *   - admins cannot touch the owner role (neither demote owners nor promote)
- *   - the last owner cannot be demoted
- *   - non-managers cannot change roles at all
- *
- * `ownerCount` is the number of workspace members currently with role=owner.
- * Caller derives it locally from the cached member list.
- */
-export function canChangeMemberRole(
-  target: Pick<Member, "role">,
-  ownerCount: number,
-  ctx: PermissionContext,
-): Decision {
-  const manage = canManageMembers(ctx);
-  if (!manage.allowed) return manage;
-
-  if (target.role === "owner") {
-    if (ctx.role !== "owner") {
-      return deny(
-        "not_owner_role",
-        "Only the workspace owner can change another owner's role.",
-      );
-    }
-    if (ownerCount <= 1) {
-      return deny(
-        "last_owner",
-        "Promote another member to owner first — a workspace must keep at least one owner.",
-      );
-    }
-  }
-  return ALLOW;
 }

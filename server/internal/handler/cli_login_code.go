@@ -183,7 +183,7 @@ func (h *Handler) ExchangeCLILoginCode(w http.ResponseWriter, r *http.Request) {
 	// The same gate as every other sign-in: an email taken off the access
 	// allowlist after the code was minted cannot finish the login.
 	if !auth.IsEmailAccessAllowed(user.Email) {
-		writeError(w, http.StatusForbidden, ErrEmailNotAllowed.Error())
+		writeError(w, http.StatusForbidden, auth.AccessNotAllowedError)
 		return
 	}
 

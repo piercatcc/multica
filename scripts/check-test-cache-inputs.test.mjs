@@ -125,9 +125,6 @@ test("a declared input must also start the CI job that runs the tests", (t) => {
   ciPaths({ frontend: ["apps/web/**", "packages/**", "docs/theming.md"], docs: ["apps/docs/**"] });
   passes("the frontend group now starts the job");
 
-  write("apps/docs/lib/probe.test.ts", 'readFileSync(join(__dirname, "../../../README.md"));\n');
-  inputs("apps/docs", ["$TURBO_ROOT$/README.md"]);
-  failsNaming(['"docs" group', "README.md"], "docs tests run under the docs group");
 });
 
 test("globs follow turbo and ci-paths semantics", () => {
@@ -145,7 +142,7 @@ test("globs follow turbo and ci-paths semantics", () => {
 
 test("a single-level wildcard does not declare the directories below it", () => {
   const manifests = ["apps/*/package.json", "packages/*/package.json"];
-  for (const path of ["apps/mobile/src", "apps/desktop/src/renderer", "packages/ee/project-folders/locales"]) {
+  for (const path of ["apps/desktop/src/renderer", "packages/ee/project-folders/locales"]) {
     assert.ok(!covers(manifests, { path, kind: "dir" }), path);
   }
   assert.ok(covers(manifests, { path: "apps", kind: "dir" }), "the manifests are read from under apps/");

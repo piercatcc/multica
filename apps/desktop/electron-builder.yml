@@ -5,6 +5,7 @@ directories:
 files:
   - "!**/.vscode/*"
   - "!src/*"
+  - "!resources/voice-engine/**"
   - "!electron.vite.config.*"
   - "!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}"
   - "!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}"
@@ -29,26 +30,17 @@ extraResources:
     to: LICENSE
   - from: ../../NOTICE
     to: NOTICE
-  - from: ../../packages/ee/LICENSE
-    to: packages/ee/LICENSE
 protocols:
   - name: Multica
     schemes:
       - multica
 asarUnpack:
   - resources/**
-# Publishes `minimumSystemVersion` (Darwin kernel floor) into latest-mac.yml /
-# latest-x64-mac.yml so installed macOS 12 clients skip updates they cannot
-# launch. See scripts/mac-update-floor.cjs for why this can't be plain config.
-beforePack: ./scripts/mac-update-floor.cjs
 afterSign: ./scripts/verify-mac-release.mjs
 mac:
   # Electron 44 requires macOS 13 Ventura; declare it on every mac bundle.
   minimumSystemVersion: "13.0.0"
   entitlementsInherit: build/entitlements.mac.plist
-  extendInfo:
-    # Shown in the macOS prompt the first time voice input opens the mic.
-    NSMicrophoneUsageDescription: Multica uses the microphone for voice input when you dictate into chat or comments.
   target:
     - dmg
     - zip
@@ -133,14 +125,4 @@ win:
   target:
     - nsis
   artifactName: multica-desktop-${version}-windows-${arch}.${ext}
-publish:
-  provider: github
-  owner: multica-ai
-  repo: multica
-  # Align with our CLI release flow which pre-creates a *published* GitHub
-  # Release via `gh release create`. The electron-builder default of
-  # `releaseType: draft` conflicts with `existingType=release` and causes
-  # uploads of the DMG/ZIP/blockmaps/latest-mac.yml to be silently skipped,
-  # which breaks electron-updater auto-update on installed clients.
-  releaseType: release
 npmRebuild: false

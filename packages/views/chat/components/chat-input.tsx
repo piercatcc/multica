@@ -2,9 +2,6 @@
 
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { useReducedMotion } from "@multica/core/appearance";
-import { UI_EASE_IN, UI_EASE_OUT, UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { Scan, TriangleAlert, X } from "@multica/ui/icons";
 import { IconButton } from "@multica/ui/components/common/icon-button";
 import { toast } from "sonner";
@@ -36,17 +33,7 @@ import { escapeMarkdownLabel } from "../../editor/utils/escape-markdown-label";
 import type { AgentSkillSummary, Attachment, Project } from "@multica/core/types";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { ClearablePillButton } from "../../common/pill-button";
-import { StorageLimitNotice } from "../../billing/storage-limit-notice";
 import { useT } from "../../i18n";
-import {
-  useComposerVoice,
-  VoiceErrorRow,
-  VoiceHud,
-  VoiceMicButton,
-  VoiceSetupDialog,
-  VoiceStrip,
-  type ComposerVoice,
-} from "../../voice";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
 import { composeAnnotatedReply, EMPTY_REPLY_ANNOTATIONS, hasReplyIntent } from "@multica/core/drafts/reply-annotation";
 import { ReplyAnnotations } from "../../issues/components/reply-annotations";
@@ -182,8 +169,6 @@ interface ChatInputProps {
    */
   draftKeyOverride?: string;
   editorKeyOverride?: string;
-  /** Mounted but not shown (the closed floating window): voice input is off. */
-  hidden?: boolean;
   /** Saved quotes from this session's replies, sent ahead of the typed text. */
   annotations?: Pick<ChatAnnotations, "draftKey" | "composer" | "editAnnotation">;
 }
@@ -224,7 +209,6 @@ export function ChatInput({
   focusRequest,
   draftKeyOverride,
   editorKeyOverride,
-  hidden = false,
   annotations: annotationSlot,
 }: ChatInputProps) {
   const { t } = useT("chat");
@@ -235,7 +219,6 @@ export function ChatInput({
   const editorAreaRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLDivElement>(null);
   const activeSessionId = useChatStore((s) => s.activeSessionId);
-  const selectedAgentId = useChatStore((s) => s.selectedAgentId);
   // Two keys with deliberately different concerns:
   //
   // `draftKey` — zustand storage key. Scopes the in-progress draft per session
@@ -419,8 +402,6 @@ export function ChatInput({
     attachments: draftAttachments,
     handleUpload,
     gate,
-    storageRefusal,
-    dismissStorageRefusal,
   } = useCoordinatedUploads(uploadBinding, storeUploads, {}, uploadGate, editorRef, {
     resolveUploadTarget: () => makeUploadBinding(editorDraftKeyRef.current),
     liveRegistryKey: `chat:${loadedDraftKey}`,
@@ -815,16 +796,6 @@ export function ChatInput({
   // Attachments ride the running turn (the server inlines their references);
   // a member's skill capsule still needs its own turn.
   const willSteer = canSteerWhileRunning && !inputDraft.includes("](slash://skill/");
-  const voice = useComposerVoice({
-    insert: (text) => editorRef.current?.insertText(text) ?? false,
-    submit: canSubmitNow ? () => void submit() : undefined,
-    // The editor is shared across sessions and agents; a switch must not
-    // carry a transcript (or its send) over to the new conversation.
-    scope: draftKeyOverride ?? `${draftKey}:${selectedAgentId ?? ""}`,
-    hidden,
-    disabled: !!disabled || !!noAgent,
-  });
-
   return (
     <>
     {annotationSlot?.composer?.render(canSubmitNow ? {
@@ -876,8 +847,6 @@ export function ChatInput({
           noAgent && "pointer-events-none opacity-60",
         )}
         aria-disabled={noAgent || undefined}
-        ref={voice.rootRef}
-        onFocusCapture={voice.onFocusCapture}
         onKeyDown={(event) => {
           // Tab is the editor's when it wants it (list indent, the @ and /
           // pickers): those handle the key first and prevent its default.
@@ -998,25 +967,9 @@ export function ChatInput({
             showBubbleMenu
           />
         </div>
-        <VoiceHud voice={voice} />
-        <VoiceSetupDialog voice={voice} />
-        <VoiceErrorRow voice={voice} className="mx-2 mb-1" />
-        {storageRefusal && (
-          <StorageLimitNotice
-            refusal={storageRefusal}
-            onDismiss={dismissStorageRefusal}
-            className="mx-2 mb-1"
-          />
-        )}
-        <ChatInputVoiceOverlay voice={voice} />
         {(uploadEnabled || projectSelectionEnabled || leftAdornment) && (
           <div
-            aria-hidden={voice.showStrip || undefined}
-            inert={voice.showStrip}
-            className={cn(
-              "absolute bottom-1.5 left-1.5 flex items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
-              voice.showStrip && "pointer-events-none opacity-0",
-            )}
+            className="absolute bottom-1.5 left-1.5 flex items-center gap-1"
           >
             {(uploadEnabled || projectSelectionEnabled) && (
               <ChatAddMenu
@@ -1033,14 +986,8 @@ export function ChatInput({
           </div>
         )}
         <div
-          aria-hidden={voice.showStrip || undefined}
-          inert={voice.showStrip}
-          className={cn(
-            "absolute bottom-1 right-1.5 flex items-center gap-1 transition-opacity duration-150 motion-reduce:transition-none",
-            voice.showStrip && "pointer-events-none opacity-0",
-          )}
+          className="absolute bottom-1 right-1.5 flex items-center gap-1"
         >
-          <VoiceMicButton voice={voice} />
           {pageContext && (
             <IconButton
               type="button"
@@ -1096,30 +1043,5 @@ export function ChatInput({
       </div>
     </div>
     </>
-  );
-}
-
-function ChatInputVoiceOverlay({ voice }: { voice: ComposerVoice }) {
-  const reduceMotion = useReducedMotion();
-  return (
-    <AnimatePresence initial={false}>
-      {voice.showStrip && (
-        <motion.div
-          key="voice-strip"
-          initial={reduceMotion ? false : { opacity: 0 }}
-          animate={{
-            opacity: 1,
-            transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.fast, ease: UI_EASE_OUT },
-          }}
-          exit={{
-            opacity: 0,
-            transition: { duration: reduceMotion ? 0 : UI_MOTION_DURATION.micro, ease: UI_EASE_IN },
-          }}
-          className="absolute inset-x-1.5 bottom-1 flex items-center"
-        >
-          <VoiceStrip voice={voice} />
-        </motion.div>
-      )}
-    </AnimatePresence>
   );
 }

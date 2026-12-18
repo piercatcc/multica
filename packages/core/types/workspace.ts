@@ -22,7 +22,6 @@ export interface Workspace {
   avatar_url: string | null;
   created_at: string;
   updated_at: string;
-  pinned_at?: string | null;
 }
 
 /**
@@ -64,14 +63,6 @@ export interface User {
   name: string;
   email: string;
   avatar_url: string | null;
-  onboarded_at: string | null;
-  /**
-   * JSONB payload from the server. Typed as `unknown` here so this module
-   * stays independent of the questionnaire shape — the onboarding views
-   * cast into `Partial<QuestionnaireAnswers>` when reading. Server always
-   * returns an object (defaults to `{}`), never null.
-   */
-  onboarding_questionnaire: Record<string, unknown>;
   /** Preferred UI language. null means "follow client/system". */
   language: string | null;
   /**
@@ -91,19 +82,6 @@ export interface User {
   git_name?: string | null;
   /** Explicit Git co-author email override (never falls back to login email). */
   git_email?: string | null;
-  /**
-   * Newest release whose What's new highlights the user has dismissed.
-   * null = never dismissed; undefined = the server predates read tracking,
-   * so the client must not auto-open the card (it would reappear forever).
-   */
-  whats_new_seen_version?: string | null;
-  /**
-   * "Star us on GitHub" prompt bookkeeping. An undefined count means the
-   * server predates it, so the client must never show the prompt.
-   */
-  star_prompt_shown_count?: number;
-  star_prompt_last_shown_at?: string | null;
-  star_prompt_starred_at?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -119,44 +97,4 @@ export interface MemberWithUser {
   avatar_url: string | null;
   /** The projects a guest can access. Absent for every other role. */
   project_ids?: string[];
-}
-
-export interface Invitation {
-  id: string;
-  workspace_id: string;
-  inviter_id: string;
-  invitee_email: string;
-  invitee_user_id: string | null;
-  role: MemberRole;
-  status: "pending" | "accepted" | "declined" | "expired";
-  created_at: string;
-  updated_at: string;
-  expires_at: string;
-  inviter_name?: string;
-  inviter_email?: string;
-  workspace_name?: string;
-  /** The projects a guest invitation grants. */
-  project_ids?: string[];
-}
-
-export interface ShareLink {
-  id: string;
-  workspace_id: string;
-  code: string;
-  created_by: string;
-  role: MemberRole;
-  expires_at: string | null;
-  max_uses: number | null;
-  use_count: number;
-  is_active: boolean;
-  created_at: string;
-  creator_name?: string;
-  creator_email?: string;
-}
-
-export interface ShareLinkInfo {
-  workspace_name: string;
-  workspace_slug: string;
-  creator_name?: string;
-  role: MemberRole;
 }

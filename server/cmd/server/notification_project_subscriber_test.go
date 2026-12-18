@@ -197,7 +197,7 @@ func TestNotification_ProjectSubscriber_LeaveOneIssue(t *testing.T) {
 	leftIssueID := createProjectIssue(t, projectID)
 	otherIssueID := createProjectIssue(t, projectID)
 
-	requestAs(t, watcherID, watcherEmail, http.MethodPut, "/api/projects/"+projectID+"/subscription")
+	addProjectSubscribers(t, projectID, watcherID)
 	requestAs(t, watcherID, watcherEmail, http.MethodPost, "/api/issues/"+leftIssueID+"/unsubscribe")
 
 	publishComment(bus, leftIssueID, commenterID)
@@ -210,8 +210,10 @@ func TestNotification_ProjectSubscriber_LeaveOneIssue(t *testing.T) {
 	}
 
 	// Re-subscribing to the project keeps the per-issue opt-out.
-	requestAs(t, watcherID, watcherEmail, http.MethodDelete, "/api/projects/"+projectID+"/subscription")
-	requestAs(t, watcherID, watcherEmail, http.MethodPut, "/api/projects/"+projectID+"/subscription")
+	if _, err := testPool.Exec(context.Background(), "DELETE FROM project_subscriber WHERE project_id=$1 AND user_id=$2", projectID, watcherID); err != nil {
+		t.Fatal(err)
+	}
+	addProjectSubscribers(t, projectID, watcherID)
 	publishComment(bus, leftIssueID, commenterID)
 	if got := inboxCountForIssue(t, queries, watcherID, leftIssueID); got != 0 {
 		t.Fatalf("left issue inbox items after project re-subscribe = %d, want 0", got)
@@ -220,7 +222,9 @@ func TestNotification_ProjectSubscriber_LeaveOneIssue(t *testing.T) {
 	// An explicit subscribe brings the issue back as its own subscription,
 	// which then outlives the project subscription.
 	requestAs(t, watcherID, watcherEmail, http.MethodPost, "/api/issues/"+leftIssueID+"/subscribe")
-	requestAs(t, watcherID, watcherEmail, http.MethodDelete, "/api/projects/"+projectID+"/subscription")
+	if _, err := testPool.Exec(context.Background(), "DELETE FROM project_subscriber WHERE project_id=$1 AND user_id=$2", projectID, watcherID); err != nil {
+		t.Fatal(err)
+	}
 	publishComment(bus, leftIssueID, commenterID)
 	publishComment(bus, otherIssueID, commenterID)
 	if got := inboxCountForIssue(t, queries, watcherID, leftIssueID); got != 1 {

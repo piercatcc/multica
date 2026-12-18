@@ -11,8 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/util"
-	"github.com/multica-ai/multica/server/pkg/dbid"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
+	"github.com/multica-ai/multica/server/pkg/dbid"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
@@ -367,7 +367,6 @@ func (s *TaskService) ReassignQueuedIssueTask(
 	if result.Coalesced {
 		s.BroadcastTaskCoalesced(ctx, result.Task)
 	} else {
-		s.RecordHumanDelegation(ctx, attr)
 		s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, result.Task)
 	}
 	s.NotifyTaskEnqueued(ctx, result.Task)

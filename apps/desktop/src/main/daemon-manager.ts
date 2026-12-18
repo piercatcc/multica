@@ -39,10 +39,6 @@ import { quitConfirmationOptions, quitFailureOptions } from "./daemon-quit-dialo
 import { getEffectiveDialogLocale } from "./dialog-locale";
 import { getDaemonErrorCopy } from "./daemon-manager-copy";
 import {
-  prepareDaemonForInstall,
-  type DaemonInstallPrep,
-} from "./update-install-gate";
-import {
   deriveProfileName,
   profileArgs,
   profileConfigPath,
@@ -128,15 +124,10 @@ let activeProfile: ActiveProfile | null = null;
 // Recovery is intentionally process-local: it keeps a daemon alive while the
 // Desktop main process is running, but is not an OS service/watchdog.
 let desiredDaemonRunning = false;
-// Non-null while the Windows updater owns daemon shutdown and installation.
-let desiredRunningBeforeUpdateStop: boolean | null = null;
 function currentLanguage(): string {
   return getEffectiveDialogLocale(() => app.getPreferredSystemLanguages()[0] ?? "en");
 }
 
-function updateInProgressResult(): { success: false; error: string } {
-  return { success: false, error: getDaemonErrorCopy(currentLanguage()).updateInProgress };
-}
 let quitting = false;
 // Renderer recreation must not undo a failed-quit cancellation. Keep this
 // process-local until an explicit start/restart, without changing preferences.
@@ -603,7 +594,6 @@ function invalidateActiveProfile(): void {
 }
 
 function setDesiredDaemonRunning(desired: boolean, explicit = false): void {
-  if (desired && desiredRunningBeforeUpdateStop !== null) return;
   if (desired && explicit) autoStartSuppressedAfterQuit = false;
   if (desiredDaemonRunning === desired && !explicit) return;
   desiredDaemonRunning = desired;
@@ -967,8 +957,7 @@ async function ensureRunningDaemonVersionMatches(): Promise<
   const bundled = await getCliBinaryVersion();
   if (
     quitting ||
-    autoStartSuppressedAfterQuit ||
-    desiredRunningBeforeUpdateStop !== null
+    autoStartSuppressedAfterQuit
   ) {
     pendingVersionRestart = true;
     return "deferred";
@@ -1304,7 +1293,6 @@ function scheduleStatusRefresh(): void {
 async function startDaemon(
   recoveryProfile?: ActiveProfile,
 ): Promise<{ success: boolean; error?: string }> {
-  if (desiredRunningBeforeUpdateStop !== null) return updateInProgressResult();
   if (quitting) return { success: false, error: getDaemonErrorCopy(currentLanguage()).appQuitting };
   const bin = await resolveCliBinary();
   if (!bin) return { success: false, error: getDaemonErrorCopy(currentLanguage()).cliNotInstalled };
@@ -1348,7 +1336,6 @@ async function startDaemon(
     return { success: false, error: getDaemonErrorCopy(currentLanguage()).recoverySuperseded };
   }
 
-  if (desiredRunningBeforeUpdateStop !== null) return updateInProgressResult();
   if (quitting) return { success: false, error: getDaemonErrorCopy(currentLanguage()).appQuitting };
   if (recoveryProfile) recoveryPolicy.recordRecoveryAttempt(Date.now());
   currentState = "starting";
@@ -1443,7 +1430,6 @@ async function stopDaemon(
 }
 
 async function restartDaemon(): Promise<{ success: boolean; error?: string }> {
-  if (desiredRunningBeforeUpdateStop !== null) return updateInProgressResult();
   if (quitting) return { success: false, error: getDaemonErrorCopy(currentLanguage()).appQuitting };
   // Same central, live-preflighted guard as stopDaemon: we can neither stop nor
   // start a daemon we don't manage, so don't try (user-switch, reauth,
@@ -1598,7 +1584,7 @@ async function pollOnce(): Promise<void> {
 }
 
 function startPolling(): void {
-  if (quitting || statusPollTimer || desiredRunningBeforeUpdateStop !== null) return;
+  if (quitting || statusPollTimer) return;
   void pollOnce();
   statusPollTimer = setInterval(() => void pollOnce(), POLL_INTERVAL_MS);
 }
@@ -1744,41 +1730,6 @@ function stopLogTail(): void {
   }
 }
 
-export function prepareDaemonForUpdateInstall(options: {
-  interruptActiveTasks: boolean;
-}): Promise<DaemonInstallPrep> {
-  desiredRunningBeforeUpdateStop ??= desiredDaemonRunning;
-  setDesiredDaemonRunning(false);
-  stopPolling();
-  return prepareDaemonForInstall({
-    probe: async () => {
-      const active = await ensureActiveProfile();
-      if (!active) return null;
-      const health = await fetchProfileHealth(active);
-      return {
-        alive: daemonStatusAlive(health?.status),
-        pid: health?.pid,
-        activeTasks: health?.active_task_count ?? 0,
-        externallyManaged: isDaemonExternallyManaged(health?.os, normalizeHostOS(process.platform)),
-      };
-    },
-    stop: async (signal) => {
-      const result = await lifecycleOperations.runForeground(() => stopDaemon({ signal }));
-      if (!result.success) throw new Error(result.error ?? "daemon stop failed");
-    },
-    processExists: daemonProcessExists,
-    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  }, options);
-}
-
-export function resumeDaemonAfterAbortedUpdateInstall(): void {
-  if (desiredRunningBeforeUpdateStop === null) return;
-  const desired = desiredRunningBeforeUpdateStop;
-  desiredRunningBeforeUpdateStop = null;
-  setDesiredDaemonRunning(desired, true);
-  startPolling();
-}
-
 export interface SetupDaemonManagerOptions {
   onStatusChange?: (status: DaemonStatus) => void;
   onPrefsChange?: (prefs: DaemonPrefs) => void;
@@ -1809,21 +1760,15 @@ export function setupDaemonManager(
   onDaemonStatusChange = options.onStatusChange ?? null;
 
   const requestStart = () => {
-    if (desiredRunningBeforeUpdateStop !== null) return Promise.resolve(updateInProgressResult());
     externalDaemonObserved = false;
     setDesiredDaemonRunning(true, true);
     return lifecycleOperations.runForeground(() => startDaemon());
   };
   const requestStop = () => {
-    if (desiredRunningBeforeUpdateStop !== null) {
-      desiredRunningBeforeUpdateStop = false;
-      return Promise.resolve({ success: true });
-    }
     setDesiredDaemonRunning(false, true);
     return lifecycleOperations.runForeground(() => stopDaemon());
   };
   const requestRestart = () => {
-    if (desiredRunningBeforeUpdateStop !== null) return Promise.resolve(updateInProgressResult());
     externalDaemonObserved = false;
     setDesiredDaemonRunning(true, true);
     return lifecycleOperations.runForeground(() => restartDaemon());
@@ -2049,14 +1994,7 @@ export function setupDaemonManager(
     quit: () => { stopLogTail(); app.quit(); },
   });
   app.on("before-quit", (event) => {
-    // The Windows updater registers first and owns its pending or approved quit.
     if (event.defaultPrevented) return;
-    if (desiredRunningBeforeUpdateStop !== null) {
-      setDesiredDaemonRunning(false);
-      stopPolling();
-      stopLogTail();
-      return;
-    }
     handleQuit(event);
   });
 

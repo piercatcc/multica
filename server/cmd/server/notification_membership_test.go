@@ -4,15 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -27,21 +24,8 @@ import (
 func removeNotificationMember(t *testing.T, userID, memberID, method string) {
 	t.Helper()
 	h := &handler.Handler{Queries: db.New(testPool), TxStarter: testPool, Bus: events.New()}
-	r := httptest.NewRequest(http.MethodDelete, "/", nil)
-	actor := testUserID
-	if method == "leave" {
-		actor = userID
-	}
-	r.Header.Set("X-User-ID", actor)
-	ctx := r.Context()
-	route := chi.NewRouteContext()
-	route.URLParams.Add("id", testWorkspaceID)
-	route.URLParams.Add("memberId", memberID)
-	r = r.WithContext(context.WithValue(ctx, chi.RouteCtxKey, route))
-	if method == "leave" {
-		testutil.Call(t, h.LeaveWorkspace, r).Want(http.StatusNoContent)
-	} else {
-		testutil.Call(t, h.DeleteMember, r).Want(http.StatusNoContent)
+	if err := h.RevokeMembership(t.Context(), util.MustParseUUID(testWorkspaceID), util.MustParseUUID(userID), util.MustParseUUID(memberID)); err != nil {
+		t.Fatal(err)
 	}
 	fx := workspaceFixture(t)
 	if n := fx.Count(t, `SELECT count(*) FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, userID); n != 0 {
@@ -51,12 +35,12 @@ func removeNotificationMember(t *testing.T, userID, memberID, method string) {
 
 func TestNotification_CurrentMembership(t *testing.T) {
 	for _, source := range []string{
-		"issue reaction", "comment reaction", "created assignee", "updated assignee", "previous assignee",
+		"created assignee", "updated assignee", "previous assignee",
 		"description mention created", "description mention updated", "comment mention",
 		"description squad created", "description squad updated", "comment squad",
 		"all", "subscriber comment", "subscriber status", "subscriber task failure", "parent subscriber",
 	} {
-		for _, state := range []string{"current", "delete", "leave"} {
+		for _, state := range []string{"current", "leave"} {
 			removed := state != "current"
 			t.Run(source+"/"+state, func(t *testing.T) {
 				fx := workspaceFixture(t)
@@ -82,16 +66,6 @@ func TestNotification_CurrentMembership(t *testing.T) {
 					content = "[@Squad](mention://squad/" + squad + ")"
 				}
 				switch source {
-				case "issue reaction":
-					e.Type = protocol.EventIssueReactionAdded
-					payload["reaction"] = handler.IssueReactionResponse{Emoji: "👍"}
-					payload["creator_type"], payload["creator_id"] = "member", recipient
-					expectedType = "reaction_added"
-				case "comment reaction":
-					e.Type = protocol.EventReactionAdded
-					payload["reaction"] = handler.ReactionResponse{Emoji: "👍"}
-					payload["comment_author_type"], payload["comment_author_id"], payload["comment_id"] = "member", recipient, commentID
-					expectedType = "reaction_added"
 				case "created assignee", "updated assignee", "previous assignee":
 					e.Type = protocol.EventIssueCreated
 					issue.AssigneeType, issue.AssigneeID = &memberType, &recipient
@@ -249,7 +223,7 @@ func (q originLookupFailure) QueryRow(ctx context.Context, sql string, args ...a
 
 func TestNotification_ServiceMembership(t *testing.T) {
 	for _, source := range []string{"quick_create_done", "quick_create_failed", "quick_create_unconfirmed", "children_done"} {
-		for _, state := range []string{"current", "delete", "leave"} {
+		for _, state := range []string{"current", "leave"} {
 			t.Run(source+"/"+state, func(t *testing.T) {
 				ctx := context.Background()
 				fx := workspaceFixture(t)

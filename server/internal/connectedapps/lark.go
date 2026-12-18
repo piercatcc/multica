@@ -17,7 +17,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	composiointeg "github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -1072,7 +1071,7 @@ type LarkAuthPollResult struct {
 // BeginLarkRegister starts Step 2a (RFC 8628 PersonalAgent QR app creation).
 func (s *Service) BeginLarkRegister(ctx context.Context, scope string, workspaceID, ownerID, actorID pgtype.UUID, brand string) (LarkRegisterBeginResult, error) {
 	if s.lark == nil {
-		return LarkRegisterBeginResult{}, composiointeg.ErrToolkitNotSupported
+		return LarkRegisterBeginResult{}, ErrToolkitNotSupported
 	}
 	if scope != ScopePersonal {
 		return LarkRegisterBeginResult{}, ErrLarkScopeUnsupported
@@ -1188,7 +1187,7 @@ func (s *Service) PollLarkRegister(ctx context.Context, scope string, workspaceI
 // Device Flow user authorization.
 func (s *Service) SaveLarkManualApp(ctx context.Context, scope string, workspaceID, ownerID, actorID pgtype.UUID, brand, appID, appSecret string) (db.LarkAppConnection, error) {
 	if s.lark == nil {
-		return db.LarkAppConnection{}, composiointeg.ErrToolkitNotSupported
+		return db.LarkAppConnection{}, ErrToolkitNotSupported
 	}
 	if scope != ScopePersonal {
 		return db.LarkAppConnection{}, ErrLarkScopeUnsupported
@@ -1221,7 +1220,7 @@ func (s *Service) SaveLarkManualApp(ctx context.Context, scope string, workspace
 // expired account without recreating the PersonalAgent app.
 func (s *Service) BeginLarkAuth(ctx context.Context, scope string, workspaceID, ownerID, actorID pgtype.UUID, domains, extraScopes []string, replaceScopes bool) (LarkAuthBeginResult, error) {
 	if s.lark == nil {
-		return LarkAuthBeginResult{}, composiointeg.ErrToolkitNotSupported
+		return LarkAuthBeginResult{}, ErrToolkitNotSupported
 	}
 	if scope != ScopePersonal {
 		return LarkAuthBeginResult{}, ErrLarkScopeUnsupported
@@ -1386,11 +1385,11 @@ func (s *Service) PollLarkAuth(ctx context.Context, scope string, workspaceID, o
 // DisconnectLark revokes a Lark CLI app account and wipes all stored secrets.
 func (s *Service) DisconnectLark(ctx context.Context, id pgtype.UUID, scope string, owner pgtype.UUID) (db.LarkAppConnection, error) {
 	if s.lark == nil {
-		return db.LarkAppConnection{}, composiointeg.ErrConnectionNotFound
+		return db.LarkAppConnection{}, ErrConnectionNotFound
 	}
 	row, err := s.q.GetLarkAppConnectionForOwner(ctx, db.GetLarkAppConnectionForOwnerParams{ID: id, Scope: scope, OwnerID: owner})
 	if err != nil {
-		return db.LarkAppConnection{}, composiointeg.ErrConnectionNotFound
+		return db.LarkAppConnection{}, ErrConnectionNotFound
 	}
 	if row.Status == "revoked" {
 		return row, nil

@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { api } from "@multica/core/api";
 import { configStore } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import { I18nProvider } from "@multica/core/i18n/react";
 import type { AppRequest, AppsOverview } from "@multica/core/types";
 import { getTestResources } from "../test/i18n";
@@ -33,7 +33,7 @@ let request: AppRequest;
 let overview: AppsOverview;
 
 beforeEach(() => {
-  configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: true });
+  configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: true });
   viewer.id = "me";
   request = {
     id: "req-1", kind: "connect", status: "pending", agent_id: "a1", issue_id: "i1", chat_session_id: null,

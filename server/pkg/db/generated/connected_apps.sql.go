@@ -798,36 +798,6 @@ func (q *Queries) GetWorkspaceAppSetting(ctx context.Context, workspaceID pgtype
 	return i, err
 }
 
-const getWorkspaceComposioConnection = `-- name: GetWorkspaceComposioConnection :one
-SELECT id, workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status, connected_at, last_used_at, created_at, updated_at FROM workspace_composio_connection
-WHERE id = $1 AND workspace_id = $2
-`
-
-type GetWorkspaceComposioConnectionParams struct {
-	ID          pgtype.UUID `json:"id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-func (q *Queries) GetWorkspaceComposioConnection(ctx context.Context, arg GetWorkspaceComposioConnectionParams) (WorkspaceComposioConnection, error) {
-	row := q.db.QueryRow(ctx, getWorkspaceComposioConnection, arg.ID, arg.WorkspaceID)
-	var i WorkspaceComposioConnection
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.ToolkitSlug,
-		&i.AuthConfigID,
-		&i.ConnectedAccountID,
-		&i.ComposioUserID,
-		&i.ConnectedBy,
-		&i.Status,
-		&i.ConnectedAt,
-		&i.LastUsedAt,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
 const hasBlockedAppToolCall = `-- name: HasBlockedAppToolCall :one
 SELECT EXISTS (
     SELECT 1 FROM app_tool_call
@@ -863,28 +833,27 @@ const insertAppToolCall = `-- name: InsertAppToolCall :exec
 INSERT INTO app_tool_call (
     workspace_id, task_id, agent_id, issue_id, chat_session_id, triggered_by,
     account_scope, account_owner_user_id, toolkit_slug, tool_slug, action_class,
-    outcome, request_id, error, metered_period_start
+    outcome, request_id, error
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
 )
 `
 
 type InsertAppToolCallParams struct {
-	WorkspaceID        pgtype.UUID        `json:"workspace_id"`
-	TaskID             pgtype.UUID        `json:"task_id"`
-	AgentID            pgtype.UUID        `json:"agent_id"`
-	IssueID            pgtype.UUID        `json:"issue_id"`
-	ChatSessionID      pgtype.UUID        `json:"chat_session_id"`
-	TriggeredBy        pgtype.UUID        `json:"triggered_by"`
-	AccountScope       string             `json:"account_scope"`
-	AccountOwnerUserID pgtype.UUID        `json:"account_owner_user_id"`
-	ToolkitSlug        string             `json:"toolkit_slug"`
-	ToolSlug           string             `json:"tool_slug"`
-	ActionClass        string             `json:"action_class"`
-	Outcome            string             `json:"outcome"`
-	RequestID          pgtype.UUID        `json:"request_id"`
-	Error              pgtype.Text        `json:"error"`
-	MeteredPeriodStart pgtype.Timestamptz `json:"metered_period_start"`
+	WorkspaceID        pgtype.UUID `json:"workspace_id"`
+	TaskID             pgtype.UUID `json:"task_id"`
+	AgentID            pgtype.UUID `json:"agent_id"`
+	IssueID            pgtype.UUID `json:"issue_id"`
+	ChatSessionID      pgtype.UUID `json:"chat_session_id"`
+	TriggeredBy        pgtype.UUID `json:"triggered_by"`
+	AccountScope       string      `json:"account_scope"`
+	AccountOwnerUserID pgtype.UUID `json:"account_owner_user_id"`
+	ToolkitSlug        string      `json:"toolkit_slug"`
+	ToolSlug           string      `json:"tool_slug"`
+	ActionClass        string      `json:"action_class"`
+	Outcome            string      `json:"outcome"`
+	RequestID          pgtype.UUID `json:"request_id"`
+	Error              pgtype.Text `json:"error"`
 }
 
 func (q *Queries) InsertAppToolCall(ctx context.Context, arg InsertAppToolCallParams) error {
@@ -903,7 +872,6 @@ func (q *Queries) InsertAppToolCall(ctx context.Context, arg InsertAppToolCallPa
 		arg.Outcome,
 		arg.RequestID,
 		arg.Error,
-		arg.MeteredPeriodStart,
 	)
 	return err
 }
@@ -1907,142 +1875,6 @@ func (q *Queries) ListTeamConnectNotifiedRecipients(ctx context.Context, arg Lis
 	return items, nil
 }
 
-const listUserComposioConnectionsAnyStatus = `-- name: ListUserComposioConnectionsAnyStatus :many
-SELECT id, user_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, status, connected_at, last_used_at, created_at, updated_at, workspace_id FROM user_composio_connection
-WHERE user_id = $1 AND status <> 'revoked'
-  AND (workspace_id = $2::uuid OR workspace_id IS NULL)
-ORDER BY (workspace_id IS NULL), connected_at DESC
-`
-
-type ListUserComposioConnectionsAnyStatusParams struct {
-	UserID      pgtype.UUID `json:"user_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-// A member's personal accounts in one workspace for the app list: active and
-// expired.
-func (q *Queries) ListUserComposioConnectionsAnyStatus(ctx context.Context, arg ListUserComposioConnectionsAnyStatusParams) ([]UserComposioConnection, error) {
-	rows, err := q.db.Query(ctx, listUserComposioConnectionsAnyStatus, arg.UserID, arg.WorkspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []UserComposioConnection{}
-	for rows.Next() {
-		var i UserComposioConnection
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserID,
-			&i.ToolkitSlug,
-			&i.AuthConfigID,
-			&i.ConnectedAccountID,
-			&i.ComposioUserID,
-			&i.Status,
-			&i.ConnectedAt,
-			&i.LastUsedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.WorkspaceID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listWorkspaceComposioConnections = `-- name: ListWorkspaceComposioConnections :many
-SELECT id, workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status, connected_at, last_used_at, created_at, updated_at FROM workspace_composio_connection
-WHERE workspace_id = $1 AND status <> 'revoked'
-ORDER BY connected_at DESC
-`
-
-// Active and expired team accounts, newest first. Revoked rows are history.
-func (q *Queries) ListWorkspaceComposioConnections(ctx context.Context, workspaceID pgtype.UUID) ([]WorkspaceComposioConnection, error) {
-	rows, err := q.db.Query(ctx, listWorkspaceComposioConnections, workspaceID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkspaceComposioConnection{}
-	for rows.Next() {
-		var i WorkspaceComposioConnection
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ToolkitSlug,
-			&i.AuthConfigID,
-			&i.ConnectedAccountID,
-			&i.ComposioUserID,
-			&i.ConnectedBy,
-			&i.Status,
-			&i.ConnectedAt,
-			&i.LastUsedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const revokeOtherWorkspaceComposioConnections = `-- name: RevokeOtherWorkspaceComposioConnections :many
-UPDATE workspace_composio_connection
-SET status = 'revoked', updated_at = now()
-WHERE workspace_id = $1 AND toolkit_slug = $2 AND id <> $3 AND status <> 'revoked'
-RETURNING id, workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status, connected_at, last_used_at, created_at, updated_at
-`
-
-type RevokeOtherWorkspaceComposioConnectionsParams struct {
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	ToolkitSlug string      `json:"toolkit_slug"`
-	ID          pgtype.UUID `json:"id"`
-}
-
-// A workspace holds one team account per app: connecting again replaces the
-// previous account. Returns the replaced rows so their upstream grant can be
-// revoked.
-func (q *Queries) RevokeOtherWorkspaceComposioConnections(ctx context.Context, arg RevokeOtherWorkspaceComposioConnectionsParams) ([]WorkspaceComposioConnection, error) {
-	rows, err := q.db.Query(ctx, revokeOtherWorkspaceComposioConnections, arg.WorkspaceID, arg.ToolkitSlug, arg.ID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []WorkspaceComposioConnection{}
-	for rows.Next() {
-		var i WorkspaceComposioConnection
-		if err := rows.Scan(
-			&i.ID,
-			&i.WorkspaceID,
-			&i.ToolkitSlug,
-			&i.AuthConfigID,
-			&i.ConnectedAccountID,
-			&i.ComposioUserID,
-			&i.ConnectedBy,
-			&i.Status,
-			&i.ConnectedAt,
-			&i.LastUsedAt,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const setAgentComposioToolkitAllowlist = `-- name: SetAgentComposioToolkitAllowlist :exec
 UPDATE agent SET composio_toolkit_allowlist = $2::text[], updated_at = now()
 WHERE id = $1
@@ -2113,53 +1945,6 @@ func (q *Queries) SetAppActionRequestOutcome(ctx context.Context, arg SetAppActi
 		&i.UpdatedAt,
 	)
 	return i, err
-}
-
-const setWorkspaceComposioConnectionStatus = `-- name: SetWorkspaceComposioConnectionStatus :exec
-UPDATE workspace_composio_connection
-SET status = $3, updated_at = now()
-WHERE id = $1 AND workspace_id = $2
-`
-
-type SetWorkspaceComposioConnectionStatusParams struct {
-	ID          pgtype.UUID `json:"id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	Status      string      `json:"status"`
-}
-
-func (q *Queries) SetWorkspaceComposioConnectionStatus(ctx context.Context, arg SetWorkspaceComposioConnectionStatusParams) error {
-	_, err := q.db.Exec(ctx, setWorkspaceComposioConnectionStatus, arg.ID, arg.WorkspaceID, arg.Status)
-	return err
-}
-
-const touchUserComposioConnection = `-- name: TouchUserComposioConnection :exec
-UPDATE user_composio_connection SET last_used_at = now()
-WHERE id = $1 AND user_id = $2
-`
-
-type TouchUserComposioConnectionParams struct {
-	ID     pgtype.UUID `json:"id"`
-	UserID pgtype.UUID `json:"user_id"`
-}
-
-func (q *Queries) TouchUserComposioConnection(ctx context.Context, arg TouchUserComposioConnectionParams) error {
-	_, err := q.db.Exec(ctx, touchUserComposioConnection, arg.ID, arg.UserID)
-	return err
-}
-
-const touchWorkspaceComposioConnection = `-- name: TouchWorkspaceComposioConnection :exec
-UPDATE workspace_composio_connection SET last_used_at = now()
-WHERE id = $1 AND workspace_id = $2
-`
-
-type TouchWorkspaceComposioConnectionParams struct {
-	ID          pgtype.UUID `json:"id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-}
-
-func (q *Queries) TouchWorkspaceComposioConnection(ctx context.Context, arg TouchWorkspaceComposioConnectionParams) error {
-	_, err := q.db.Exec(ctx, touchWorkspaceComposioConnection, arg.ID, arg.WorkspaceID)
-	return err
 }
 
 const upsertAgentApp = `-- name: UpsertAgentApp :one
@@ -2304,63 +2089,6 @@ func (q *Queries) UpsertWorkspaceAppSetting(ctx context.Context, arg UpsertWorks
 		&i.CatalogMode,
 		&i.AllowedToolkits,
 		&i.UpdatedBy,
-		&i.UpdatedAt,
-	)
-	return i, err
-}
-
-const upsertWorkspaceComposioConnection = `-- name: UpsertWorkspaceComposioConnection :one
-
-INSERT INTO workspace_composio_connection (
-    workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status
-) VALUES (
-    $1, $2, $3, $4, $5, $6, 'active'
-)
-ON CONFLICT (workspace_id, connected_account_id) DO UPDATE SET
-    toolkit_slug   = EXCLUDED.toolkit_slug,
-    auth_config_id = EXCLUDED.auth_config_id,
-    connected_by   = EXCLUDED.connected_by,
-    status         = 'active',
-    updated_at     = now()
-RETURNING id, workspace_id, toolkit_slug, auth_config_id, connected_account_id, composio_user_id, connected_by, status, connected_at, last_used_at, created_at, updated_at
-`
-
-type UpsertWorkspaceComposioConnectionParams struct {
-	WorkspaceID        pgtype.UUID `json:"workspace_id"`
-	ToolkitSlug        string      `json:"toolkit_slug"`
-	AuthConfigID       string      `json:"auth_config_id"`
-	ConnectedAccountID string      `json:"connected_account_id"`
-	ComposioUserID     string      `json:"composio_user_id"`
-	ConnectedBy        pgtype.UUID `json:"connected_by"`
-}
-
-// =====================
-// Connected Apps v2 (MUL-8516)
-// =====================
-// Idempotent on (workspace_id, connected_account_id): a repeated callback for
-// the same account reactivates the row instead of inserting another.
-func (q *Queries) UpsertWorkspaceComposioConnection(ctx context.Context, arg UpsertWorkspaceComposioConnectionParams) (WorkspaceComposioConnection, error) {
-	row := q.db.QueryRow(ctx, upsertWorkspaceComposioConnection,
-		arg.WorkspaceID,
-		arg.ToolkitSlug,
-		arg.AuthConfigID,
-		arg.ConnectedAccountID,
-		arg.ComposioUserID,
-		arg.ConnectedBy,
-	)
-	var i WorkspaceComposioConnection
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.ToolkitSlug,
-		&i.AuthConfigID,
-		&i.ConnectedAccountID,
-		&i.ComposioUserID,
-		&i.ConnectedBy,
-		&i.Status,
-		&i.ConnectedAt,
-		&i.LastUsedAt,
-		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err

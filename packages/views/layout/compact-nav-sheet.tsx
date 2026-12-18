@@ -1,5 +1,7 @@
 "use client";
 
+import { useCurrentWorkspace } from "@multica/core/paths";
+import { useIsGuest } from "@multica/core/permissions";
 import { useEffect } from "react";
 import {
   Sheet,
@@ -25,6 +27,7 @@ export function CompactNavSheet() {
   const { isCompact, openMobile, setOpenMobile } = useSidebar();
   const { pathname } = useNavigation();
   const shell = useAppShell();
+  const restricted = useIsGuest(useCurrentWorkspace()?.id);
 
   // The sheet covers the page, so leaving through it has to dismiss it or
   // the destination renders underneath and the tap reads as nothing
@@ -35,7 +38,7 @@ export function CompactNavSheet() {
   }, [pathname, setOpenMobile]);
 
   if (!isCompact) return null;
-  const hasPanel = !!shell?.hasPanel;
+  const hasPanel = !restricted && !!shell?.hasPanel;
   const coarsePointer = window.matchMedia("(pointer: coarse)").matches;
 
   return (

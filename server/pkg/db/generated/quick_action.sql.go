@@ -158,7 +158,7 @@ const listQuickActions = `-- name: ListQuickActions :many
 SELECT id, workspace_id, name, description, assignee_type, assignee_id, prompt, visibility, status, last_used_at, use_count, created_by_type, created_by_id, created_at, updated_at FROM quick_action
 WHERE workspace_id = $1::uuid
   AND ($2::bool OR status = 'active')
-  AND (visibility = 'public' OR created_by_id = $3::uuid)
+  AND created_by_id = $3::uuid
 ORDER BY use_count DESC, LOWER(name) ASC
 `
 
@@ -168,14 +168,7 @@ type ListQuickActionsParams struct {
 	ViewerID        pgtype.UUID `json:"viewer_id"`
 }
 
-// One projection for every caller. `private` rows belong to their creator, so
-// they are filtered here rather than in the handler; nothing else is hidden.
-// Permission to actually RUN an action is decided only at run time, so this
-// query does no permission work at all.
-//
-// Ordering is use_count DESC everywhere — the list's job is to answer "what
-// does this workspace actually use". LOWER(name) breaks ties so equal counts
-// never render in random order.
+// Match only the creator, including for historical public actions.
 func (q *Queries) ListQuickActions(ctx context.Context, arg ListQuickActionsParams) ([]QuickAction, error) {
 	rows, err := q.db.Query(ctx, listQuickActions, arg.WorkspaceID, arg.IncludeArchived, arg.ViewerID)
 	if err != nil {

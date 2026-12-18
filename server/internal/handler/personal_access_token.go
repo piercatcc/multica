@@ -121,6 +121,10 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 		if !ok {
 			return
 		}
+		if !h.personalWorkspaceVisible(wsUUID) {
+			writeError(w, http.StatusNotFound, "workspace not found")
+			return
+		}
 		if _, err := h.Queries.GetMemberByUserAndWorkspace(r.Context(), db.GetMemberByUserAndWorkspaceParams{
 			UserID:      parseUUID(userID),
 			WorkspaceID: wsUUID,
@@ -205,9 +209,12 @@ func (h *Handler) ListPersonalAccessTokens(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	resp := make([]PersonalAccessTokenResponse, len(pats))
-	for i, pat := range pats {
-		resp[i] = patToResponse(pat, wsByID)
+	resp := make([]PersonalAccessTokenResponse, 0, len(pats))
+	for _, pat := range pats {
+		if pat.WorkspaceID.Valid && !h.personalWorkspaceVisible(pat.WorkspaceID) {
+			continue
+		}
+		resp = append(resp, patToResponse(pat, wsByID))
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

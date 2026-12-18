@@ -11,20 +11,13 @@ import { SITE_TITLE, TITLE_TEMPLATE } from "@/platform/document-title";
 import {
   resolveBrowserApiBaseUrl,
   resolveBrowserWsUrl,
-  resolveDevRemoteApiUrl,
 } from "@/config/runtime-urls";
-import { resolveGoogleAnalyticsId } from "@/config/google-analytics";
-import { GoogleAnalytics } from "@/components/google-analytics";
 import "./globals.css";
 
 // Inter is the Latin UI face. next/font produces a hashed family (`__Inter_xxx`)
 // plus a synthetic size-adjusted fallback face to prevent FOUT layout shift —
 // both are exposed under the `--font-inter` CSS variable.
 //
-// The full `--font-sans` stack (Inter + the per-locale CJK fallback chain) is
-// assembled in static CSS in ./globals.css, not here: it must be overridable per
-// `<html lang>` (Japanese Kanji are Han ideographs and need a Japanese-first CJK
-// stack), and a hashed family name can only be referenced from CSS via a variable.
 // Keeping the CJK chain in CSS also keeps it CSP-safe and in sync with the desktop
 // app, which defines the same chain in apps/desktop/src/renderer/src/globals.css.
 //
@@ -143,17 +136,6 @@ export default async function RootLayout({
   const locale = await getRequestLocale();
   const apiBaseUrl = resolveBrowserApiBaseUrl(process.env);
   const wsUrl = resolveBrowserWsUrl(process.env);
-  // Opt-in Google Analytics: omitted entirely unless GOOGLE_ANALYTICS_ID is set.
-  const googleAnalyticsId = resolveGoogleAnalyticsId(process.env);
-  // Dev toolbar: a status bar pinned to the bottom of the window. Opt-in per
-  // developer with VITE_DEV_TOOLBAR=1, the same convention and var prefix as
-  // react-grab below, so one variable enables it on web and desktop. Without
-  // an explicit API URL the browser goes through the dev proxy, so the
-  // toolbar reports the proxy's upstream.
-  const devToolbarApiUrl =
-    process.env.NODE_ENV === "development" && process.env.VITE_DEV_TOOLBAR
-      ? apiBaseUrl || resolveDevRemoteApiUrl(process.env)
-      : undefined;
 
   return (
     <html
@@ -185,13 +167,11 @@ export default async function RootLayout({
             locale={locale}
             apiBaseUrl={apiBaseUrl}
             wsUrl={wsUrl}
-            devToolbarApiUrl={devToolbarApiUrl}
           >
             {children}
           </WebProviders>
           <Toaster />
         </ThemeProvider>
-        {googleAnalyticsId && <GoogleAnalytics measurementId={googleAnalyticsId} />}
       </body>
     </html>
   );

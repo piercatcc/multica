@@ -12,7 +12,7 @@ import { AppsPage } from "./apps-page";
 vi.mock("@multica/core/api", () => ({ api: {
   getAppsOverview: vi.fn(), listAppCatalog: vi.fn(), listAgents: vi.fn(), listMembers: vi.fn(),
   updateAppSettings: vi.fn(), requestTeamApp: vi.fn(), connectApp: vi.fn(), listAppRequests: vi.fn(),
-  getPersonalAppImpact: vi.fn(), getTeamAppImpact: vi.fn(), deleteComposioConnection: vi.fn(), dismissTeamAppRequests: vi.fn(),
+  getPersonalAppImpact: vi.fn(), getTeamAppImpact: vi.fn(), deletePersonalAppConnection: vi.fn(), dismissTeamAppRequests: vi.fn(),
 } }));
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-1" }));
 vi.mock("@multica/core/paths", () => ({
@@ -30,8 +30,8 @@ vi.mock("@multica/core/auth", () => {
   const state = { user: { id: "me" } };
   return { useAuthStore: (selector: (s: typeof state) => unknown) => selector(state) };
 });
-const composio = vi.hoisted(() => ({ available: true }));
-vi.mock("../../common/use-composio-available", () => ({ useComposioAvailable: () => composio.available }));
+const appAvailability = vi.hoisted(() => ({ available: true }));
+vi.mock("../../common/use-connected-apps-available", () => ({ useConnectedAppsAvailable: () => appAvailability.available }));
 
 let overview: AppsOverview;
 const nav = { search: "" };
@@ -45,16 +45,16 @@ const directoryNav = () => screen.getByRole("navigation", { name: "Apps" });
 const navLink = (name: RegExp) => within(directoryNav()).getByRole("link", { name });
 
 beforeEach(() => {
-  composio.available = true;
+  appAvailability.available = true;
   nav.search = "";
   overview = {
     catalog_mode: "all", can_manage: false,
-    team: [{ id: "t-notion", toolkit_slug: "notion", status: "active", connected_at: "", last_used_at: null }],
-    personal: [],
+    team: [],
+    personal: [{ id: "p-notion", toolkit_slug: "notion", status: "active", connected_at: "", last_used_at: null }],
     agent_apps: [
-      { agent_id: "a1", toolkit_slug: "notion", account_scope: "team", level: "write" },
+      { agent_id: "a1", toolkit_slug: "notion", account_scope: "personal", level: "write" },
       { agent_id: "a1", toolkit_slug: "gmail", account_scope: "personal", level: "write" },
-      { agent_id: "a2", toolkit_slug: "slack", account_scope: "team", level: "write" },
+      { agent_id: "a2", toolkit_slug: "slack", account_scope: "personal", level: "write" },
     ],
   };
   vi.mocked(api.getAppsOverview).mockImplementation(async () => overview);
@@ -66,7 +66,7 @@ beforeEach(() => {
   ] });
   vi.mocked(api.listAgents).mockResolvedValue([
     { id: "a1", name: "Support", owner_id: "me", permission_mode: "private", invocation_targets: [], archived_at: null },
-    { id: "a2", name: "Triage", owner_id: "u2", permission_mode: "private", invocation_targets: [], archived_at: null },
+    { id: "a2", name: "Triage", owner_id: "me", permission_mode: "private", invocation_targets: [], archived_at: null },
   ] as never);
   vi.mocked(api.listMembers).mockResolvedValue([{ user_id: "me", role: "member" }] as never);
   vi.mocked(api.requestTeamApp).mockResolvedValue(undefined as never);
@@ -109,7 +109,7 @@ function renderPage() {
     </QueryClientProvider>
   );
   const view = renderWithI18n(tree(nav.search));
-  return { ...view, navigate: (search: string) => view.rerender(tree(search)) };
+  return { ...view, client, navigate: (search: string) => view.rerender(tree(search)) };
 }
 
 describe("AppsPage", () => {
@@ -130,17 +130,10 @@ describe("AppsPage", () => {
     expect(screen.getByRole("link", { name: "Linear" })).toBeInTheDocument();
   });
 
-  it("asks an admin for a team account a member cannot connect", async () => {
-    const user = userEvent.setup();
-    renderPage();
-    await user.click(await screen.findByRole("button", { name: "Ask an admin" }));
-    await waitFor(() => expect(api.requestTeamApp).toHaveBeenCalledWith("slack", undefined));
-  });
-
   it("opens the connect dialog instead of starting the flow", async () => {
     const user = userEvent.setup();
     renderPage();
-    await user.click(await screen.findByRole("button", { name: "Connect" }));
+    await user.click((await screen.findAllByRole("button", { name: "Connect" }))[0]!);
     expect(api.connectApp).not.toHaveBeenCalled();
     expect(await screen.findByRole("dialog", { name: /Connect Gmail/ })).toBeVisible();
   });
@@ -165,7 +158,7 @@ describe("AppsPage", () => {
       { slug: "gemini", name: "Gemini", curated: false, category_id: "ai_ml", connect_method: "key" },
       { slug: "mistral", name: "Mistral", curated: false, category: "artificial intelligence", connect_method: "key" },
     ] });
-    overview = { ...overview, team: [], agent_apps: [] };
+    overview = { ...overview, team: [], personal: [], agent_apps: [] };
     const user = userEvent.setup();
     nav.search = "tab=all";
     renderPage();
@@ -195,7 +188,7 @@ describe("AppsPage", () => {
     vi.mocked(api.listAppCatalog).mockResolvedValue({ catalog_mode: "all", apps: ["a", "b", "c"].map((slug) => ({
       slug, name: slug.toUpperCase(), curated: false, category: "space exploration",
     })) });
-    overview = { ...overview, team: [], agent_apps: [] };
+    overview = { ...overview, team: [], personal: [], agent_apps: [] };
     nav.search = "tab=all";
     renderPage();
     expect((await screen.findByRole("link", { name: "A" })).closest("li")).toHaveTextContent("Space Exploration");
@@ -213,7 +206,7 @@ describe("AppsPage", () => {
       vi.mocked(api.listAppCatalog).mockResolvedValue({ catalog_mode: "all", apps: Array.from({ length: 75 }, (_, i) => ({
         slug: `app${i}`, name: `App ${String(i).padStart(2, "0")}`, curated: false,
       })) });
-      overview = { ...overview, team: [], agent_apps: [] };
+      overview = { ...overview, team: [], personal: [], agent_apps: [] };
       nav.search = "tab=all";
       renderPage();
       await screen.findByRole("link", { name: "App 00" });
@@ -277,13 +270,11 @@ describe("AppsPage", () => {
   });
 
   it("keeps the loaded catalog when a later refresh fails", async () => {
-    const user = userEvent.setup();
     nav.search = "tab=all";
-    renderPage();
+    const { client } = renderPage();
     await screen.findByRole("link", { name: "Linear" });
     vi.mocked(api.listAppCatalog).mockRejectedValue(new Error("upstream"));
-    // Asking for a team account reloads everything under connected apps.
-    await user.click(screen.getByRole("button", { name: "Ask an admin" }));
+    await act(async () => { await client.invalidateQueries(); });
     await waitFor(() => expect(api.listAppCatalog).toHaveBeenCalledTimes(2));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
@@ -341,8 +332,8 @@ describe("AppsPage", () => {
     expect(api.getAppsOverview).toHaveBeenCalledTimes(1);
   });
 
-  it("says Apps are unavailable when the server has no Composio", () => {
-    composio.available = false;
+  it("says Apps are unavailable when connected apps are disabled", () => {
+    appAvailability.available = false;
     renderPage();
     expect(screen.getByText("Apps aren't available on this server.")).toBeInTheDocument();
     expect(api.getAppsOverview).not.toHaveBeenCalled();
@@ -380,68 +371,15 @@ describe("AppsPage › Accounts", () => {
     vi.mocked(api.getPersonalAppImpact).mockResolvedValue({
       agents: [{ id: "a1", name: "Support", workspace_id: "ws-1", workspace_name: "Acme", running: true }],
     });
-    vi.mocked(api.deleteComposioConnection).mockResolvedValue(undefined as never);
+    vi.mocked(api.deletePersonalAppConnection).mockResolvedValue(undefined as never);
   });
 
-  it("opens from the URL with the team's accounts, then the viewer's, needs-action first", async () => {
+  it("shows only personal accounts even when an older server returns team data", async () => {
     renderPage();
-    const team = await screen.findByRole("region", { name: "Team accounts" });
-    await within(team).findByText("Slack");
-    expect(within(team).getAllByText(/^(Notion|Linear|Slack)$/).map((el) => el.textContent)).toEqual(["Notion", "Linear", "Slack"]);
-    expect(navLink(/^Accounts/)).toHaveTextContent(/5$/);
-    expect(within(row("team", "notion")).getAllByText("Needs reconnecting").length).toBeGreaterThan(0);
-    expect(within(row("team", "linear")).getAllByText(/Requested · admin notified/).length).toBeGreaterThan(0);
-    expect(row("team", "linear")).toHaveTextContent("Name a2 needs it");
-    // A member asks an admin; nothing connects an account apart from an app.
-    expect(within(row("team", "notion")).getByRole("button", { name: "Ask an admin" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Connect (team )?account/ })).not.toBeInTheDocument();
-
-    const yours = screen.getByRole("region", { name: "Your accounts" });
-    expect(row("personal", "gmail")).toHaveTextContent("used by Name a1");
-    await waitFor(() => expect(row("personal", "linear")).toHaveTextContent("Name a1 needs it"));
-    expect(within(row("personal", "linear")).getByRole("button", { name: "Connect" })).toBeInTheDocument();
-    expect(within(yours).queryByText("Slack")).not.toBeInTheDocument();
-  });
-
-  it("names only agents that act through the viewer's account under Your accounts", async () => {
-    overview.agent_apps = [
-      ...overview.agent_apps,
-      { agent_id: "shared", toolkit_slug: "gmail", account_scope: "personal", level: "write" },
-      { agent_id: "others-private", toolkit_slug: "gmail", account_scope: "personal", level: "write" },
-      { agent_id: "archived", toolkit_slug: "youtube", account_scope: "personal", level: "write" },
-    ];
-    vi.mocked(api.listAgents).mockResolvedValue([
-      { id: "a1", owner_id: "me", permission_mode: "private", invocation_targets: [], archived_at: null },
-      { id: "a2", owner_id: "u2", permission_mode: "private", invocation_targets: [], archived_at: null },
-      { id: "shared", owner_id: "u2", permission_mode: "public_to", invocation_targets: [{ target_type: "workspace", target_id: "ws-1" }], archived_at: null },
-      { id: "others-private", owner_id: "u2", permission_mode: "private", invocation_targets: [], archived_at: null },
-      { id: "archived", owner_id: "u2", permission_mode: "private", invocation_targets: [], archived_at: "2026-11-01T00:00:00Z" },
-    ] as never);
-    renderPage();
-    await waitFor(() => expect(row("personal", "gmail")).toHaveTextContent("used by Name a1, Name shared"));
-    expect(row("personal", "gmail")).not.toHaveTextContent("others-private");
-    expect(row("personal", "youtube")).toBeNull();
-    expect(navLink(/^Accounts/)).toHaveTextContent(/5$/);
-  });
-
-  it("gives an admin Connect and Decline on a requested team account", async () => {
-    overview.can_manage = true;
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findByRole("region", { name: "Team accounts" }).then((team) => within(team).findByText("Linear"));
-    expect(within(row("team", "linear")).getAllByText(/Requested · Name a2, Name u2/).length).toBeGreaterThan(0);
-    expect(within(row("team", "notion")).getByRole("button", { name: "Reconnect" })).toBeInTheDocument();
-    await user.click(within(row("team", "linear")).getByRole("button", { name: "Decline" }));
-    await waitFor(() => expect(api.dismissTeamAppRequests).toHaveBeenCalledWith("linear"));
-  });
-
-  it("lets a member withdraw their own ask", async () => {
-    overview.team_requests = [{ toolkit_slug: "linear", requested_by: ["me"], asked_by: ["me"], agent_ids: [], last_requested_at: "" }];
-    const user = userEvent.setup();
-    renderPage();
-    await screen.findByRole("region", { name: "Team accounts" }).then((team) => within(team).findByText("Linear"));
-    await user.click(within(row("team", "linear")).getByRole("button", { name: "Withdraw" }));
-    await waitFor(() => expect(api.dismissTeamAppRequests).toHaveBeenCalledWith("linear"));
+    expect(await screen.findByRole("region", { name: "Your accounts" })).toBeInTheDocument();
+    expect(row("personal", "gmail")).toBeInTheDocument();
+    expect(row("team", "notion")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Ask an admin" })).toBeNull();
   });
 
   it("disconnects after listing the agents that lose the account", async () => {
@@ -453,7 +391,7 @@ describe("AppsPage › Accounts", () => {
     const dialog = await screen.findByRole("alertdialog", { name: "Disconnect Gmail?" });
     await waitFor(() => expect(within(dialog).getByText("Support")).toBeInTheDocument());
     await user.click(within(dialog).getByRole("button", { name: "Disconnect" }));
-    await waitFor(() => expect(api.deleteComposioConnection).toHaveBeenCalledWith("p-gmail"));
+    await waitFor(() => expect(api.deletePersonalAppConnection).toHaveBeenCalledWith("p-gmail"));
   });
 
   it("filters accounts by search and keeps the tab in the URL", async () => {
@@ -463,11 +401,9 @@ describe("AppsPage › Accounts", () => {
     await screen.findByRole("link", { name: "Gmail" });
     await user.click(navLink(/^Accounts/));
     expect(push).toHaveBeenLastCalledWith("/acme/apps?tab=accounts");
-    await user.type(screen.getByRole("searchbox", { name: "Search apps" }), "not");
-    const team = screen.getByRole("region", { name: "Team accounts" });
-    expect(within(team).getByText("Notion")).toBeInTheDocument();
-    expect(within(team).queryByText("Slack")).not.toBeInTheDocument();
-    expect(within(screen.getByRole("region", { name: "Your accounts" })).getByText("You haven't connected any accounts in this workspace.")).toBeInTheDocument();
+    await user.type(screen.getByRole("searchbox", { name: "Search apps" }), "gm");
+    expect(row("personal", "gmail")).toBeInTheDocument();
+    expect(row("team", "notion")).toBeNull();
     expect(navLink(/^Accounts/)).toHaveTextContent(/1$/);
   });
 
@@ -486,11 +422,11 @@ describe("AppsPage › Accounts", () => {
 
   it("follows the URL when it changes outside the page, e.g. the sidebar link or Back", async () => {
     const { navigate } = renderPage();
-    expect(await screen.findByRole("region", { name: "Team accounts" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Your accounts" })).toBeInTheDocument();
     navigate("");
     await waitFor(() => expect(navLink(/^In use/)).toHaveAttribute("aria-current", "page"));
-    expect(screen.queryByRole("region", { name: "Team accounts" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Your accounts" })).not.toBeInTheDocument();
     navigate("tab=accounts");
-    expect(await screen.findByRole("region", { name: "Team accounts" })).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Your accounts" })).toBeInTheDocument();
   });
 });

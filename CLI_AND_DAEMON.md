@@ -51,52 +51,48 @@ When these variables are unset, the GitHub defaults remain unchanged.
 
 ## Quick Start
 
+From a checkout, run `make up` and use the local addresses printed by `make status`.
+The development launcher maintains a dedicated CLI profile for this checkout.
+Use `make up C=daemon` to start its local agent runtime.
+
+For a separate CLI profile, configure the server and web addresses first. The following
+example assumes the API is on port 8080 and the web client is on port 3000. Substitute
+the actual ports for this installation.
+
 ```bash
-# Connect to Multica Cloud
-multica setup
-```
-
-For a [self-hosted server](#self-hosted-server), use `multica setup self-host`. Both commands save the server and web app addresses, sign you in, and start the daemon. Add `--remote` if you need to sign in from another device.
-
-If the profile already has both addresses and the daemon is stopped, you can sign in and start it separately.
-
-```bash
-# 1. Authenticate (opens browser for login)
+multica config set server_url http://localhost:8080
+multica config set app_url http://localhost:3000
 multica login
-
-# 2. Start the agent daemon
+multica workspace list
 multica daemon start
-
-# 3. Done — agents in your watched workspaces can now execute tasks on your machine
 ```
-
-`multica login` automatically discovers all workspaces you belong to and adds them to the daemon watch list.
 
 ## Authentication
 
+The personal installation uses the local account `dev@localhost`. Its web and desktop
+clients establish a session on the same computer. Local access requires a trusted machine.
+Keep the service bound to loopback. CLI profiles and agent runs have separate credentials.
+
 ### Browser Login
 
-```bash
-multica login
-```
-
-For a new profile, start with [Setup](#setup). Once the server and web app addresses are configured, `multica login` opens your browser for OAuth authentication, creates a 90-day personal access token, and discovers your workspaces.
+Run `multica login` to open the configured web client. Check the destination and approve
+the CLI request you initiated. After approval the CLI exchanges the callback for a personal
+access token and stores it in the selected profile. It reads the single workspace returned
+by the server. If the server returns zero or several workspaces, login reports a configuration
+error instead of choosing an arbitrary workspace.
 
 ### Remote Login (no browser on this machine)
 
-```bash
-multica login --remote
-```
-
-For SSH sessions, containers, and cloud VMs, where the browser cannot reach a localhost callback. The CLI prints a URL; open it in a browser on any device, sign in, approve, and paste the one-time code the page shows back into the terminal. The code is bound to a PKCE challenge from that CLI run, so only that CLI can redeem it; it works once and expires after 5 minutes. `multica setup` accepts `--remote` too.
+Use `multica login --remote` when an already configured CLI cannot receive a browser
+callback. Open the displayed URL in a browser on the computer hosting the local session
+and approve the request. Paste the single-use code into the CLI that initiated it. This flow
+requires the CLI to have an existing connection to the API. It does not expose a port or
+authorize another machine to create local sessions.
 
 ### Token Login
 
-```bash
-multica login --token <mul_...>
-```
-
-Authenticate using a personal access token directly. Useful for headless environments. Pass `--token=` with an empty value to be prompted interactively (so the token never lands in shell history).
+Use `multica login --token` and enter a personal access token at the prompt. This keeps
+the value out of shell history. The configured API must match the token issuer.
 
 ### Check Status
 
@@ -112,7 +108,7 @@ Shows your current server and user when the token can be verified. On self-hoste
 multica auth logout
 ```
 
-Removes the stored authentication token.
+Removes the token from this CLI profile. Existing browser sessions and server-side tokens are unchanged.
 
 ## Agent Daemon
 
@@ -336,7 +332,7 @@ does not clear those blocks or establish that earlier background processes exite
 
 ### How It Works
 
-1. On start, the daemon detects installed agent CLIs and registers a runtime for each agent in each watched workspace
+1. On start, the daemon detects installed agent CLIs and registers the available runtimes in the personal workspace
 2. The server pushes a wake signal over the WebSocket connection when work is waiting, and the daemon claims across all of its runtimes in one batch. A periodic poll (default: 30s) runs as the catch-up path — a wake signal cuts the wait short, so this interval puts no floor under normal task pickup; it bounds how long work can sit when a signal is missed or the connection is down
 3. When a task arrives, it creates an isolated workspace directory, spawns the agent CLI, and streams results back
 4. The daemon sends heartbeats (default: every 15s). If WebSocket acknowledgments stop, it sends heartbeats for the affected runtimes in HTTP batches. The server can lengthen the interval between HTTP rounds, but not shorten the configured interval.
@@ -584,63 +580,29 @@ Consequences worth knowing:
 
 ### Self-Hosted Server
 
-When connecting to a self-hosted Multica instance, the easiest approach is:
-
-```bash
-# With no saved addresses or URL overrides, connect to localhost
-multica setup self-host
-
-# Or for on-premise with custom domains:
-multica setup self-host --server-url https://api.example.com --app-url https://app.example.com
-```
-
-Or configure manually:
-
-```bash
-# Set URLs individually
-multica config set server_url http://localhost:8080
-multica config set app_url http://localhost:3000
-
-# For production with TLS:
-# multica config set server_url https://api.example.com
-# multica config set app_url https://app.example.com
-
-multica login
-multica daemon start
-```
+Use the API and web addresses for the local installation. See [Setup](#setup) to configure
+them and start a daemon in a single command.
 
 ### Profiles
 
-Profiles let you run multiple daemons on the same machine — for example, one for production and one for a staging server.
-
-```bash
-# Set up a staging profile
-multica setup self-host --profile staging --server-url https://api-staging.example.com --app-url https://staging.example.com
-
-# Check the daemon that setup started
-multica daemon status --profile staging
-
-# Check the default profile separately
-multica daemon status
-```
-
-Each profile gets its own config directory (`~/.multica/profiles/<name>/`), daemon state, health port, and workspace root. Daemon state means that profile's own `daemon.log`, `daemon.err.log`, `daemon.pid`, and `daemon.port` live in that directory too — see [Start](#start) for the layout, and pass `--profile <name>` to `daemon status` / `daemon logs` to act on it. The daemon normally uses the profile-derived health port. If the OS refuses that port, it binds an available loopback port and records the actual port in `daemon.port` for lifecycle commands. The record is valid only while its daemon is alive; do not edit it to configure a port.
+A profile stores its own URLs, token and daemon state. Use `--profile <name>` to keep two
+local installations separate. Profiles that point to the same personal server see the same
+workspace.
 
 ## Workspaces
 
-### Working with multiple workspaces
+### Personal workspace
 
 Every command runs against a single workspace. The CLI resolves which one in this order (highest priority first):
 
 1. `--workspace-id <id>` flag on the command
 2. `MULTICA_WORKSPACE_ID` environment variable
-3. The default workspace stored in your current profile (set by `multica workspace switch` or `multica login`)
+3. The default workspace stored in your current profile (set by `multica login`)
 
-`multica workspace switch <id|slug>` is the day-to-day way to change the default workspace. For scripting and headless setups where you don't want any stored state, prefer the `--workspace-id` flag or the env variable. `multica config set workspace_id <id>` is the low-level equivalent of `switch` (it writes the same setting but skips the access check).
+The personal server checks the workspace on each request.
 
-If you need full isolation between organizations or accounts — separate tokens, separate daemons, separate config dirs — use `--profile <name>` instead. Each profile keeps its own default workspace.
 
-### List Workspaces
+### List the workspace
 
 ```bash
 multica workspace list
@@ -649,15 +611,6 @@ multica workspace list --output json
 ```
 
 The current default workspace is marked with `*`. Table output shows short UUID prefixes — pass `--full-id` when you need the canonical UUIDs. With a task token, the list contains only the workspace bound to the run.
-
-### Switch Default Workspace
-
-```bash
-multica workspace switch <workspace-id>
-multica workspace switch <slug>
-```
-
-Verifies you have access to the workspace, then sets it as the default for the current profile. Subsequent commands without `--workspace-id` and `MULTICA_WORKSPACE_ID` target this workspace. Pair `--profile` if you want to change a non-default profile's workspace.
 
 ### Get Details
 
@@ -668,7 +621,7 @@ multica workspace get <workspace-id> --output json
 
 Passing no `<workspace-id>` resolves to the current default workspace, so `multica workspace get` doubles as "what workspace am I on?".
 
-### List Members
+### Check your membership
 
 ```bash
 multica workspace member list <workspace-id>
@@ -977,23 +930,12 @@ All writes are single-key atomic — concurrent agents writing different keys do
 ### Subscribers
 
 ```bash
-# List subscribers of an issue
-multica issue subscriber list <issue-id>
-
-# Subscribe yourself to an issue
+# Subscribe the caller to issue notifications
 multica issue subscriber add <issue-id>
 
-# Subscribe another member or agent by name
-multica issue subscriber add <issue-id> --user "Lambda"
-
-# Unsubscribe yourself
+# Unsubscribe the caller
 multica issue subscriber remove <issue-id>
-
-# Unsubscribe another member or agent
-multica issue subscriber remove <issue-id> --user "Lambda"
 ```
-
-Subscribers receive notifications about issue activity (new comments, status changes, etc.). Without `--user`, the command acts on the caller.
 
 ### Execution History
 
@@ -1173,23 +1115,17 @@ multica issue search "Login" --project <project-id>
 
 ## Setup
 
+`multica setup self-host` configures the target addresses, requests browser authorization
+and starts the daemon. Pass both URLs explicitly when more than one server is running.
+The example uses the default ports for a local self-hosted installation.
+
 ```bash
-# One-command setup for Multica Cloud: configure, authenticate, and start the daemon
-multica setup
-
-# For local self-hosted deployments
-multica setup self-host
-
-# Custom ports
-multica setup self-host --port 9090 --frontend-port 4000
-
-# On-premise with custom domains
-multica setup self-host --server-url https://api.example.com --app-url https://app.example.com
+multica setup self-host --server-url http://localhost:8080 --app-url http://localhost:3000
 ```
 
-Add `--remote` to `multica setup` or `multica setup self-host` for [remote login](#remote-login-no-browser-on-this-machine). The browser must be able to reach the web app.
-
-`setup self-host` uses `--server-url` and `--app-url` first, then `MULTICA_SERVER_URL` and `MULTICA_APP_URL`, then the profile's saved addresses. Explicit `--port` and `--frontend-port` skip the corresponding saved address. For local setup, the fallback ports are 8080 and 3000. If the server is remote and no web app address is available, the CLI asks for one.
+For a checkout managed by `make up`, get the actual URLs with `make status`.
+Use the [manual steps](#quick-start) if you want to authorize a CLI profile before
+starting its daemon.
 
 ## Configuration
 
@@ -1215,7 +1151,7 @@ multica config set daemon_log_max_backups 10
 multica config set daemon_log_max_age_days 14
 ```
 
-`config set workspace_id <id>` is the low-level interface — it writes the value verbatim without checking that the workspace exists or that you have access. Prefer `multica workspace switch <id|slug>` for day-to-day workspace changes; it does both checks before saving.
+`config set workspace_id <id>` writes the identifier to the current profile. The server still checks access.
 
 Daemon profile keys (`device_name`, `runtime_name`, `workspaces_root`, `max_concurrent_tasks`, `poll_interval`, `ws_claim_poll_interval`, `heartbeat_interval`, `log_level`, `daemon_log_max_size_mb`, `daemon_log_max_backups`, `daemon_log_max_age_days`, `agent_timeout`, `agent_idle_watchdog`, `agent_tool_watchdog`, `codex_semantic_inactivity_timeout`, `codex_handshake_timeout`, `codex_inherit_user_hooks`, `disable_auto_update`, `auto_update_check_interval`, `disable_auto_reload`) are read when the daemon starts. Pass `""` to clear a saved setting. Precedence is `--flag` > environment variable (`MULTICA_*` or `LOG_LEVEL`) > `config.json` > built-in default.
 
@@ -1468,14 +1404,14 @@ multica doc get <doc-id>
 multica doc get <doc-id> --output content     # Markdown body only
 
 # Create, replace quoted text (safe while people are editing), or update a full doc
-multica doc create --title "Runbook" --folder <folder-id> --visibility workspace|private \
+multica doc create --title "Runbook" --folder <folder-id> \
   --content-file ./runbook.md --message "Initial draft"
 multica doc edit <doc-id> --old "Owner: TBD" --new "Owner: Dana"
 multica doc update <doc-id> --base-revision <revision> --content-file ./runbook.md
 
-# Move a doc into a folder, back to the top level, or switch visibility (publish / reclaim)
-multica doc move <doc-id> --folder <folder-id> [--visibility workspace|private]
-multica doc move <doc-id> --folder root [--visibility workspace|private]
+# Move a doc into a folder with matching access or back to the top level
+multica doc move <doc-id> --folder <folder-id>
+multica doc move <doc-id> --folder root
 
 # Read version history or restore an earlier version (creates a new version)
 multica doc history <doc-id>
@@ -1488,12 +1424,12 @@ multica doc comment add <doc-id> --parent <comment-id> --content-file ./reply.md
 
 # Manage folders
 multica doc folder list [--scope workspace|private|all]
-multica doc folder create --title "Runbooks" [--parent <folder-id>|root] [--visibility workspace|private]
+multica doc folder create --title "Runbooks" [--parent <folder-id>|root]
 multica doc folder update <folder-id> --title "Engineering Runbooks"
-multica doc folder move <folder-id> --parent <folder-id>|root [--visibility workspace|private]
+multica doc folder move <folder-id> --parent <folder-id>|root
 ```
 
-`doc list`, `doc search`, and `doc folder list` accept `--scope workspace|private|all` (agent runs default to `workspace` unless explicitly requesting `private` or `all`). `doc create`, `doc move`, `doc folder create`, and `doc folder move` accept `--visibility workspace|private` (changing visibility via `doc move` / `doc folder move` is human-only). `doc edit` accepts `--old` / `--old-file`, `--new` / `--new-file`, and `--replace-all` without requiring `--base-revision`, making it safe while people are editing. `doc update` and `doc restore` require `--base-revision` from `doc get`. Starting, resolving, or deleting doc discussions, and deleting docs or folders, are done in the app rather than from the CLI.
+`doc list`, `doc search`, and `doc folder list` accept `--scope workspace|private|all` (agent runs default to `workspace` unless explicitly requesting `private` or `all`). New docs and folders inherit their destination or task context. Moves keep the original access rules. `doc edit` accepts `--old` / `--old-file`, `--new` / `--new-file`, and `--replace-all` without requiring `--base-revision`, making it safe while people are editing. `doc update` and `doc restore` require `--base-revision` from `doc get`. Starting, resolving, or deleting doc discussions, and deleting docs or folders, are done in the app rather than from the CLI.
 
 A workspace doc can hold **262,144 characters** (Unicode code points). `doc create`, `doc update`, `doc edit`, and `doc restore` reject longer writes with HTTP 413 (`field_too_long`). If a stored doc already exceeds the limit, you can keep its length or shorten it, but not make it longer. Above **65,536 characters**, edits use the revision-checked API instead of live co-editing.
 

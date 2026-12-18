@@ -1,12 +1,6 @@
 /**
- * The document schema and Markdown codec shared by the editor and the
- * collaboration server.
- *
- * Nothing here may import React, CSS or browser-only modules: the
- * collaboration server loads this file in Node to turn stored Markdown into
- * the collaborative document and back. The editor builds its extension array
- * from the same pieces and adds NodeViews, pickers and input behaviour on top
- * (../extensions/index.ts); schema.test.ts fails when the two drift apart.
+ * UI-independent Markdown extensions. The editor adds NodeViews, pickers
+ * and input handling to these definitions. Tests check schema parity.
  */
 import StarterKit, { type StarterKitOptions } from "@tiptap/starter-kit";
 import Link from "@tiptap/extension-link";
@@ -63,8 +57,6 @@ export const STARTER_KIT_OPTIONS: Partial<StarterKitOptions> = {
   orderedList: false,
 };
 
-/** The Y.XmlFragment the Collaboration extension binds. */
-export const COLLAB_FIELD = "default";
 
 // 3-space indent so nested ordered lists survive CommonMark in ReadonlyContent.
 export const MARKDOWN_OPTIONS = { indentation: { style: "space" as const, size: 3 } };

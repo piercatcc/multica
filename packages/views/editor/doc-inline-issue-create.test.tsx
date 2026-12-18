@@ -132,7 +132,7 @@ describe("DocInlineIssueCreate", () => {
     editor.destroy();
   });
 
-  it("skips write-back if a collaborator deletes the tracked selection while the popover is open", () => {
+  it("skips write-back if another edit deletes the tracked selection while the popover is open", () => {
     const editor = createTestEditor("First line.\n\nSecond target phrase here.\n\nThird line.");
     const containerRef = createRef<HTMLDivElement>();
     const triggerRef = { current: null as (() => void) | null };
@@ -166,7 +166,7 @@ describe("DocInlineIssueCreate", () => {
       triggerRef.current?.();
     });
 
-    // Simulate a remote collaborator deleting the entire second paragraph
+    // Simulate a transaction deleting the entire second paragraph
     const $from = editor.state.doc.resolve(targetFrom);
     const paraStart = $from.before($from.depth);
     const paraEnd = $from.after($from.depth);

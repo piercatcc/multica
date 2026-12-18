@@ -29,7 +29,7 @@ export function useAgentApps(agentId: string, { enabled = true }: { enabled?: bo
   const rows = useMemo<AgentAppRow[]>(() => {
     const bySlug = new Map<string, AppCatalogEntry>();
     for (const entry of catalog.data?.apps ?? []) bySlug.set(entry.slug, entry);
-    return (appsQuery.data ?? []).map((app) => {
+    return (appsQuery.data ?? []).filter((app) => app.account_scope === "personal").map((app) => {
       const entry = bySlug.get(app.toolkit_slug);
       return {
         app,

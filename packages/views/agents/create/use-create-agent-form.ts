@@ -162,11 +162,6 @@ export function useCreateAgentForm(options?: {
     setDraft((current) => ({ ...current, runtimeId: next }));
   }, [draft.runtimeId, seedReady, seedRuntimeId, fallbackToFirstUsable, usableRuntimes]);
 
-  const accessInvalid =
-    draft.permissionScope === "members" &&
-    draft.memberIds.size === 0 &&
-    draft.teamIds.size === 0;
-
   const conversationStartersInvalid = draft.conversationStarters.some(
     (item) =>
       item.label.trim().length === 0 ||
@@ -189,9 +184,7 @@ export function useCreateAgentForm(options?: {
     draftReady:
       selectedRuntime != null &&
       isRuntimeUsableForUser(selectedRuntime, currentUserId) &&
-      (selectedRuntime.provider !== "qoder_cloud" || !!draft.qoderAgentId) &&
       isDraftDescriptionWithinLimit(draft.description) &&
-      !accessInvalid &&
       !conversationStartersInvalid,
   };
 }

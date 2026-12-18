@@ -16,28 +16,14 @@ import (
 
 var workspaceCmd = &cobra.Command{
 	Use:   "workspace",
-	Short: "Work with workspaces",
+	Short: "Inspect and configure the personal workspace",
 }
 
 var workspaceListCmd = &cobra.Command{
 	Use:   "list",
-	Short: "List all workspaces you belong to",
-	Long:  "List all workspaces you belong to. In an agent run, only the workspace the run belongs to is listed; the owner's other workspaces are left out.",
+	Short: "Show the workspace for the current credential",
+	Long:  "Show the workspace for the current credential. In an agent run, only the workspace the run belongs to is listed; the owner's other workspaces are left out.",
 	RunE:  runWorkspaceList,
-}
-
-var workspaceCreateCmd = &cobra.Command{
-	Use:   "create",
-	Short: "Create a workspace",
-	Long: "Creates a new workspace and adds you as its owner. Both --name and " +
-		"--slug are required; the slug is permanent (lowercase letters, digits, " +
-		"and hyphens) and cannot be changed after creation.\n\n" +
-		"Creating a workspace does NOT change the current default workspace for " +
-		"this profile — run 'multica workspace switch <slug>' afterward if you " +
-		"want subsequent commands to target the new workspace.",
-	Example: "  multica workspace create --name \"Support Team\" --slug support-team --issue-prefix SUP",
-	Args:    cobra.NoArgs,
-	RunE:    runWorkspaceCreate,
 }
 
 var workspaceGetCmd = &cobra.Command{
@@ -52,29 +38,14 @@ var workspaceGetCmd = &cobra.Command{
 
 var workspaceMemberCmd = &cobra.Command{
 	Use:   "member",
-	Short: "Manage workspace members",
+	Short: "Inspect personal workspace membership",
 }
 
 var workspaceMemberListCmd = &cobra.Command{
 	Use:   "list [workspace-id|slug|prefix]",
-	Short: "List workspace members",
+	Short: "Show the current membership",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runWorkspaceMembers,
-}
-
-var workspaceMemberInviteCmd = &cobra.Command{
-	Use:   "invite <email> [workspace-id|slug|prefix]",
-	Short: "Invite a member to a workspace by email",
-	Long: "Sends a workspace invitation to an email address. The invitee gets a " +
-		"pending invitation they must accept before they join — this does not " +
-		"add them instantly. The optional workspace argument accepts a full " +
-		"UUID, a slug, or a short UUID prefix (≥4 hex chars) as shown in " +
-		"'workspace list'; if omitted the current default workspace is used " +
-		"(--workspace-id / MULTICA_WORKSPACE_ID / profile default).\n\n" +
-		"Role defaults to 'member'; pass '--role admin' to invite an admin. " +
-		"Owners cannot be invited.",
-	Args: cobra.RangeArgs(1, 2),
-	RunE: runWorkspaceMemberInvite,
 }
 
 var workspaceUpdateCmd = &cobra.Command{
@@ -82,22 +53,6 @@ var workspaceUpdateCmd = &cobra.Command{
 	Short: "Update workspace metadata (admin/owner only)",
 	Args:  cobra.MaximumNArgs(1),
 	RunE:  runWorkspaceUpdate,
-}
-
-var workspaceSwitchCmd = &cobra.Command{
-	Use:   "switch <workspace-id|slug|prefix>",
-	Short: "Set the default workspace for this profile",
-	Long: "Sets the default workspace for the current profile after verifying you " +
-		"have access to it. Accepts a full UUID, a slug, or a short UUID " +
-		"prefix (≥4 hex chars) as shown in 'workspace list'. Subsequent " +
-		"commands without --workspace-id or MULTICA_WORKSPACE_ID will target " +
-		"this workspace.\n\n" +
-		"Resolution priority (highest to lowest): --workspace-id flag, " +
-		"MULTICA_WORKSPACE_ID env, profile default (set by this command).\n\n" +
-		"For low-level use, 'multica config set workspace_id <id>' writes the " +
-		"same setting without verification.",
-	Args: exactArgs(1),
-	RunE: runWorkspaceSwitch,
 }
 
 var workspaceMcpCmd = &cobra.Command{
@@ -159,13 +114,10 @@ var workspaceMcpRemoveCmd = &cobra.Command{
 
 func init() {
 	workspaceCmd.AddCommand(workspaceListCmd)
-	workspaceCmd.AddCommand(workspaceCreateCmd)
 	workspaceCmd.AddCommand(workspaceGetCmd)
 	workspaceCmd.AddCommand(workspaceMemberCmd)
 	workspaceMemberCmd.AddCommand(workspaceMemberListCmd)
-	workspaceMemberCmd.AddCommand(workspaceMemberInviteCmd)
 	workspaceCmd.AddCommand(workspaceUpdateCmd)
-	workspaceCmd.AddCommand(workspaceSwitchCmd)
 	workspaceCmd.AddCommand(workspaceMcpCmd)
 	workspaceMcpCmd.AddCommand(workspaceMcpListCmd)
 	workspaceMcpCmd.AddCommand(workspaceMcpAddCmd)
@@ -174,18 +126,8 @@ func init() {
 
 	workspaceListCmd.Flags().String("output", "table", "Output format: table or json")
 	workspaceListCmd.Flags().Bool("full-id", false, "Show full UUIDs in table output")
-	workspaceCreateCmd.Flags().String("name", "", "Workspace name")
-	workspaceCreateCmd.Flags().String("slug", "", "Workspace slug")
-	workspaceCreateCmd.Flags().String("description", "", "Workspace description (preserves literal text. Use --description-stdin for multi-line input)")
-	workspaceCreateCmd.Flags().Bool("description-stdin", false, "Read description from stdin (preserves multi-line content verbatim)")
-	workspaceCreateCmd.Flags().String("context", "", "Workspace context (preserves literal text. Use --context-stdin for multi-line input)")
-	workspaceCreateCmd.Flags().Bool("context-stdin", false, "Read context from stdin (preserves multi-line content verbatim)")
-	workspaceCreateCmd.Flags().String("issue-prefix", "", "Issue prefix (uppercased server-side)")
-	workspaceCreateCmd.Flags().String("output", "json", "Output format: table or json")
 	workspaceGetCmd.Flags().String("output", "json", "Output format: table or json")
 	workspaceMemberListCmd.Flags().String("output", "table", "Output format: table or json")
-	workspaceMemberInviteCmd.Flags().String("role", "member", "Member role to grant: member or admin (owner is not allowed)")
-	workspaceMemberInviteCmd.Flags().String("output", "table", "Output format: table or json")
 
 	workspaceUpdateCmd.Flags().String("name", "", "New workspace name")
 	workspaceUpdateCmd.Flags().String("description", "", "New description (preserves literal text. Use --description-stdin for multi-line input)")
@@ -212,7 +154,7 @@ func init() {
 }
 
 // workspaceSummary is the subset of fields the CLI needs from /api/workspaces
-// to drive list and switch. Keeping it here (instead of using the full
+// to display the personal workspace. Keeping it here (instead of using the full
 // WorkspaceResponse) avoids a dependency on the handler package.
 type workspaceSummary struct {
 	ID   string `json:"id"`
@@ -220,9 +162,7 @@ type workspaceSummary struct {
 	Slug string `json:"slug"`
 }
 
-// fetchWorkspaces lists all workspaces the authenticated user belongs to. It
-// is shared by `list` and `switch` so both see the same access-controlled view
-// of workspaces.
+// fetchWorkspaces returns the workspaces visible to this credential.
 func fetchWorkspaces(ctx context.Context, cmd *cobra.Command) ([]workspaceSummary, error) {
 	serverURL := resolveServerURL(cmd)
 	token := resolveToken(cmd)
@@ -272,82 +212,9 @@ func runWorkspaceList(cmd *cobra.Command, _ []string) error {
 		return err
 	}
 	if currentID != "" {
-		fmt.Fprintln(os.Stderr, "\n* = current default workspace (use 'multica workspace switch <id|slug|prefix>' to change)")
-	} else {
-		fmt.Fprintln(os.Stderr, "\nNo default workspace set. Use 'multica workspace switch <id|slug|prefix>' to pick one.")
+		fmt.Fprintln(os.Stderr, "\n* = workspace for this profile")
 	}
-	fmt.Fprintln(os.Stderr, "Tip: pass the ID column, SLUG, or full UUID (--full-id) to 'workspace get/update/switch'.")
 	return nil
-}
-
-func buildWorkspaceCreateBody(cmd *cobra.Command) (map[string]any, error) {
-	name, _ := cmd.Flags().GetString("name")
-	if strings.TrimSpace(name) == "" {
-		return nil, fmt.Errorf("--name is required")
-	}
-
-	// The server requires both name and slug (POST /api/workspaces returns 400
-	// without them) and the slug is immutable after creation, so it must be
-	// chosen explicitly here rather than silently omitted.
-	slug, _ := cmd.Flags().GetString("slug")
-	if strings.TrimSpace(slug) == "" {
-		return nil, fmt.Errorf("--slug is required")
-	}
-
-	// A single stdin stream cannot feed two fields: whichever field reads first
-	// drains it and the other gets EOF. Reject the ambiguous combination up
-	// front instead of surfacing a misleading "content is empty" error.
-	descStdin, _ := cmd.Flags().GetBool("description-stdin")
-	ctxStdin, _ := cmd.Flags().GetBool("context-stdin")
-	if descStdin && ctxStdin {
-		return nil, fmt.Errorf("--description-stdin and --context-stdin cannot be combined; a single stdin cannot feed both fields — pass one of them inline")
-	}
-
-	body := map[string]any{"name": name, "slug": slug}
-	if cmd.Flags().Changed("description") || cmd.Flags().Changed("description-stdin") {
-		desc, _, err := resolveTextFlag(cmd, "description")
-		if err != nil {
-			return nil, err
-		}
-		body["description"] = desc
-	}
-	if cmd.Flags().Changed("context") || cmd.Flags().Changed("context-stdin") {
-		ctxText, _, err := resolveTextFlag(cmd, "context")
-		if err != nil {
-			return nil, err
-		}
-		body["context"] = ctxText
-	}
-	if cmd.Flags().Changed("issue-prefix") {
-		v, _ := cmd.Flags().GetString("issue-prefix")
-		if strings.TrimSpace(v) == "" {
-			return nil, fmt.Errorf("--issue-prefix cannot be empty; omit it to use the server-generated prefix")
-		}
-		body["issue_prefix"] = v
-	}
-	return body, nil
-}
-
-func runWorkspaceCreate(cmd *cobra.Command, _ []string) error {
-	body, err := buildWorkspaceCreateBody(cmd)
-	if err != nil {
-		return err
-	}
-
-	client, err := newAPIClient(cmd)
-	if err != nil {
-		return err
-	}
-	client.WorkspaceID = ""
-
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-
-	var ws map[string]any
-	if err := client.PostJSON(ctx, "/api/workspaces", body, &ws); err != nil {
-		return fmt.Errorf("create workspace: %w", err)
-	}
-	return printWorkspace(cmd, ws)
 }
 
 // resolveWorkspaceByIDOrSlug looks up a workspace in the caller's accessible
@@ -379,7 +246,7 @@ func resolveWorkspaceByIDOrSlug(workspaces []workspaceSummary, target string) (w
 
 	// Fall back to short UUID prefix matching, so values copied from
 	// `workspace list`'s default (truncated) ID column round-trip back into
-	// get/update/switch. normalizeUUIDPrefix enforces ≥4 hex chars to avoid
+	// get/update. normalizeUUIDPrefix enforces ≥4 hex chars to avoid
 	// surprises from arbitrary substrings.
 	if prefix, err := normalizeUUIDPrefix(target); err == nil {
 		matches := make([]workspaceSummary, 0, 1)
@@ -413,11 +280,7 @@ func ambiguousWorkspacePrefixError(input string, matches []workspaceSummary) err
 	return fmt.Errorf("ambiguous workspace id prefix %q; matches:\n%s\nUse more characters, the slug, or the full UUID", input, strings.Join(parts, "\n"))
 }
 
-// resolveWorkspaceRef fetches the caller's workspaces and resolves the input
-// (UUID, slug, or short UUID prefix) to a workspaceSummary. Shared by
-// `workspace get`, `workspace update`, `workspace member list`, and
-// `workspace switch` so all four accept the same identifiers users see in
-// `workspace list`.
+// resolveWorkspaceRef accepts the UUID, slug or prefix displayed by workspace list.
 func resolveWorkspaceRef(ctx context.Context, cmd *cobra.Command, input string) (workspaceSummary, error) {
 	target := strings.TrimSpace(input)
 	if target == "" {
@@ -428,32 +291,6 @@ func resolveWorkspaceRef(ctx context.Context, cmd *cobra.Command, input string) 
 		return workspaceSummary{}, err
 	}
 	return resolveWorkspaceByIDOrSlug(workspaces, target)
-}
-
-func runWorkspaceSwitch(cmd *cobra.Command, args []string) error {
-	if err := requireHumanLocalCommand("workspace switch"); err != nil {
-		return err
-	}
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-
-	ws, err := resolveWorkspaceRef(ctx, cmd, args[0])
-	if err != nil {
-		return err
-	}
-
-	profile := resolveProfile(cmd)
-	cfg, err := cli.LoadCLIConfigForProfile(profile)
-	if err != nil {
-		return err
-	}
-	cfg.WorkspaceID = ws.ID
-	if err := cli.SaveCLIConfigForProfile(cfg, profile); err != nil {
-		return err
-	}
-
-	fmt.Fprintf(os.Stdout, "Switched to workspace: %s (%s)\n", ws.Name, ws.ID)
-	return nil
 }
 
 // resolveWorkspaceArg returns the canonical UUID for a workspace command that
@@ -822,59 +659,5 @@ func runWorkspaceMembers(cmd *cobra.Command, args []string) error {
 		})
 	}
 	cli.PrintTable(os.Stdout, headers, rows)
-	return nil
-}
-
-func runWorkspaceMemberInvite(cmd *cobra.Command, args []string) error {
-	email := strings.ToLower(strings.TrimSpace(args[0]))
-	if email == "" {
-		return fmt.Errorf("email is required")
-	}
-
-	// Validate the role client-side to fail fast with a clear message; the
-	// server enforces the same rule (normalizeMemberRole rejects unknown roles
-	// and CreateInvitation refuses owner). Keep the accepted set in sync.
-	role, _ := cmd.Flags().GetString("role")
-	role = strings.ToLower(strings.TrimSpace(role))
-	if role == "" {
-		role = "member"
-	}
-	switch role {
-	case "member", "admin":
-	case "owner":
-		return fmt.Errorf("cannot invite as owner; use --role member or --role admin")
-	default:
-		return fmt.Errorf("invalid --role %q; expected member or admin", role)
-	}
-
-	wsID, err := resolveWorkspaceArg(cmd, args[1:])
-	if err != nil {
-		return err
-	}
-	if wsID == "" {
-		return fmt.Errorf("workspace ID is required: pass an id/slug/prefix as argument or set MULTICA_WORKSPACE_ID")
-	}
-
-	client, err := newAPIClient(cmd)
-	if err != nil {
-		return err
-	}
-
-	ctx, cancel := cli.APIContext(context.Background())
-	defer cancel()
-
-	body := map[string]any{"email": email, "role": role}
-	var inv map[string]any
-	if err := client.PostJSON(ctx, "/api/workspaces/"+wsID+"/members", body, &inv); err != nil {
-		return fmt.Errorf("invite member: %w", err)
-	}
-
-	output, _ := cmd.Flags().GetString("output")
-	if output == "json" {
-		return cli.PrintJSON(os.Stdout, inv)
-	}
-
-	fmt.Fprintf(os.Stdout, "Invitation sent to %s (role: %s, status: %s)\n",
-		strVal(inv, "invitee_email"), strVal(inv, "role"), strVal(inv, "status"))
 	return nil
 }

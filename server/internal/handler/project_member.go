@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -485,156 +483,6 @@ func (h *Handler) listProjectMemberResponses(r *http.Request, project db.Project
 		}
 	}
 	return resp, nil
-}
-
-// ListProjectMembers — GET /api/projects/{id}/members
-func (h *Handler) ListProjectMembers(w http.ResponseWriter, r *http.Request) {
-	project, ok := h.loadVisibleProject(w, r)
-	if !ok {
-		return
-	}
-	resp, err := h.listProjectMemberResponses(r, project)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to list project members")
-		return
-	}
-	// manager_id names the member who manages access besides workspace owners
-	// and admins, so a client can show who that is and whether it is the
-	// caller without repeating the rule.
-	manager, err := h.projectAccessManager(r.Context(), project)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to resolve project access")
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"members": resp, "total": len(resp), "manager_id": uuidToPtr(manager)})
-}
-
-// AddProjectMembers — POST /api/projects/{id}/members {"user_ids": [...]}
-func (h *Handler) AddProjectMembers(w http.ResponseWriter, r *http.Request) {
-	project, ok := h.loadVisibleProject(w, r)
-	if !ok {
-		return
-	}
-	workspaceID := uuidToString(project.WorkspaceID)
-	if !h.requireHumanProjectAccessActor(w, r, workspaceID) {
-		return
-	}
-	var req AddProjectMembersRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	ids, ok := parseProjectMemberIDs(w, req.UserIDs, "user_ids")
-	if !ok {
-		return
-	}
-	if len(ids) == 0 {
-		writeError(w, http.StatusBadRequest, "user_ids is required")
-		return
-	}
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-	if !h.requireProjectAccessManager(w, r, member, project, "only workspace admins and the member who manages this project's access can add members") {
-		return
-	}
-	// Sharing the project with a guest who is not in it yet is a guest
-	// addition (MUL-9420), whatever the project's visibility.
-	guestAdmission, ok := h.requireGuestProjectAddition(w, r, project.WorkspaceID, project.ID, ids)
-	if !ok {
-		return
-	}
-	var admission featureAdmission
-	if projectVisibilityOrDefault(project.Visibility) == projectaccess.VisibilityPrivate {
-		grows, err := h.projectMembersGrow(r, project, ids)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "failed to list project members")
-			return
-		}
-		if grows {
-			if admission, ok = h.requireFeatureAddition(w, r, project.WorkspaceID, entitlement.FeaturePrivateProjects, privateProjectOpAddMembers); !ok {
-				return
-			}
-		}
-	}
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to start transaction")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-	inserted, err := qtx.AddProjectMembers(r.Context(), db.AddProjectMembersParams{
-		ProjectID:   project.ID,
-		WorkspaceID: project.WorkspaceID,
-		UserIds:     ids,
-		AddedBy:     member.UserID,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to add project members")
-		return
-	}
-	if !h.allProjectMembersExist(w, r, qtx, project, ids, inserted) {
-		return
-	}
-	if err := touchProjectSearchIndex(r, qtx, project); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to update search index")
-		return
-	}
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to commit project members")
-		return
-	}
-	admission.admitted(r.Context())
-	guestAdmission.admitted(r.Context())
-	h.publishProjectMembersChanged(project, member.UserID)
-	h.ListProjectMembers(w, r)
-}
-
-// RemoveProjectMember — DELETE /api/projects/{id}/members/{userId}
-func (h *Handler) RemoveProjectMember(w http.ResponseWriter, r *http.Request) {
-	project, ok := h.loadVisibleProject(w, r)
-	if !ok {
-		return
-	}
-	workspaceID := uuidToString(project.WorkspaceID)
-	if !h.requireHumanProjectAccessActor(w, r, workspaceID) {
-		return
-	}
-	target, ok := parseUUIDOrBadRequest(w, chi.URLParam(r, "userId"), "user id")
-	if !ok {
-		return
-	}
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return
-	}
-	if !h.requireProjectAccessManager(w, r, member, project, "only workspace admins and the member who manages this project's access can remove project members") {
-		return
-	}
-	if project.LeadType.Valid && project.LeadType.String == "member" && project.LeadID == target {
-		writeError(w, http.StatusConflict, "change the project lead before removing the current lead")
-		return
-	}
-	removed, err := h.Queries.DeleteProjectMember(r.Context(), db.DeleteProjectMemberParams{
-		ProjectID:   project.ID,
-		WorkspaceID: project.WorkspaceID,
-		UserID:      target,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to remove project member")
-		return
-	}
-	if removed == 0 {
-		writeError(w, http.StatusNotFound, "project member not found")
-		return
-	}
-	if err := touchProjectSearchIndex(r, h.Queries, project); err != nil {
-		slog.Warn("touch project search index failed", append(logger.RequestAttrs(r), "project_id", uuidToString(project.ID), "error", err)...)
-	}
-	h.publishProjectMembersChanged(project, member.UserID)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) isWorkspaceMemberUser(r *http.Request, workspaceID, userID pgtype.UUID) (bool, error) {

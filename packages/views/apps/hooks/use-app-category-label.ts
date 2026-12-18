@@ -8,7 +8,7 @@ import {
   type KnownAppCategory,
 } from "../lib/categories";
 
-/** Translated labels for known app categories; Composio's name, title-cased, for the rest. */
+/** Use the catalog label when a category has no translation. */
 export function useAppCategoryLabel() {
   const { t } = useT("settings");
   return useMemo(() => {

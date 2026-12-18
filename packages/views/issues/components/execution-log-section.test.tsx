@@ -507,8 +507,8 @@ function usageSlice(overrides: Partial<TaskUsage> = {}): TaskUsage {
 
 describe("per-run token usage", () => {
   it.each([
-    ["en", "1.25 Qoder Cloud Agents credits"],
-    ["zh-Hans", "1.25 Qoder Cloud Agents 积分"],
+    ["en", "1.25 Acme credits"],
+    ["zh-Hans", "1.25 Acme 积分"],
   ] as const)("names the provider's credits in %s", (locale, expected) => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -518,7 +518,7 @@ describe("per-run token usage", () => {
         status: "completed",
         completed_at: "2026-06-08T08:04:00Z",
         usage: [usageSlice({
-          provider: "qoder_cloud", model: "",
+          provider: "acme", model: "",
           input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
           credits_micros: 1_250_000,
         })],

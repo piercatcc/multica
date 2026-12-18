@@ -170,17 +170,16 @@ func (s *Service) archiveAdminNotifications(ctx context.Context, req db.AppActio
 	}
 }
 
-// Approve executes an approved request with args (nil keeps the agent's) and
-// resumes the agent with the outcome. Only the approver may approve.
-func (s *Service) Approve(ctx context.Context, workspaceID, actorID, requestID pgtype.UUID, args map[string]any) (db.AppActionRequest, error) {
-	decided, err := s.approve(ctx, workspaceID, actorID, requestID, args)
+// Approve confirms a connection request and resumes the requesting task.
+func (s *Service) Approve(ctx context.Context, workspaceID, actorID, requestID pgtype.UUID) (db.AppActionRequest, error) {
+	decided, err := s.approve(ctx, workspaceID, actorID, requestID)
 	if err == nil {
 		s.endTeamRequests(ctx, actorID, "app_request_decided", decided)
 	}
 	return decided, err
 }
 
-func (s *Service) approve(ctx context.Context, workspaceID, actorID, requestID pgtype.UUID, args map[string]any) (db.AppActionRequest, error) {
+func (s *Service) approve(ctx context.Context, workspaceID, actorID, requestID pgtype.UUID) (db.AppActionRequest, error) {
 	req, asAdmin, err := s.pendingForDecider(ctx, workspaceID, actorID, requestID)
 	if err != nil {
 		return db.AppActionRequest{}, err
@@ -189,33 +188,25 @@ func (s *Service) approve(ctx context.Context, workspaceID, actorID, requestID p
 		s.withdraw(ctx, req)
 		return db.AppActionRequest{}, ErrNoLongerAllowed
 	}
-	addsApp := false
-	if req.Kind == KindConnect {
-		if _, has := s.agentApp(ctx, req.AgentID, req.ToolkitSlug); req.TaskID.Valid && !has {
-			if req.AccountScope != ScopePersonal || !s.mayManage(ctx, req.WorkspaceID, req.AgentID, actorID) ||
-				!s.Catalog(ctx, workspaceID).Allows(req.ToolkitSlug) {
-				s.withdraw(ctx, req)
-				return db.AppActionRequest{}, ErrCannotAddApp
-			}
-			addsApp = true
-		}
-		if _, err := s.resolveAccount(ctx, workspaceID, req.ApproverUserID, req.ToolkitSlug, req.AccountScope); err != nil {
-			return db.AppActionRequest{}, ErrAccountMissing
-		}
-	} else if acct, err := s.resolveAccount(ctx, workspaceID, actorID, req.ToolkitSlug, req.AccountScope); err == nil &&
-		s.overLimit(ctx, workspaceID, req.ToolkitSlug, acct) {
-		// Checked before deciding, so the request stays pending and retryable.
-		return db.AppActionRequest{}, ErrRateLimited
+	// Only connection approvals remain. Never replay a stored tool invocation.
+	if req.Kind != KindConnect || !s.Supports(req.ToolkitSlug) {
+		return db.AppActionRequest{}, ErrNoLongerAllowed
 	}
-	approvedArgs := req.Arguments
-	if args != nil && req.Kind == KindAction {
-		if approvedArgs, err = json.Marshal(args); err != nil {
-			return db.AppActionRequest{}, err
+	addsApp := false
+	if _, has := s.agentApp(ctx, req.AgentID, req.ToolkitSlug); req.TaskID.Valid && !has {
+		if req.AccountScope != ScopePersonal || !s.mayManage(ctx, req.WorkspaceID, req.AgentID, actorID) ||
+			!s.Catalog(ctx, workspaceID).Allows(req.ToolkitSlug) {
+			s.withdraw(ctx, req)
+			return db.AppActionRequest{}, ErrCannotAddApp
 		}
+		addsApp = true
+	}
+	if _, err := s.resolveAccount(ctx, workspaceID, req.ApproverUserID, req.ToolkitSlug, req.AccountScope); err != nil {
+		return db.AppActionRequest{}, ErrAccountMissing
 	}
 	decided, err := s.q.DecideAppActionRequest(ctx, db.DecideAppActionRequestParams{
 		ID: requestID, WorkspaceID: workspaceID, Status: "approved", DecidedBy: actorID,
-		ApprovedArguments: approvedArgs, AsAdmin: asAdmin,
+		ApprovedArguments: req.Arguments, AsAdmin: asAdmin,
 	})
 	if isNoRows(err) {
 		return db.AppActionRequest{}, ErrNotPending
@@ -223,45 +214,38 @@ func (s *Service) approve(ctx context.Context, workspaceID, actorID, requestID p
 	if err != nil {
 		return db.AppActionRequest{}, err
 	}
-	if decided.Kind == KindConnect {
-		if !decided.TaskID.Valid {
-			s.publishChange(decided)
-			s.notify(ctx, decided, NotifActionResult)
-			return decided, nil
-		}
-		note := fmt.Sprintf("The %s account you asked for (request %s) is now connected. Continue the task and use the app.",
-			appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
-		if isTeamConnect(decided) {
-			note = fmt.Sprintf("A workspace admin connected the team %s account you asked for (request %s). Continue the task and use the app.",
-				appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
-		}
-		if addsApp {
-			if err := s.addPersonalApp(ctx, decided, actorID); err != nil {
-				slog.Warn("connectedapps: add app on approval failed", "request_id", util.UUIDToString(decided.ID), "error", err)
-				if row, serr := s.q.SetAppActionRequestOutcome(ctx, db.SetAppActionRequestOutcomeParams{
-					ID: decided.ID, WorkspaceID: decided.WorkspaceID, Status: "failed",
-					Error: pgtype.Text{String: "the app could not be added to the agent", Valid: true},
-				}); serr == nil {
-					decided = row
-				}
-				s.publishChange(decided)
-				s.resume(ctx, decided, actorID, fmt.Sprintf(
-					"The person approved adding %s to you (request %s), but adding it failed. Continue without it and explain in your reply.",
-					appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID)))
-				return decided, nil
-			}
-			note = fmt.Sprintf("The person added %s to your apps and connected their account (request %s). Continue the task and use the app.",
-				appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
-		}
+	if !decided.TaskID.Valid {
 		s.publishChange(decided)
-		s.resume(ctx, decided, actorID, note)
+		s.notify(ctx, decided, NotifActionResult)
 		return decided, nil
 	}
-
-	final, note := s.executeApproved(ctx, decided)
-	s.publishChange(final)
-	s.resume(ctx, final, actorID, note)
-	return final, nil
+	note := fmt.Sprintf("The %s account you asked for (request %s) is now connected. Continue the task and use the app.",
+		appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
+	if isTeamConnect(decided) {
+		note = fmt.Sprintf("A workspace admin connected the team %s account you asked for (request %s). Continue the task and use the app.",
+			appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
+	}
+	if addsApp {
+		if err := s.addPersonalApp(ctx, decided, actorID); err != nil {
+			slog.Warn("connectedapps: add app on approval failed", "request_id", util.UUIDToString(decided.ID), "error", err)
+			if row, serr := s.q.SetAppActionRequestOutcome(ctx, db.SetAppActionRequestOutcomeParams{
+				ID: decided.ID, WorkspaceID: decided.WorkspaceID, Status: "failed",
+				Error: pgtype.Text{String: "the app could not be added to the agent", Valid: true},
+			}); serr == nil {
+				decided = row
+			}
+			s.publishChange(decided)
+			s.resume(ctx, decided, actorID, fmt.Sprintf(
+				"The person approved adding %s to you (request %s), but adding it failed. Continue without it and explain in your reply.",
+				appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID)))
+			return decided, nil
+		}
+		note = fmt.Sprintf("The person added %s to your apps and connected their account (request %s). Continue the task and use the app.",
+			appLabel(decided.ToolkitSlug), util.UUIDToString(decided.ID))
+	}
+	s.publishChange(decided)
+	s.resume(ctx, decided, actorID, note)
+	return decided, nil
 }
 
 // ResolveConnectRequests completes the connection requests a member was
@@ -276,7 +260,7 @@ func (s *Service) ResolveConnectRequests(ctx context.Context, workspaceID, userI
 		return
 	}
 	for _, r := range rows {
-		if _, err := s.Approve(ctx, r.WorkspaceID, userID, r.ID, nil); err != nil &&
+		if _, err := s.Approve(ctx, r.WorkspaceID, userID, r.ID); err != nil &&
 			!errors.Is(err, ErrNotPending) && !errors.Is(err, ErrNoLongerAllowed) && !errors.Is(err, ErrCannotAddApp) {
 			slog.Warn("connectedapps: resolve connect request failed", "request_id", util.UUIDToString(r.ID), "error", err)
 		}
@@ -296,7 +280,7 @@ func (s *Service) ResolveTeamConnectRequests(ctx context.Context, workspaceID, a
 	}
 	var decided []db.AppActionRequest
 	for _, r := range rows {
-		row, err := s.approve(ctx, workspaceID, adminID, r.ID, nil)
+		row, err := s.approve(ctx, workspaceID, adminID, r.ID)
 		if err == nil {
 			decided = append(decided, row)
 		} else if !errors.Is(err, ErrNotPending) && !errors.Is(err, ErrNoLongerAllowed) && !errors.Is(err, ErrCannotAddApp) {
@@ -416,96 +400,6 @@ func personalOwner(req db.AppActionRequest) pgtype.UUID {
 		return req.ApproverUserID
 	}
 	return pgtype.UUID{}
-}
-
-// executeApproved runs an approved request. The agent's app, the account and
-// the rules are checked again: anything that changed while the request waited
-// and now forbids the call fails the request instead of running it.
-func (s *Service) executeApproved(ctx context.Context, req db.AppActionRequest) (db.AppActionRequest, string) {
-	label := fmt.Sprintf("%s request %s (%s)", appLabel(req.ToolkitSlug), util.UUIDToString(req.ID), req.ToolSlug)
-	call := toolCall{
-		workspaceID: req.WorkspaceID, taskID: req.TaskID, agentID: req.AgentID,
-		issueID: req.IssueID, chatSessionID: req.ChatSessionID, triggeredBy: req.ApproverUserID,
-		acct:    account{scope: req.AccountScope, owner: personalOwner(req)},
-		toolkit: req.ToolkitSlug, tool: req.ToolSlug, class: req.ActionClass, requestID: req.ID,
-	}
-	failAs := func(outcome, msg string) (db.AppActionRequest, string) {
-		call.outcome, call.err = outcome, truncate(msg, 500)
-		s.recordCall(ctx, call)
-		row, err := s.q.SetAppActionRequestOutcome(ctx, db.SetAppActionRequestOutcomeParams{
-			ID: req.ID, WorkspaceID: req.WorkspaceID, Status: "failed",
-			Error: pgtype.Text{String: truncate(msg, 2000), Valid: true},
-		})
-		if err != nil {
-			row = req
-		}
-		return row, fmt.Sprintf("Your %s was approved, but running it failed: %s. Decide how to continue; do not resubmit the same call unless the failure was transient.", label, msg)
-	}
-	fail := func(msg string) (db.AppActionRequest, string) { return failAs("error", msg) }
-
-	app, ok := s.agentApp(ctx, req.AgentID, req.ToolkitSlug)
-	if !ok {
-		return fail("the app is no longer attached to the agent")
-	}
-	if !s.Catalog(ctx, req.WorkspaceID).Allows(req.ToolkitSlug) {
-		return fail("the workspace no longer allows this app")
-	}
-	acct, err := s.resolveAccount(ctx, req.WorkspaceID, req.ApproverUserID, req.ToolkitSlug, req.AccountScope)
-	if err != nil {
-		return fail("the account is no longer connected")
-	}
-	call.acct = acct
-	tool, err := s.composio.GetTool(ctx, req.ToolkitSlug, req.ToolSlug)
-	if err != nil {
-		return fail("the tool could not be loaded")
-	}
-	var args map[string]any
-	if err := json.Unmarshal(req.ApprovedArguments, &args); err != nil {
-		return fail("the approved arguments are invalid")
-	}
-	class := ClassifyCall(s.classify(ctx, req.WorkspaceID, req.ToolkitSlug, tool), tool.Slug, args)
-	rule, err := s.accountRule(ctx, req.WorkspaceID, req.ToolkitSlug, acct, class)
-	if err != nil {
-		return fail("the rules could not be read")
-	}
-	if Decide(req.ToolkitSlug, app.Level, class, rule) == PolicyBlock {
-		return fail("a rule now blocks this call")
-	}
-	// Last: it counts the call, which runs right after.
-	if s.quota != nil {
-		countedIn, exceeded := s.quota.Admit(ctx, req.WorkspaceID)
-		if exceeded != nil {
-			return failAs("quota_exceeded", exceeded.Message())
-		}
-		call.meteredPeriod = countedIn
-	}
-	resp, err := s.composio.ExecuteTool(ctx, acct.connectedAccountID, acct.composioUserID, *tool, args)
-	s.touch(ctx, req.WorkspaceID, acct)
-	if err != nil {
-		logExecutionFailure(ctx, call, "request_failed")
-		return fail(truncate(err.Error(), 500))
-	}
-	if !resp.Successful {
-		logExecutionFailure(ctx, call, "tool_unsuccessful")
-		return fail(truncate(resp.Error, 500))
-	}
-	result, err := json.Marshal(resp.Data)
-	if err != nil || len(result) > maxResultBytes {
-		result = []byte(`{"truncated":true}`)
-	}
-	call.outcome = "approved"
-	s.recordCall(ctx, call)
-	row, err := s.q.SetAppActionRequestOutcome(ctx, db.SetAppActionRequestOutcomeParams{
-		ID: req.ID, WorkspaceID: req.WorkspaceID, Status: "approved", Result: result,
-	})
-	if err != nil {
-		row = req
-	}
-	edited := ""
-	if string(req.ApprovedArguments) != string(req.Arguments) {
-		edited = " The person edited the arguments before approving; the result reflects their version."
-	}
-	return row, fmt.Sprintf("Your %s was approved and Multica ran it.%s Result:\n```json\n%s\n```\nContinue the task from here. Do not call the tool again for this request.", label, edited, string(result))
 }
 
 func (s *Service) agentApp(ctx context.Context, agentID pgtype.UUID, slug string) (db.AgentApp, bool) {

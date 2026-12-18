@@ -2,7 +2,6 @@
 
 import {
   useEffect,
-  useMemo,
   useState,
   useCallback,
   useSyncExternalStore,
@@ -32,15 +31,6 @@ type EventHandler = (payload: unknown, actorId?: string, actorType?: string) => 
 
 export { useWS, useOptionalWS, type WSStatus } from "./context";
 
-/** The co-editing service is served next to realtime: `…/ws` → `…/collab`. */
-export function collabUrlFromWsUrl(wsUrl: string): string {
-  const url = new URL(wsUrl, globalThis.location?.href ?? "http://localhost");
-  if (url.protocol === "http:") url.protocol = "ws:";
-  if (url.protocol === "https:") url.protocol = "wss:";
-  url.pathname = url.pathname.replace(/\/ws\/?$/, "") + "/collab";
-  url.search = "";
-  return url.toString();
-}
 
 export interface WSProviderProps {
   children: ReactNode;
@@ -209,12 +199,10 @@ export function WSProvider({
     [wsClient],
   );
 
-  const collabUrl = useMemo(() => collabUrlFromWsUrl(wsUrl), [wsUrl]);
 
   return (
     <WSContext.Provider
       value={{
-        collabUrl,
         subscribe,
         onReconnect: onReconnectCb,
         subscribeStatus,

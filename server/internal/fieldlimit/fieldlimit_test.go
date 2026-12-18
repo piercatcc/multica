@@ -139,28 +139,6 @@ func TestCheckDocContent(t *testing.T) {
 	}
 }
 
-func TestDocOverLiveLimit(t *testing.T) {
-	max := DocLiveMaxChars
-	if max != 65536 {
-		t.Fatalf("DocLiveMaxChars = %d", max)
-	}
-	for _, tc := range []struct {
-		content string
-		want    bool
-	}{
-		{"", false},
-		{strings.Repeat("a", max), false},
-		{strings.Repeat("a", max+1), true},
-		// Characters, not bytes.
-		{strings.Repeat("界", max), false},
-		{strings.Repeat("🙂", max+1), true},
-	} {
-		if got := DocOverLiveLimit(tc.content); got != tc.want {
-			t.Errorf("DocOverLiveLimit(%d chars, %d bytes) = %v, want %v", utf8.RuneCountInString(tc.content), len(tc.content), got, tc.want)
-		}
-	}
-}
-
 func TestDocEditMaxBytes(t *testing.T) {
 	if got := DocEditMaxBytes("short"); got != 4*DocContentMaxChars {
 		t.Fatalf("under the limit: %d", got)

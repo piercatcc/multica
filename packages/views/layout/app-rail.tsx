@@ -57,11 +57,10 @@ import { AppLink, useIntentNavigate, useNavigation } from "../navigation";
 import { AccountMenu } from "./account-menu";
 import { useAppShell } from "./app-shell-context";
 import { NewIssueButton, SearchButton } from "./global-actions";
-import { HelpLauncher } from "./help-launcher";
 import { isPathWithin } from "./panel-nav";
 import { useTeamAgentStatus } from "./panels/team-status";
 import { RAIL_ICON_BUTTON_CLASS } from "./rail-styles";
-import { RailWorkspaces } from "./rail-workspaces";
+import { WorkspaceAvatar } from "../workspace/workspace-avatar";
 import { routeIconForPath } from "./route-icon-components";
 import { useDragClickGuard } from "./use-drag-click-guard";
 
@@ -379,7 +378,7 @@ function SortableRailItem({ id, children }: { id: RailSpaceId; children: React.R
 const DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToFirstScrollableAncestor];
 
 /**
- * The app rail: workspaces, New issue and search, the four spaces in the
+ * The app rail: workspace identity, New issue and search, the four spaces in the
  * user's order (drag to reorder), then help, settings and the account. It
  * sits on the app shell, outside the content card, and stays put while the
  * panel beside it collapses.
@@ -396,7 +395,8 @@ export function AppRail({
   const { t } = useT("layout");
   const p = useWorkspacePaths();
   const shell = useAppShell();
-  const wsId = useCurrentWorkspace()?.id;
+  const workspace = useCurrentWorkspace();
+  const wsId = workspace?.id;
   // A guest (MUL-9420) has only the Work space and cannot create issues.
   const guest = useIsGuest(wsId);
   const badges = useRailBadges(guest);
@@ -469,7 +469,18 @@ export function AppRail({
       )}
     >
       {topSlot}
-      <RailWorkspaces />
+      {workspace && (
+        <TooltipHint label={workspace.name} side="right">
+          <span data-slot="workspace-avatar" role="img" aria-label={workspace.name} className="inline-flex shrink-0">
+            <WorkspaceAvatar
+              name={workspace.name}
+              avatarUrl={workspace.avatar_url}
+              radius="lg"
+              className="h-[34px] w-[34px] border-surface-border bg-surface-raised text-body text-foreground shadow-surface"
+            />
+          </span>
+        </TooltipHint>
+      )}
       <div className="my-2 flex flex-col items-center gap-1">
         {!guest && <NewIssueButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />}
         <SearchButton className={RAIL_ICON_BUTTON_CLASS} tooltipSide="right" />
@@ -502,7 +513,6 @@ export function AppRail({
       )}
       <div className="mt-auto flex flex-col items-center gap-1 pt-2">
         {footerSlot}
-        <HelpLauncher />
         <TooltipHint label={t(($) => $.nav.settings)} side="right">
           <AppLink
             href={shell?.spaceHref("settings", p.settings()) ?? p.settings()}

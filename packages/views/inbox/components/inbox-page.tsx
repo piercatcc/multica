@@ -113,13 +113,9 @@ import { useTypeLabels } from "./inbox-detail-label";
 import {
   getInboxDisplayTitle,
   inboxRowHref,
-  isAutopilotQuotaNotice,
-  isQuotaNotice,
   isQuickCreateOutcome,
   resolveDetailItem,
 } from "./inbox-display";
-import { AutopilotQuotaNotice } from "./autopilot-quota-notice";
-import { AppCallQuotaNotice } from "./app-call-quota-notice";
 import { QuickCreateFailedNotice, QuickCreateResubmitButton } from "./quick-create-failed-notice";
 import { openQuickCreateFullForm } from "./quick-create-recovery";
 import { InboxEmptyState } from "./inbox-empty-state";
@@ -138,7 +134,6 @@ import { useInboxIssuePrefetch } from "./use-inbox-issue-prefetch";
 import { useInboxShortcut } from "./use-inbox-shortcut";
 import { InboxAppRequest } from "../../common/app-requests";
 import { useT } from "../../i18n";
-import { useLimitRecoveryPrompt } from "../../modals/use-limit-recovery-prompt";
 
 
 /** The phone's Inbox list, apart from the Work panel section's. */
@@ -148,9 +143,6 @@ export function InboxPage() {
   const queryClient = useQueryClient();
   const { t } = useT("inbox");
   const { t: tCommon } = useT("common");
-  const showAutopilotQuotaRecoveryPrompt = useLimitRecoveryPrompt(
-    "autopilot_quota",
-  );
   const { searchParams, replace, push } = useNavigation();
   const urlIssue = searchParams.get("issue") ?? "";
   const urlTab = inboxTabFromParam(searchParams.get("view"));
@@ -1234,30 +1226,21 @@ export function InboxPage() {
     {!isCompact && (
       <PageHeader className="@container/issue-header">
         <h1 className="min-w-0 flex-1 truncate text-body font-semibold">
-          {typeLabels[detailItem.type]}
+          {typeLabels[detailItem.type] ?? getInboxDisplayTitle(detailItem)}
         </h1>
         {keptNotice}
       </PageHeader>
     )}
     <div key={detailItem.id} className="animate-inbox-enter-fade min-h-0 flex-1 overflow-y-auto p-6">
       <h2 className="text-title font-semibold">
-        {isQuotaNotice(detailItem.type)
-          ? typeLabels[detailItem.type]
-          : detailItem.type === "quick_create_failed"
+        {detailItem.type === "quick_create_failed"
             ? t(($) => $.detail.quick_create_failed_title)
             : getInboxDisplayTitle(detailItem)}
       </h2>
       <p className="mt-1 text-body text-muted-foreground">
-        {typeLabels[detailItem.type]} · {timeAgo(detailItem.created_at)}
+        {typeLabels[detailItem.type] ?? getInboxDisplayTitle(detailItem)} · {timeAgo(detailItem.created_at)}
       </p>
-      {isAutopilotQuotaNotice(detailItem.type) ? (
-        <AutopilotQuotaNotice
-          item={detailItem}
-          onOpenRecovery={showAutopilotQuotaRecoveryPrompt}
-        />
-      ) : detailItem.type === "app_tool_calls_quota_exceeded" ? (
-        <AppCallQuotaNotice item={detailItem} />
-      ) : detailItem.type === "quick_create_failed" ? (
+      {detailItem.type === "quick_create_failed" ? (
         <QuickCreateFailedNotice item={detailItem} />
       ) : detailItem.type === "project_owner_joined" && detailItem.details?.joined_by ? (
         <div className="mt-4 text-body leading-relaxed text-foreground">

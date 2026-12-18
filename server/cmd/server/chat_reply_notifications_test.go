@@ -63,7 +63,7 @@ func TestChatReplyAlertChecksSourceMembership(t *testing.T) {
 				}
 				return
 			}
-			if len(fb.userCalls) != 1 || fb.userCalls[0].userID != "owner" || len(fb.userCalls[0].exclude) != 0 {
+			if len(fb.userCalls) != 1 || fb.userCalls[0].userID != "owner" {
 				t.Fatalf("alert must reach only the owner's connections in every workspace: %+v", fb.userCalls)
 			}
 			var frame struct {

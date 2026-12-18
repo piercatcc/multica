@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import type { AgentActivity } from "@multica/core/agents";
 import { configStore } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import type { Agent, AgentRuntime, MemberWithUser } from "@multica/core/types";
 import { renderWithI18n } from "../../test/i18n";
 
@@ -111,7 +111,6 @@ function renderPanel(
   }: { agent?: Agent; canEdit?: boolean } = {},
 ) {
   const onUpdate = vi.fn(async () => {});
-  const onEditAccess = vi.fn();
   const onOpenSettings = vi.fn();
   renderWithI18n(
     <QueryClientProvider
@@ -127,12 +126,11 @@ function renderPanel(
         currentUserId="user-1"
         canEdit={canEdit}
         onUpdate={onUpdate}
-        onEditAccess={onEditAccess}
         onOpenSettings={onOpenSettings}
       />
     </QueryClientProvider>,
   );
-  return { onUpdate, onEditAccess, onOpenSettings };
+  return { onUpdate, onOpenSettings };
 }
 
 function activityToday(total: number, completed: number, failed: number): AgentActivity {
@@ -151,7 +149,7 @@ beforeEach(() => {
   pickers.model = null;
   activityRef.current = new Map();
   mockInitiateListModels.mockReset();
-  configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: false });
+  configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: false });
 });
 afterEach(cleanup);
 
@@ -166,7 +164,6 @@ describe("AgentPropertiesPanel", () => {
       "Runtime",
       "CLI",
       "Model",
-      "Access",
       "Runs (7d)",
       "Created",
     ]) {
@@ -213,28 +210,6 @@ describe("AgentPropertiesPanel", () => {
     expect(pickers.runtime?.runtimes.map((r) => r.id)).toEqual(["rt-claude"]);
   });
 
-  it("locks the runtime and shows the Qoder agent instead of a model on Qoder", () => {
-    renderPanel(qoder, {
-      agent: agentOn(qoder, { runtime_config: { qoder_agent_id: "qa-42" } }),
-    });
-
-    expect(pickers.runtime?.canEdit).toBe(false);
-    expect(pickers.model).toBeNull();
-    expect(screen.queryByText("Model")).not.toBeInTheDocument();
-    expect(screen.getByText("Remote agent")).toBeInTheDocument();
-    expect(screen.getByText("qa-42")).toBeInTheDocument();
-    expect(mockInitiateListModels).not.toHaveBeenCalled();
-  });
-
-  it("opens the access form from the Access value", () => {
-    const { onEditAccess } = renderPanel(claude, {
-      agent: agentOn(claude, { permission_mode: "private", invocation_targets: [] }),
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /^Access: .+\. Change access$/ }));
-    expect(onEditAccess).toHaveBeenCalledTimes(1);
-  });
-
   it("opens the full settings from All settings", () => {
     const { onOpenSettings } = renderPanel(claude);
 
@@ -268,7 +243,7 @@ describe("AgentPropertiesPanel Apps line", () => {
   });
 
   function withApps(scopes: Record<string, "team" | "personal">, personal: ReturnType<typeof account>[]) {
-    configStore.getState().setFeatureFlags({ [COMPOSIO_MCP_APPS_FLAG]: true });
+    configStore.getState().setFeatureFlags({ [CONNECTED_APPS_FLAG]: true });
     appsApi.listAgentApps.mockResolvedValue({
       apps: Object.entries(scopes).map(([toolkit_slug, account_scope]) => ({
         agent_id: "agent-1",
@@ -307,7 +282,7 @@ describe("AgentPropertiesPanel Apps line", () => {
   });
 
   it("counts the apps when the viewer has every account they need", async () => {
-    withApps({ gmail: "personal", posthog: "team" }, [account("gmail")]);
+    withApps({ gmail: "personal", notion: "personal" }, [account("gmail"), account("notion")]);
     renderPanel(claude);
 
     expect(await screen.findByText("2 apps")).toBeInTheDocument();
@@ -328,10 +303,4 @@ describe("AgentPropertiesPanel Apps line", () => {
     section.remove();
   });
 
-  it("is not offered on a Qoder runtime", () => {
-    withApps({ gmail: "personal" }, []);
-    renderPanel(qoder);
-
-    expect(screen.queryByText("Apps")).not.toBeInTheDocument();
-  });
 });

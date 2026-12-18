@@ -17,19 +17,15 @@ import { issueSystemWakeupsOptions, issueWakeupsOptions } from "../issues/wakeup
 import { chatKeys } from "../chat/queries";
 import { runtimeKeys, runtimeListOptions } from "../runtimes/queries";
 import { agentActivityKeys, agentRunCountsKeys, agentTaskSnapshotKeys, agentTaskSnapshotOptions, agentTasksOptions, taskUsageKeys, workspaceWorkingAgentsKeys, workspaceWorkingAgentsOptions } from "../agents/queries";
-import { agentListOptions, myInvitationListOptions, workspaceKeys } from "../workspace/queries";
+import { agentListOptions, workspaceKeys } from "../workspace/queries";
 import { issueStatusKeys } from "../issue-statuses/queries";
 import { issueWorkflowKeys } from "../issue-workflows/queries";
 import { issueViewKeys } from "../issue-views/queries";
 import { issueViewPrefKeys } from "../issue-views/preferences";
 import { useGitHubConnectionStore } from "../github/connection-store";
-import {
-  markWorkspaceDeletePending,
-  unmarkWorkspaceDeletePending,
-} from "../workspace/pending-delete";
 import { setApiInstance } from "../api";
 import type { ApiClient } from "../api/client";
-import type { AgentTask, Invitation, IssueTableQuerySpec } from "../types";
+import type { AgentTask, IssueTableQuerySpec } from "../types";
 import { getCurrentWsId } from "../platform/workspace-storage";
 import { forgetLocalSearchIndex } from "../search-index/instance";
 import { useRealtimeSync, type RealtimeSyncStores } from "./use-realtime-sync";
@@ -155,17 +151,17 @@ describe("useRealtimeSync — ws instance change", () => {
     rerender({ ws: ws2 });
 
     // Should have called invalidateQueries for all workspace-scoped keys
-    // (18 workspace-scoped [incl. property definitions, workflows, saved views
+    // (17 workspace-scoped [incl. property definitions, workflows, saved views
     // view preferences, and docs] + 5 per-issue prefixes + the workspace
     // working-agents projection + 6 per-chat prefixes + 1 workspaceKeys.list()
     // + 1 cross-workspace inbox unread summary + 1 issue unread marks + 1
-    // subscribed issue ids + 1 account invitation list = 36 calls). The agent
+    // subscribed issue ids = 34 calls). The agent
     // and runtime lists go through the coalesced refresh instead.
     //
     // Awaited rather than counted synchronously: the inbox unread summary
     // refresh cancels any in-flight request before invalidating (see
     // onInboxSummaryInvalidate), so that one lands after the synchronous ones.
-    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(36));
+    await waitFor(() => expect(invalidateSpy).toHaveBeenCalledTimes(34));
   });
 
   it("does not re-invalidate when rerendered with the same ws instance", () => {
@@ -182,7 +178,7 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
-  it("invalidates chat, pins, labels, and invitations queries on ws instance change", () => {
+  it("invalidates chat, pins, and labels queries on ws instance change", () => {
     const ws1 = createMockWs();
     const { rerender } = renderHook(
       ({ ws }) => useRealtimeSync(ws, stores),
@@ -198,8 +194,6 @@ describe("useRealtimeSync — ws instance change", () => {
     const calls = invalidateSpy.mock.calls.map((call: [{ queryKey?: unknown }, ...unknown[]]) => call[0].queryKey);
     expect(calls).toContainEqual(["chat", "ws-1"]);
     expect(calls).toContainEqual(["labels", "ws-1"]);
-    expect(calls).toContainEqual(["workspaces", "ws-1", "invitations"]);
-    expect(calls).toContainEqual(workspaceKeys.myInvitations());
     // A catalog edit made while this client was disconnected is otherwise
     // invisible for the query's whole 5-minute staleTime.
     expect(calls).toContainEqual(issueStatusKeys.all("ws-1"));
@@ -591,53 +585,6 @@ describe("useRealtimeSync — ws instance change", () => {
     expect(calls).toContainEqual(chatKeys.pendingTaskAll());
   });
 
-  it.each(["ws-1", null])(
-    "refreshes fresh account invitations on WebSocket reconnect with current workspace %s",
-    async (wsId) => {
-      vi.mocked(getCurrentWsId).mockReturnValue(wsId);
-      const invitation: Invitation = {
-        id: "concluded-invitation",
-        workspace_id: "ws-2",
-        inviter_id: "u2",
-        invitee_email: "me@example.com",
-        invitee_user_id: "u1",
-        role: "member",
-        status: "pending",
-        created_at: "",
-        updated_at: "",
-        expires_at: "",
-      };
-      let rows = [invitation];
-      const listMyInvitations = vi.fn(async () => rows);
-      setApiInstance({ listMyInvitations } as unknown as ApiClient);
-      const observer = new QueryObserver(qc, myInvitationListOptions());
-      const unsubscribe = observer.subscribe(() => {});
-      const ws = createMockWs();
-      const hook = renderHook(() => useRealtimeSync(ws, stores), {
-        wrapper: createWrapper(qc),
-      });
-
-      try {
-        await waitFor(() => expect(observer.getCurrentResult().data).toEqual(rows));
-        expect(listMyInvitations).toHaveBeenCalledTimes(1);
-        expect(observer.getCurrentResult().isStale).toBe(false);
-
-        rows = [{ ...invitation, id: "new-pending-invitation" }];
-        const reconnect = vi.mocked(ws.onReconnect).mock.calls[0]?.[0];
-        expect(reconnect).toBeDefined();
-        // Only the socket reconnects: no focus, visibility, or online event.
-        await act(async () => { reconnect!(); });
-
-        await waitFor(() => expect(observer.getCurrentResult().data).toEqual(rows));
-        expect(listMyInvitations).toHaveBeenCalledTimes(2);
-      } finally {
-        hook.unmount();
-        unsubscribe();
-        qc.clear();
-        vi.mocked(getCurrentWsId).mockReturnValue("ws-1");
-      }
-    },
-  );
 
   it("invalidates one issue attachment cache after detached channel media binds", () => {
     const ws = createMockWs();
@@ -1539,7 +1486,7 @@ describe("useRealtimeSync — Table server membership invalidation", () => {
   });
 });
 
-describe("useRealtimeSync — workspace:deleted self-initiated suppression", () => {
+describe("useRealtimeSync — workspace:deleted storage cleanup", () => {
   let qc: QueryClient;
   let stores: RealtimeSyncStores;
 
@@ -1549,15 +1496,10 @@ describe("useRealtimeSync — workspace:deleted self-initiated suppression", () 
   });
 
   afterEach(() => {
-    unmarkWorkspaceDeletePending("ws-2");
     localStorage.clear();
     vi.mocked(forgetLocalSearchIndex).mockClear();
   });
 
-  // getCurrentWsId is mocked to "ws-1" at module level, so deleting "ws-2"
-  // never enters the relocate branch — these tests only exercise the
-  // storage-cleanup path, which is the observable difference between a
-  // handled and a suppressed event.
   const dispatchWorkspaceDeleted = (ws: WSClient, workspaceId: string) => {
     const call = vi
       .mocked(ws.on)
@@ -1565,23 +1507,6 @@ describe("useRealtimeSync — workspace:deleted self-initiated suppression", () 
     expect(call).toBeDefined();
     (call![1] as (p: unknown) => void)({ workspace_id: workspaceId });
   };
-
-  it("ignores the event for a delete this client initiated", () => {
-    const ws = createMockWs();
-    renderHook(() => useRealtimeSync(ws, stores), {
-      wrapper: createWrapper(qc),
-    });
-    qc.setQueryData(workspaceKeys.list(), [{ id: "ws-2", slug: "delete-me" }]);
-    defaultStorage.setItem("multica_issue_draft:delete-me", "draft");
-
-    markWorkspaceDeletePending("ws-2");
-    dispatchWorkspaceDeleted(ws, "ws-2");
-
-    // useDeleteWorkspace.onSuccess owns cleanup for self-initiated deletes;
-    // the handler must not have touched storage.
-    expect(defaultStorage.getItem("multica_issue_draft:delete-me")).toBe("draft");
-    expect(forgetLocalSearchIndex).not.toHaveBeenCalled();
-  });
 
   it("still cleans up for a delete initiated elsewhere", () => {
     const ws = createMockWs();
@@ -1621,7 +1546,7 @@ describe("useRealtimeSync — member:removed", () => {
 
     dispatchMemberRemoved(ws, { member_id: "m1", user_id: "u1", workspace_id: "ws-1" });
     expect(forgetLocalSearchIndex).toHaveBeenCalledWith("ws-1");
-    // Let the relocate lookup settle before the test tears down.
+    // A removed membership must not remain available during reload.
     await waitFor(() => expect(qc.getQueryData(workspaceKeys.list())).toEqual([]));
   });
 });
@@ -1640,7 +1565,7 @@ describe("deliverable inventory freshness", () => {
     qc.clear();
   });
 
-  it.each(["activity:created", "reaction:added", "reaction:removed", "comment:resolved"])("leaves the file inventory alone on %s", (event) => {
+  it.each(["activity:created", "comment:unresolved", "comment:resolved"])("leaves the file inventory alone on %s", (event) => {
     const qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     const ws = createMockWs();
     renderHook(() => useRealtimeSync(ws, createStores()), { wrapper: createWrapper(qc) });

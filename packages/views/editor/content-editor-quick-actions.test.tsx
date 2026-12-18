@@ -107,7 +107,6 @@ const action: QuickAction = {
   created_by_id: "member",
   created_at: "2026-01-01T00:00:00Z",
   updated_at: "2026-01-01T00:00:00Z",
-  target_public: false,
   target_missing: false,
 };
 

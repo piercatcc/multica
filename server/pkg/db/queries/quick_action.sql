@@ -1,16 +1,9 @@
 -- name: ListQuickActions :many
--- One projection for every caller. `private` rows belong to their creator, so
--- they are filtered here rather than in the handler; nothing else is hidden.
--- Permission to actually RUN an action is decided only at run time, so this
--- query does no permission work at all.
---
--- Ordering is use_count DESC everywhere — the list's job is to answer "what
--- does this workspace actually use". LOWER(name) breaks ties so equal counts
--- never render in random order.
+-- Match only the creator, including for historical public actions.
 SELECT * FROM quick_action
 WHERE workspace_id = sqlc.arg('workspace_id')::uuid
   AND (sqlc.arg('include_archived')::bool OR status = 'active')
-  AND (visibility = 'public' OR created_by_id = sqlc.arg('viewer_id')::uuid)
+  AND created_by_id = sqlc.arg('viewer_id')::uuid
 ORDER BY use_count DESC, LOWER(name) ASC;
 
 -- name: GetQuickAction :one

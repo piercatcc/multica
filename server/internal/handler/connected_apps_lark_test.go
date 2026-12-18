@@ -174,7 +174,6 @@ func newLarkAppsFixture(t *testing.T) *larkAppsFixture {
 	up := &larkFakeUpstream{}
 	apps, err := connectedapps.New(connectedapps.Config{
 		Queries:       f.h.Queries,
-		Composio:      f.h.Composio,
 		TokenSecret:   connectedapps.DeriveTokenSecret([]byte("lark-apps-test-secret")),
 		PublicBaseURL: remoteTestBase,
 		SecretBox:     box,
@@ -185,7 +184,6 @@ func newLarkAppsFixture(t *testing.T) *larkAppsFixture {
 		t.Fatal(err)
 	}
 	apps.SetResumer(f.h)
-	apps.SetTeamConnectGate(f.h.TeamAppConnectGate)
 	f.h.ConnectedApps = apps
 	t.Cleanup(func() {
 		ctx := context.Background()
@@ -278,9 +276,9 @@ func (f *larkAppsFixture) connection(t *testing.T) larkConnectionRow {
 
 func (f *larkAppsFixture) disconnect(t *testing.T, connID string) {
 	t.Helper()
-	req := appsReqAs(t, testUserID, http.MethodDelete, "/api/integrations/composio/connections/"+connID, nil)
+	req := appsReqAs(t, testUserID, http.MethodDelete, "/api/apps/personal/connections/"+connID, nil)
 	w := httptest.NewRecorder()
-	f.h.DeleteComposioConnection(w, withURLParam(req, "id", connID))
+	f.h.DeleteAppConnection(w, withURLParam(req, "id", connID))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("disconnect status = %d: %s", w.Code, w.Body.String())
 	}
@@ -771,9 +769,9 @@ func TestLarkCLIApp_ConnectMountProxyRefreshAndDisconnect(t *testing.T) {
 	f.up.missingScopeHit = false
 
 	// 10. Disconnect via shared personal disconnect endpoint wipes all secrets.
-	delReq := appsReqAs(t, testUserID, http.MethodDelete, "/api/integrations/composio/connections/"+connID, nil)
+	delReq := appsReqAs(t, testUserID, http.MethodDelete, "/api/apps/personal/connections/"+connID, nil)
 	w = httptest.NewRecorder()
-	f.h.DeleteComposioConnection(w, withURLParam(delReq, "id", connID))
+	f.h.DeleteAppConnection(w, withURLParam(delReq, "id", connID))
 	if w.Code != http.StatusNoContent {
 		t.Fatalf("disconnect status = %d: %s", w.Code, w.Body.String())
 	}

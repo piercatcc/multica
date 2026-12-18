@@ -45,7 +45,6 @@ export interface McpOAuthAuthorizeParams {
 export interface McpOAuthAuthorizePageProps {
   email: string;
   params: McpOAuthAuthorizeParams;
-  onSwitchAccount: () => void;
   onRedirect: (url: string) => void;
 }
 
@@ -71,7 +70,6 @@ export function buildDenyRedirectUrl(redirectUri: string, state: string): string
 export function McpOAuthAuthorizePage({
   email,
   params,
-  onSwitchAccount,
   onRedirect,
 }: McpOAuthAuthorizePageProps) {
   const { t } = useT("auth");
@@ -272,13 +270,6 @@ export function McpOAuthAuthorizePage({
           </CardTitle>
           <CardDescription className="text-label">
             {t(($) => $.mcp_oauth.signed_in_as, { email })}{" "}
-            <button
-              type="button"
-              onClick={onSwitchAccount}
-              className="font-medium text-brand hover:underline"
-            >
-              {t(($) => $.mcp_oauth.switch_account)}
-            </button>
           </CardDescription>
         </CardHeader>
 

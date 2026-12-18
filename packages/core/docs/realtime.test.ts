@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import type { Doc, DocTree } from "../types";
 import { docKeys } from "./queries";
-import { applyDocFolderUpdated, applyDocUpdated, holdLiveDoc } from "./realtime";
+import { applyDocFolderUpdated, applyDocUpdated } from "./realtime";
 
 const WS = "ws-1";
 const summary = (revision: number, title = "Plan") => ({
@@ -49,23 +49,19 @@ function setup() {
 const invalidated = (qc: QueryClient, key: readonly unknown[]) => qc.getQueryState(key)?.isInvalidated;
 
 describe("applyDocUpdated", () => {
-  it("patches a live doc in place without refetching its body or comments", () => {
+  it("patches the tree and invalidates only the body and version history", () => {
     const qc = setup();
-    const release = holdLiveDoc("doc-1");
     applyDocUpdated(qc, WS, { doc: summary(5, "Plan v2"), version: 2 });
-    release();
 
     expect(qc.getQueryData<DocTree>(docKeys.tree(WS))!.docs[0]).toMatchObject({ title: "Plan v2", revision: 5 });
     expect(invalidated(qc, docKeys.tree(WS))).toBe(false);
-    expect(qc.getQueryData<Doc>(docKeys.detail(WS, "doc-1"))).toMatchObject({ title: "Plan v2", revision: 5, versionCount: 2 });
-    // Marked for the next open, but not fetched while the live session holds the body.
     expect(invalidated(qc, docKeys.detail(WS, "doc-1"))).toBe(true);
     expect(qc.getQueryState(docKeys.detail(WS, "doc-1"))!.fetchStatus).toBe("idle");
     expect(invalidated(qc, docKeys.comments(WS, "doc-1"))).toBe(false);
     expect(invalidated(qc, docKeys.versions(WS, "doc-1"))).toBe(true);
   });
 
-  it("refetches the body of a doc that is not edited live", () => {
+  it("keeps the cached revision until the new body is fetched", () => {
     const qc = setup();
     applyDocUpdated(qc, WS, { doc: summary(5) });
     expect(invalidated(qc, docKeys.detail(WS, "doc-1"))).toBe(true);

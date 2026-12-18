@@ -6,23 +6,13 @@ import { TestApiClient } from "./fixtures";
 test("An agent owner can connect and disconnect WeChat as a workspace member", async ({
   page,
 }, testInfo) => {
-  const admin = new TestApiClient();
   const api = new TestApiClient();
   const run = `${Date.now()}-${process.pid}`;
-  await admin.login(`e2e-weixin-admin-${run}@example.test`, "Workspace Owner");
-  const workspace = await admin.ensureWorkspace("WeChat review", `weixin-${run}`);
-  const identity = await api.login(
-    `e2e-weixin-member-${run}@example.test`,
-    "Agent Owner",
-  );
-  await admin.addMemberByEmail(api.getEmail());
-  api.setWorkspaceId(workspace.id);
-  api.setWorkspaceSlug(workspace.slug);
-  await api.markUserOnboarded();
+  const identity = await api.login();
+  const workspace = await api.ensureWorkspace();
   const token = api.getToken();
   if (!token) throw new Error("test login returned no token");
   await page.addInitScript((value) => {
-    localStorage.setItem("multica_token", value);
     localStorage.setItem("multica:chat:isOpen", "false");
   }, token);
   const agentID = "11111111-1111-4111-8111-111111111111";
@@ -161,6 +151,5 @@ test("An agent owner can connect and disconnect WeChat as a workspace member", a
     await expect(page.getByRole("button", { name: "Manage WeChat" })).toHaveCount(0);
   } finally {
     await api.cleanup();
-    await admin.deleteWorkspace();
   }
 });

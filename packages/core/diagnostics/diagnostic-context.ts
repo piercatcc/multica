@@ -96,9 +96,6 @@ const GLOBAL_ROUTES: readonly RoutePattern[] = [
   ["signup"],
   ["logout"],
   ["workspaces", "new"],
-  ["invite", ":id"],
-  ["invitations"],
-  ["onboarding"],
   ["auth", "callback"],
 ];
 

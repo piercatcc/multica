@@ -3,9 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@multica/core/i18n/react";
 import { connectedAppsKeys } from "@multica/core/connected-apps";
-import { workspaceFeatureKeys } from "@multica/core/billing";
 import enSettings from "@multica/views/locales/en/settings.json";
-import enBilling from "@multica/views/locales/en/billing.json";
 import type { AppConnectDeepLink } from "../../../shared/app-connect-deep-link";
 
 const { state, authState, toastSuccess, toastError } = vi.hoisted(() => {
@@ -47,7 +45,7 @@ function renderBridge(qc: QueryClient) {
     <QueryClientProvider client={qc}>
       <I18nProvider
         locale="en"
-        resources={{ en: { settings: enSettings, billing: enBilling } }}
+        resources={{ en: { settings: enSettings } }}
       >
         <AppConnectDeepLinkBridge />
       </I18nProvider>
@@ -84,7 +82,6 @@ describe("AppConnectDeepLinkBridge", () => {
       receive?.({
         kind: "connected",
         appSlug: "gmail",
-        reason: null,
         returnTo: "/acme/apps",
         workspaceSlug: "acme",
       });
@@ -98,27 +95,6 @@ describe("AppConnectDeepLinkBridge", () => {
     });
   });
 
-  it("shows the plan error and refreshes workspace features on feature_locked", () => {
-    const qc = new QueryClient();
-    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
-    renderBridge(qc);
-
-    act(() => {
-      receive?.({
-        kind: "error",
-        appSlug: "mobbin",
-        reason: "feature_locked",
-        returnTo: "/acme/apps",
-        workspaceSlug: "acme",
-      });
-    });
-
-    expect(toastError).toHaveBeenCalledWith(enBilling.paid_feature.locked_error);
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: workspaceFeatureKeys.root(),
-    });
-  });
-
   it("shows a failure toast on generic connect errors", () => {
     const qc = new QueryClient();
     renderBridge(qc);
@@ -127,7 +103,6 @@ describe("AppConnectDeepLinkBridge", () => {
       receive?.({
         kind: "error",
         appSlug: "gmail",
-        reason: null,
         returnTo: "/acme/apps",
         workspaceSlug: "acme",
       });

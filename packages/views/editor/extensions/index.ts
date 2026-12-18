@@ -30,14 +30,7 @@ import TableHeader from "@tiptap/extension-table-header";
 import TableCell from "@tiptap/extension-table-cell";
 import { Table } from "@tiptap/extension-table";
 import { Markdown } from "@tiptap/markdown";
-import Collaboration from "@tiptap/extension-collaboration";
-import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { CollaborationSelectionSync } from "./collaboration-selection";
-import type * as Y from "yjs";
-import type { Awareness } from "y-protocols/awareness";
-import { coalesceAwarenessChanges } from "./coalesced-awareness";
 import {
-  COLLAB_FIELD,
   createMarkedInstance,
   ImageSchema,
   MARKDOWN_OPTIONS,
@@ -105,13 +98,6 @@ export const ImageExtension = ImageSchema.extend({
   },
 });
 
-export interface EditorCollaboration {
-  document: Y.Doc;
-  provider: { awareness: Awareness | null };
-  /** Shared with everyone in the session; the caret label shows `name`. */
-  user: { name: string; color: string; [field: string]: unknown };
-}
-
 export interface EditorExtensionsOptions {
   /**
    * Placeholder text, or a getter for it. Prefer a getter when the value can
@@ -172,12 +158,6 @@ export interface EditorExtensionsOptions {
    * context; the setup layer owns React Query + workspace access.
    */
   resolveIssueIdentifierRef?: RefObject<IssueIdentifierResolver | undefined>;
-  /**
-   * Bind the editor to a shared Yjs document instead of its own content.
-   * The document, not the `content` option, is then the source of truth, and
-   * history comes from Yjs so undo only reverts this user's changes.
-   */
-  collaboration?: EditorCollaboration;
 }
 
 export function createEditorExtensions(
@@ -188,9 +168,6 @@ export function createEditorExtensions(
   return [
     StarterKit.configure({
       ...STARTER_KIT_OPTIONS,
-      // Yjs owns history in a collaborative document: its undo only reverts
-      // this user's own changes, never a collaborator's or an agent's.
-      ...(options.collaboration ? { undoRedo: false } : {}),
     }),
     PatchedListItem,
     PatchedOrderedList,
@@ -300,40 +277,5 @@ export function createEditorExtensions(
     }, () => options.onEnterRef?.current),
     createBlurShortcutExtension(),
     createFileUploadExtension(options.onUploadFileRef!, options.pasteAsFileThresholdRef),
-    ...(options.collaboration
-      ? [
-          Collaboration.configure({
-            document: options.collaboration.document,
-            field: COLLAB_FIELD,
-          }),
-          CollaborationSelectionSync.configure({ document: options.collaboration.document }),
-          CollaborationCaret.configure({
-            provider: {
-              awareness:
-                options.collaboration.provider.awareness &&
-                coalesceAwarenessChanges(options.collaboration.provider.awareness),
-            },
-            user: options.collaboration.user,
-            render: renderCaret,
-          }),
-        ]
-      : []),
   ];
-}
-
-/** A collaborator's caret, as the extension draws it but hidden from the text
- *  index: comment anchors read the editor's text, and a caret label sitting
- *  inside quoted text would otherwise put a name in the middle of it. */
-function renderCaret(user: Record<string, string>): HTMLElement {
-  const caret = document.createElement("span");
-  caret.classList.add("collaboration-carets__caret");
-  caret.setAttribute("aria-hidden", "true");
-  if (user.id) caret.dataset.collaborator = `${user.kind ?? "member"}:${user.id}`;
-  caret.style.borderColor = user.color ?? "";
-  const label = document.createElement("div");
-  label.classList.add("collaboration-carets__label");
-  label.style.backgroundColor = user.color ?? "";
-  label.textContent = user.name ?? "";
-  caret.append(label);
-  return caret;
 }

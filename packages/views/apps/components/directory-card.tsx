@@ -1,13 +1,11 @@
 "use client";
 
-import { Loader2 } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
 import type { AppAccountScope } from "@multica/core/types";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
-import { UpgradeToAddLink } from "../../billing";
 import { useT } from "../../i18n";
 import { useAppCategoryLabel } from "../hooks/use-app-category-label";
 import type { DirectoryApp } from "../lib/directory";
@@ -16,12 +14,6 @@ import { AppStatusLabel } from "./app-status-label";
 
 export interface DirectoryCardHandlers {
   onConnect: (app: DirectoryApp, scope: AppAccountScope) => void;
-  onAsk: (app: DirectoryApp) => void;
-  onWithdraw: (app: DirectoryApp) => void;
-  /** Slug whose admin request is being sent or withdrawn. */
-  asking: string | null;
-  /** Whether a team account for this app is one the plan does not include. */
-  needsUpgrade: (slug: string) => boolean;
 }
 
 /** What a card for an unused app says under its name. */
@@ -44,17 +36,9 @@ export function DirectoryCard({
   const paths = useWorkspacePaths();
   const { getActorName } = useActorName();
 
-  if (!app.inUse && !app.request) return <SetUpCard app={app} detail={detail} namePending={namePending} />;
+  if (!app.inUse) return <SetUpCard app={app} detail={detail} namePending={namePending} />;
 
-  const scopeLine =
-    app.scopes.length === 2
-      ? t(($) => $.connected_apps.hub.scope_both)
-      : app.scopes[0] === "team"
-        ? t(($) => $.connected_apps.hub.scope_team)
-        : t(($) => $.connected_apps.hub.scope_personal);
-  const asked = app.request && app.status === "requested"
-    ? t(($) => $.connected_apps.hub.members_asked, { count: app.request.requested_by.length })
-    : undefined;
+  const scopeLine = t(($) => $.connected_apps.hub.scope_personal);
   const hasAction = !!app.action && app.action.kind !== "set_up";
   // With nothing to do, the trailing slot shows the agents behind the app.
   const using = app.agentIds.length > 0;
@@ -73,7 +57,7 @@ export function DirectoryCard({
       href={paths.appDetail(app.slug)}
       meta={
         app.status
-          ? <AppStatusLabel status={app.status} detail={asked ?? scopeLine} />
+          ? <AppStatusLabel status={app.status} detail={scopeLine} />
           : <span className="truncate">{scopeLine}</span>
       }
       action={
@@ -139,7 +123,6 @@ function DirectoryAction({ app, handlers }: { app: DirectoryApp; handlers: Direc
   const action = app.action;
   if (!action || action.kind === "set_up") return null;
   if (action.kind === "connect") {
-    if (action.scope === "team" && handlers.needsUpgrade(app.slug)) return <UpgradeToAddLink />;
     return (
       <Button
         size="xs"
@@ -150,31 +133,5 @@ function DirectoryAction({ app, handlers }: { app: DirectoryApp; handlers: Direc
       </Button>
     );
   }
-  const asking = handlers.asking === app.slug;
-  if (action.kind === "withdraw") {
-    return (
-      <Button
-        size="xs"
-        variant="ghost"
-        disabled={handlers.asking !== null}
-        aria-busy={asking}
-        onClick={() => handlers.onWithdraw(app)}
-      >
-        {asking && <Loader2 className="animate-spin motion-reduce:animate-none" />}
-        {t(($) => $.connected_apps.account_row.withdraw)}
-      </Button>
-    );
-  }
-  return (
-    <Button
-      size="xs"
-      variant="outline"
-      disabled={handlers.asking !== null}
-      aria-busy={asking}
-      onClick={() => handlers.onAsk(app)}
-    >
-      {asking && <Loader2 className="animate-spin motion-reduce:animate-none" />}
-      {t(($) => $.connected_apps.hub.ask_admin)}
-    </Button>
-  );
+  return null;
 }

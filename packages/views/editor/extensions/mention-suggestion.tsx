@@ -1275,19 +1275,6 @@ export function createMentionSuggestion(
 
     const q = query.toLowerCase();
 
-    const allItem: MentionItem[] =
-      !guest && ("all members".includes(q) || "all".includes(q))
-        ? [{ id: "all", label: "All members", type: "all" as const }]
-        : [];
-
-    const memberItems: MentionItem[] = members
-      .filter((m) => !(options.hideGuests && m.role === "guest"))
-      .filter((m) => m.name.toLowerCase().includes(q) || matchesPinyin(m.name, q))
-      .map((m) => ({
-        id: m.user_id,
-        label: m.name,
-        type: "member" as const,
-      }));
 
     const agentItems: MentionItem[] = agents
       .filter(
@@ -1329,17 +1316,12 @@ export function createMentionSuggestion(
             : undefined,
       }));
 
-    // Agents/squads and human members are ranked by per-device recency within
-    // their own pools (with runnable agents/squads ahead of unbound ones on
-    // tied recency). MentionList surfaces top recent actors across both pools
-    // in a deduplicated Recent section on empty queries (MUL-11155).
     const recency = getRecencyMap(wsId);
     const rankedAiItems = sortUserItemsByRecency(
       [...agentItems, ...squadItems],
       recency,
       { runnableFirst: true },
     );
-    const rankedMemberItems = sortUserItemsByRecency(memberItems, recency);
 
     // Cached issues give an instant first paint; MentionList places ranked
     // searchIssues results ahead of these once they arrive. Sort the cache
@@ -1386,7 +1368,7 @@ export function createMentionSuggestion(
     const recentDocIds = getRecentDocIdSet(wsId);
     const docItems = matchDocMentions(docTree?.docs ?? [], query, { recency, recentDocIds });
 
-    return [...allItem, ...rankedAiItems, ...rankedMemberItems, ...docItems, ...projectItems, ...issueItems];
+    return [...rankedAiItems, ...docItems, ...projectItems, ...issueItems];
   }
 
   // Adds the cached docs matching `query` that `items` (computed at the last

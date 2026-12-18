@@ -145,7 +145,7 @@ describe("suggestion trigger arming", () => {
     });
 
     it("text already in the document when the editor mounts", () => {
-      // No paste at all — a loaded draft, an undo, a collaborative edit. Tiptap
+      // No paste at all — a loaded draft, an undo, or a programmatic edit. Tiptap
       // matches on document content alone, so this opened the picker too.
       const editor = makeEditor({
         type: "doc",

@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import { ErrorBoundary } from "@multica/ui/components/common/error-boundary";
 import { Button } from "@multica/ui/components/ui/button";
-import { captureException } from "@multica/core/analytics";
 import { DragStrip } from "@multica/views/platform";
 import {
   DESKTOP_EMERGENCY_COPY,
@@ -32,16 +31,6 @@ import {
 export function AppCrashBoundary({ children }: { children: ReactNode }) {
   return (
     <ErrorBoundary
-      // captureException, not captureEvent: only `$exception` events pass
-      // through initAnalytics' before_send hook, which drops known-benign
-      // noise, runs redactExceptionProperties over the message and stack, and
-      // fuses repeats via shouldDropException. A plain event would ship a raw
-      // message and stack — which can carry emails, tokenised URLs or typed
-      // user input — straight to storage. Same entry point the web
-      // global-error route uses.
-      onError={(error) => {
-        captureException(error, { source: "desktop-renderer-boundary" });
-      }}
       fallback={({ error }) => <CrashFallback error={error} />}
     >
       {children}

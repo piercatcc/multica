@@ -28,12 +28,11 @@ import {
 import { api, ApiError } from "@multica/core/api";
 import { useAuthStore } from "@multica/core/auth";
 import { useFeatureEnabled } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
-import { refreshFeaturesOnLockedError } from "@multica/core/billing";
 import { useModalStore } from "@multica/core/modals";
 import { useWorkspacePaths } from "@multica/core/paths";
-import { isArchivableAgent, isMikaAgent } from "@multica/core/onboarding";
+import { isArchivableAgent, isMikaAgent } from "@multica/core/agents/system";
 import {
   agentDetailOptions,
   agentListOptions,
@@ -83,7 +82,6 @@ import {
 } from "../../layout/object-page";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { useT } from "../../i18n";
-import { usePaidFeatureErrorMessage } from "../../billing";
 import { availabilityConfig } from "../presence";
 import {
   AgentAdvancedSettings,
@@ -126,9 +124,8 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
   const paths = useWorkspacePaths();
   const navigation = useNavigation();
   const qc = useQueryClient();
-  const paidFeatureError = usePaidFeatureErrorMessage();
   const currentUser = useAuthStore((s) => s.user);
-  const composioAppsEnabled = useFeatureEnabled(COMPOSIO_MCP_APPS_FLAG, false);
+  const appsEnabled = useFeatureEnabled(CONNECTED_APPS_FLAG, false);
 
   const {
     data: agents = [],
@@ -296,12 +293,11 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
           );
         }
         void qc.invalidateQueries({ queryKey });
-        refreshFeaturesOnLockedError(qc, wsId, e);
-        toast.error(paidFeatureError(e, e instanceof Error ? e.message : t(($) => $.detail.update_failed_toast)));
+        toast.error(e instanceof Error ? e.message : t(($) => $.detail.update_failed_toast));
         throw e;
       }
     },
-    [paidFeatureError, qc, t, wsId],
+    [qc, t, wsId],
   );
 
   const handleArchive = async (id: string) => {
@@ -675,7 +671,6 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
             currentUserId={currentUserId}
             canEdit={canEdit.allowed}
             onUpdate={handleUpdate}
-            onEditAccess={() => openAdvanced("access")}
             onOpenSettings={() => openAdvanced("general")}
           />
         }
@@ -713,14 +708,11 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
             onUpdate={handleUpdate}
           />
 
-          {/* Qoder agents take their skills and apps from Qoder Cloud Agents. */}
-          {runtime?.provider === "qoder_cloud" ? null : (
-            <>
-              {composioAppsEnabled && (
+              {appsEnabled && (
                 <AgentAppsSection
                   agent={agent}
                   canEdit={canEdit.allowed}
-                  onManage={() => openAdvanced("composio_mcp")}
+                  onManage={() => openAdvanced("apps")}
                 />
               )}
               <AgentSkillsSection
@@ -728,8 +720,6 @@ export function AgentDetailPage({ agentId }: AgentDetailPageProps) {
                 canEdit={canEdit.allowed}
                 onManage={() => openAdvanced("skills")}
               />
-            </>
-          )}
         </div>
       </ObjectPage>
 

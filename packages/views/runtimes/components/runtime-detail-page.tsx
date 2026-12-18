@@ -64,7 +64,6 @@ import {
   machineHasCliInfo,
   machineUpdateRuntime,
 } from "./machine-cli-section";
-import { isQoderLocator, QoderDetailPage } from "./qoder-detail-page";
 import {
   HealthIcon,
   ProviderIconStack,
@@ -238,13 +237,6 @@ export function RuntimeDetailPage({
       ? soleRuntime
       : null;
 
-  if (
-    isQoderLocator(machineLocator, runtimes) ||
-    (machine?.runtimes.length &&
-      machine.runtimes.every((runtime) => runtime.provider === "qoder_cloud"))
-  ) {
-    return <QoderDetailPage />;
-  }
 
   const segments = [{ href: paths.runtimes(), label: t(($) => $.page.title) }];
 

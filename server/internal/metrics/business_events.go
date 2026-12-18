@@ -15,8 +15,7 @@ import (
 // Most provider boots land in 5–60s; the long tail catches stuck pulls.
 var runtimeReadyBuckets = []float64{1, 2.5, 5, 10, 30, 60, 120, 300, 600}
 
-// cloudRequestBuckets covers outbound Multica Cloud calls from sub-100ms
-// (status pings) to ~30s (provision). Aligns with cloudclient.defaultTimeout.
+// Outbound account and workspace deletion checks can wait up to the configured timeout.
 var cloudRequestBuckets = []float64{0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30}
 
 // prMergeSecondsBuckets covers PR-open → PR-merged latency from minutes to weeks.
@@ -30,44 +29,31 @@ var prMergeSecondsBuckets = []float64{
 // so business.go (PR2 task lifecycle / LLM) stays focused; both are exposed
 // through the same BusinessMetrics receiver and the same Collectors() slice.
 type businessEventMetrics struct {
-	signup                        *prometheus.CounterVec
-	workspaceCreated              *prometheus.CounterVec
-	teamInviteSent                *prometheus.CounterVec
-	teamInviteAccepted            *prometheus.CounterVec
-	onboardingStarted             *prometheus.CounterVec
-	onboardingQuestionnaireSubmit *prometheus.CounterVec
-	onboardingSourceSubmit        *prometheus.CounterVec
-	onboardingCompleted           *prometheus.CounterVec
-	cloudWaitlistJoined           *prometheus.CounterVec
-	issueCreated                  *prometheus.CounterVec
-	chatMessageSent               *prometheus.CounterVec
-	agentCreated                  *prometheus.CounterVec
-	squadCreated                  *prometheus.CounterVec
-	autopilotCreated              *prometheus.CounterVec
-	issueExecuted                 *prometheus.CounterVec
-	runtimeRegistered             *prometheus.CounterVec
-	runtimeReady                  *prometheus.CounterVec
-	runtimeReadySeconds           *prometheus.HistogramVec
-	runtimeFailed                 *prometheus.CounterVec
-	runtimeOffline                *prometheus.CounterVec
-	daemonWSMessageReceived       *prometheus.CounterVec
-	autopilotRunStarted           *prometheus.CounterVec
-	autopilotRunTerminal          *prometheus.CounterVec
-	autopilotRunSkipped           *prometheus.CounterVec
-	webhookDelivery               *prometheus.CounterVec
-	webhookRateLimited            *prometheus.CounterVec
-	emailRateLimited              *prometheus.CounterVec
-	githubEventReceived           *prometheus.CounterVec
-	githubPRReview                *prometheus.CounterVec
-	githubPRMergeSeconds          prometheus.Histogram
-	cloudRequest                  *prometheus.CounterVec
-	cloudRequestDurationSecs      *prometheus.HistogramVec
-	feedbackSubmitted             *prometheus.CounterVec
-	contactSalesSubmitted         *prometheus.CounterVec
-	chatOutputLocalPath           *prometheus.CounterVec
-	billingTrialStarted           *prometheus.CounterVec
-	billingCheckoutStarted        *prometheus.CounterVec
-	billingCheckoutCompleted      *prometheus.CounterVec
+	signup                   *prometheus.CounterVec
+	workspaceCreated         *prometheus.CounterVec
+	issueCreated             *prometheus.CounterVec
+	chatMessageSent          *prometheus.CounterVec
+	agentCreated             *prometheus.CounterVec
+	squadCreated             *prometheus.CounterVec
+	autopilotCreated         *prometheus.CounterVec
+	issueExecuted            *prometheus.CounterVec
+	runtimeRegistered        *prometheus.CounterVec
+	runtimeReady             *prometheus.CounterVec
+	runtimeReadySeconds      *prometheus.HistogramVec
+	runtimeFailed            *prometheus.CounterVec
+	runtimeOffline           *prometheus.CounterVec
+	daemonWSMessageReceived  *prometheus.CounterVec
+	autopilotRunStarted      *prometheus.CounterVec
+	autopilotRunTerminal     *prometheus.CounterVec
+	autopilotRunSkipped      *prometheus.CounterVec
+	webhookDelivery          *prometheus.CounterVec
+	webhookRateLimited       *prometheus.CounterVec
+	githubEventReceived      *prometheus.CounterVec
+	githubPRReview           *prometheus.CounterVec
+	githubPRMergeSeconds     prometheus.Histogram
+	cloudRequest             *prometheus.CounterVec
+	cloudRequestDurationSecs *prometheus.HistogramVec
+	chatOutputLocalPath      *prometheus.CounterVec
 }
 
 func newBusinessEventMetrics() *businessEventMetrics {
@@ -80,34 +66,6 @@ func newBusinessEventMetrics() *businessEventMetrics {
 			Name: "multica_workspace_created_total",
 			Help: "Total workspaces created.",
 		}, metricLabels("multica_workspace_created_total")),
-		teamInviteSent: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_team_invite_sent_total",
-			Help: "Total workspace invitations sent.",
-		}, metricLabels("multica_team_invite_sent_total")),
-		teamInviteAccepted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_team_invite_accepted_total",
-			Help: "Total workspace invitations accepted.",
-		}, metricLabels("multica_team_invite_accepted_total")),
-		onboardingStarted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_onboarding_started_total",
-			Help: "Total onboarding flows started.",
-		}, metricLabels("multica_onboarding_started_total")),
-		onboardingQuestionnaireSubmit: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_onboarding_questionnaire_submitted_total",
-			Help: "Total onboarding questionnaires submitted.",
-		}, metricLabels("multica_onboarding_questionnaire_submitted_total")),
-		onboardingSourceSubmit: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_onboarding_source_submitted_total",
-			Help: "Total acquisition-source answers or declines recorded (workspace backfill prompt).",
-		}, metricLabels("multica_onboarding_source_submitted_total")),
-		onboardingCompleted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_onboarding_completed_total",
-			Help: "Total onboarding flows completed.",
-		}, metricLabels("multica_onboarding_completed_total")),
-		cloudWaitlistJoined: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_cloud_waitlist_joined_total",
-			Help: "Total users that joined the cloud waitlist.",
-		}, metricLabels("multica_cloud_waitlist_joined_total")),
 		issueCreated: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "multica_issue_created_total",
 			Help: "Total issues created (any source).",
@@ -177,10 +135,6 @@ func newBusinessEventMetrics() *businessEventMetrics {
 			Name: "multica_webhook_rate_limited_total",
 			Help: "Total webhook admissions or worker dispatches delayed by a bounded safety gate.",
 		}, metricLabels("multica_webhook_rate_limited_total")),
-		emailRateLimited: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_email_rate_limited_total",
-			Help: "Total email-producing actions rejected by a bounded safety gate.",
-		}, metricLabels("multica_email_rate_limited_total")),
 		githubEventReceived: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "multica_github_event_received_total",
 			Help: "Total GitHub webhook events received by event kind and action.",
@@ -203,30 +157,10 @@ func newBusinessEventMetrics() *businessEventMetrics {
 			Help:    "Outbound Multica Cloud request duration (seconds).",
 			Buckets: cloudRequestBuckets,
 		}, metricLabels("multica_cloudruntime_request_duration_seconds")),
-		feedbackSubmitted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_feedback_submitted_total",
-			Help: "Total in-app feedback submissions.",
-		}, metricLabels("multica_feedback_submitted_total")),
-		contactSalesSubmitted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_contact_sales_submitted_total",
-			Help: "Total contact-sales inquiries submitted.",
-		}, metricLabels("multica_contact_sales_submitted_total")),
 		chatOutputLocalPath: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "multica_chat_output_local_path_total",
 			Help: "Total agent chat replies that referenced a runtime-local path, by evidence kind. Observation only — the reply is still delivered.",
 		}, metricLabels("multica_chat_output_local_path_total")),
-		billingTrialStarted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_billing_trial_started_total",
-			Help: "Total workspace Business trials started, by source (new_workspace / existing_workspace).",
-		}, metricLabels("multica_billing_trial_started_total")),
-		billingCheckoutStarted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_billing_checkout_started_total",
-			Help: "Total Stripe Checkout sessions created for workspace subscriptions and add-ons.",
-		}, metricLabels("multica_billing_checkout_started_total")),
-		billingCheckoutCompleted: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "multica_billing_checkout_completed_total",
-			Help: "Total Stripe Checkout sessions completed via verified webhook.",
-		}, metricLabels("multica_billing_checkout_completed_total")),
 	}
 }
 
@@ -237,13 +171,6 @@ func (e *businessEventMetrics) collectors() []prometheus.Collector {
 	return []prometheus.Collector{
 		e.signup,
 		e.workspaceCreated,
-		e.teamInviteSent,
-		e.teamInviteAccepted,
-		e.onboardingStarted,
-		e.onboardingQuestionnaireSubmit,
-		e.onboardingSourceSubmit,
-		e.onboardingCompleted,
-		e.cloudWaitlistJoined,
 		e.issueCreated,
 		e.chatMessageSent,
 		e.agentCreated,
@@ -261,18 +188,12 @@ func (e *businessEventMetrics) collectors() []prometheus.Collector {
 		e.autopilotRunSkipped,
 		e.webhookDelivery,
 		e.webhookRateLimited,
-		e.emailRateLimited,
 		e.githubEventReceived,
 		e.githubPRReview,
 		e.githubPRMergeSeconds,
 		e.cloudRequest,
 		e.cloudRequestDurationSecs,
-		e.feedbackSubmitted,
-		e.contactSalesSubmitted,
 		e.chatOutputLocalPath,
-		e.billingTrialStarted,
-		e.billingCheckoutStarted,
-		e.billingCheckoutCompleted,
 	}
 }
 
@@ -312,20 +233,6 @@ func (m *BusinessMetrics) IncForEvent(ev analytics.Event) {
 		m.events.signup.WithLabelValues(NormalizeSignupSource(stringProp(ev.Properties, "signup_source"))).Inc()
 	case analytics.EventWorkspaceCreated:
 		m.events.workspaceCreated.WithLabelValues(NormalizeTaskSource(stringProp(ev.Properties, "source"))).Inc()
-	case analytics.EventTeamInviteSent:
-		m.events.teamInviteSent.WithLabelValues().Inc()
-	case analytics.EventTeamInviteAccepted:
-		m.events.teamInviteAccepted.WithLabelValues().Inc()
-	case analytics.EventOnboardingStarted:
-		m.events.onboardingStarted.WithLabelValues(NormalizePlatform(stringProp(ev.Properties, "platform"))).Inc()
-	case analytics.EventOnboardingQuestionnaireSubmit:
-		m.events.onboardingQuestionnaireSubmit.WithLabelValues().Inc()
-	case analytics.EventOnboardingSourceSubmit:
-		m.events.onboardingSourceSubmit.WithLabelValues().Inc()
-	case analytics.EventOnboardingCompleted:
-		m.events.onboardingCompleted.WithLabelValues(NormalizeOnboardingPath(stringProp(ev.Properties, "completion_path"))).Inc()
-	case analytics.EventCloudWaitlistJoined:
-		m.events.cloudWaitlistJoined.WithLabelValues().Inc()
 	case analytics.EventIssueCreated:
 		m.events.issueCreated.WithLabelValues(
 			NormalizeTaskSource(stringProp(ev.Properties, "source")),
@@ -385,29 +292,6 @@ func (m *BusinessMetrics) IncForEvent(ev analytics.Event) {
 			NormalizeAutopilotTrigger(stringProp(ev.Properties, "trigger_kind")),
 			"failed",
 		).Inc()
-	case analytics.EventFeedbackSubmitted:
-		m.events.feedbackSubmitted.WithLabelValues(
-			NormalizeFeedbackKind(stringProp(ev.Properties, "kind")),
-			NormalizePlatform(stringProp(ev.Properties, "platform")),
-		).Inc()
-	case analytics.EventContactSalesSubmitted:
-		m.events.contactSalesSubmitted.WithLabelValues(NormalizeContactSalesSource(stringProp(ev.Properties, "form_source"))).Inc()
-	case analytics.EventTrialStarted:
-		m.events.billingTrialStarted.WithLabelValues(
-			NormalizeBillingTrialSource(stringProp(ev.Properties, "trial_source")),
-		).Inc()
-	case analytics.EventCheckoutStarted:
-		m.events.billingCheckoutStarted.WithLabelValues(
-			NormalizeBillingCheckoutKind(stringProp(ev.Properties, "checkout_kind")),
-			NormalizeBillingPlan(stringProp(ev.Properties, "plan")),
-			NormalizeBillingInterval(stringProp(ev.Properties, "interval")),
-		).Inc()
-	case analytics.EventCheckoutCompleted:
-		m.events.billingCheckoutCompleted.WithLabelValues(
-			NormalizeBillingCheckoutKind(stringProp(ev.Properties, "checkout_kind")),
-			NormalizeBillingPlan(stringProp(ev.Properties, "plan")),
-			NormalizeBillingInterval(stringProp(ev.Properties, "interval")),
-		).Inc()
 	default:
 		// agent_task_* lifecycle telemetry is recorded straight to Prometheus
 		// via the typed BusinessMetrics.RecordTask* methods (they take
@@ -446,16 +330,6 @@ func (m *BusinessMetrics) RecordWebhookRateLimited(gate string) {
 		return
 	}
 	m.events.webhookRateLimited.WithLabelValues(NormalizeWebhookRateLimitGate(gate)).Inc()
-}
-
-func (m *BusinessMetrics) RecordEmailRateLimited(action, gate string) {
-	if m == nil || m.events == nil {
-		return
-	}
-	m.events.emailRateLimited.WithLabelValues(
-		NormalizeEmailRateLimitAction(action),
-		NormalizeEmailRateLimitGate(gate),
-	).Inc()
 }
 
 // RecordGithubEventReceived counts a GitHub webhook event by event kind / action.

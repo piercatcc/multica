@@ -113,3 +113,21 @@ func (h *Handler) createTriggerFailureComment(ctx context.Context, params db.Cre
 	}
 	return created, nil
 }
+
+// Backslash goes first so it never double-escapes an escape this adds. Only
+// inline constructs are covered: the names are interpolated mid-sentence, never
+// at the start of a line, so block markers like `#` and `-` are inert.
+var markdownInlineEscaper = strings.NewReplacer(
+	`\`, `\\`,
+	"`", "\\`",
+	`*`, `\*`,
+	`_`, `\_`,
+	`~`, `\~`,
+	`[`, `\[`,
+	`]`, `\]`,
+	`<`, `\<`,
+)
+
+func escapeMarkdownInline(s string) string {
+	return markdownInlineEscaper.Replace(s)
+}

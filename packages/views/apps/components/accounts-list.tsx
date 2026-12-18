@@ -128,7 +128,6 @@ export function AccountsList({
 
   return (
     <div className="space-y-8">
-      {group("team")}
       {group("personal")}
 
       {connecting && (

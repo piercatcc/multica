@@ -48,8 +48,6 @@ function makeRow(id: string, name: string, runningCount = 0): AgentListRow {
     activity: null,
     runCount: 0,
     lastActiveDays: null,
-    owner: null,
-    isOwnedByMe: true,
     canManage: true,
   };
 }

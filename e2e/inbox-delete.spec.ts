@@ -8,9 +8,8 @@ test("delete a failed inbox entry with confirmation, retry, and cross-session re
   page.on("console", (message) => { if (message.type() === "error") consoleErrors.push(message.text()); });
   const api = new TestApiClient();
   const run = `${Date.now()}-${process.pid}`;
-  const login = await api.login(`inbox-delete-${run}@localhost`, "Inbox deletion test");
-  const workspace = await api.ensureWorkspace("Inbox deletion", `inbox-delete-${run}`);
-  await api.markUserOnboarded();
+  const login = await api.login();
+  const workspace = await api.ensureWorkspace();
   const db = new pg.Client(process.env.DATABASE_URL);
   await db.connect();
   try {
@@ -23,7 +22,6 @@ test("delete a failed inbox entry with confirmation, retry, and cross-session re
     );
     const id = seeded.rows[0].id;
     await context.addInitScript((token) => {
-      localStorage.setItem("multica_token", token!);
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken());
     // Compact viewport renders InboxPage's own InboxList (with right-click
@@ -77,7 +75,6 @@ test("delete a failed inbox entry with confirmation, retry, and cross-session re
   } finally {
     await testInfo.attach("console-errors", { body: consoleErrors.join("\n"), contentType: "text/plain" });
     await db.end();
-    await api.deleteWorkspace();
   }
 });
 
@@ -85,9 +82,8 @@ test("deleting active issue notifications restores archived history with explici
   test.setTimeout(120000);
   const api = new TestApiClient();
   const run = `${Date.now()}-${process.pid}`;
-  const login = await api.login(`inbox-history-${run}@localhost`, "Inbox history test");
-  const workspace = await api.ensureWorkspace("Inbox history", `inbox-history-${run}`);
-  await api.markUserOnboarded();
+  const login = await api.login();
+  const workspace = await api.ensureWorkspace();
   const issue = await api.createIssue("Issue with archived history");
   const db = new pg.Client(process.env.DATABASE_URL);
   await db.connect();
@@ -103,7 +99,6 @@ test("deleting active issue notifications restores archived history with explici
       [workspace.id, login.user.id, issue.id],
     );
     await context.addInitScript((token) => {
-      localStorage.setItem("multica_token", token!);
       localStorage.setItem("multica:chat:isOpen", "false");
     }, api.getToken());
     await page.setViewportSize({ width: 640, height: 850 });
@@ -137,6 +132,5 @@ test("deleting active issue notifications restores archived history with explici
   } finally {
     await db.end();
     await api.cleanup();
-    await api.deleteWorkspace();
   }
 });

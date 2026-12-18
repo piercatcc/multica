@@ -54,7 +54,6 @@ func newSkillFileReadFailureHandler(t *testing.T) *Handler {
 		testPool,
 		testHandler.Hub,
 		testHandler.Bus,
-		testHandler.EmailService,
 		nil,
 		nil,
 		analytics.NoopClient{},

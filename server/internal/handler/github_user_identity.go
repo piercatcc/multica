@@ -25,7 +25,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/multica-ai/multica/server/internal/qoderruntime"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -530,14 +529,14 @@ func (h *Handler) issueWorkspaceRepositoriesToken(ctx context.Context, workspace
 	}
 	ws, err := parseStrictUUID(workspaceID)
 	if err != nil {
-		return "", qoderruntime.ErrGitHubAppNotCovered
+		return "", errGitHubAppNotCovered
 	}
 	appJWT, err := signGitHubAppJWT(time.Now())
 	if err != nil {
 		return "", fmt.Errorf("sign GitHub App JWT: %w", err)
 	}
 	if appJWT == "" {
-		return "", qoderruntime.ErrGitHubAppNotCovered
+		return "", errGitHubAppNotCovered
 	}
 	installations, err := h.Queries.ListGitHubInstallationsByWorkspace(ctx, ws)
 	if err != nil {
@@ -555,11 +554,11 @@ func (h *Handler) issueWorkspaceRepositoriesToken(ctx context.Context, workspace
 			continue
 		}
 		if errors.Is(err, errGitHubAppPermissionsNotGranted) {
-			return "", qoderruntime.ErrGitHubAppPermissions
+			return "", errGitHubAppPermissions
 		}
 		return "", err
 	}
-	return "", qoderruntime.ErrGitHubAppNotCovered
+	return "", errGitHubAppNotCovered
 }
 
 // IssueDaemonGitHubRepoToken (POST /api/daemon/workspaces/{workspaceId}/github/repo-token)
@@ -631,11 +630,11 @@ func (h *Handler) IssueDaemonGitHubRepoToken(w http.ResponseWriter, r *http.Requ
 
 	token, err := h.issueWorkspaceRepositoriesToken(r.Context(), workspaceID, commonOwner, repos)
 	if err != nil {
-		if errors.Is(err, qoderruntime.ErrGitHubAppNotCovered) {
+		if errors.Is(err, errGitHubAppNotCovered) {
 			writeJSON(w, http.StatusOK, daemonGitHubRepoTokenResponse{Managed: false})
 			return
 		}
-		if errors.Is(err, qoderruntime.ErrGitHubAppPermissions) {
+		if errors.Is(err, errGitHubAppPermissions) {
 			writeJSON(w, http.StatusOK, daemonGitHubRepoTokenResponse{Managed: false, PermissionsMissing: true})
 			return
 		}

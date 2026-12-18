@@ -10,35 +10,32 @@ describe("parseAppConnectDeepLink", () => {
     ).toEqual({
       kind: "connected",
       appSlug: "gmail",
-      reason: null,
       returnTo: "/acme/issues/MUL-10830?tab=comments",
       workspaceSlug: "acme",
     });
   });
 
-  it("parses an error callback with feature_locked reason", () => {
+  it("parses an error callback with the original return path", () => {
     expect(
       parseAppConnectDeepLink(
-        "multica://apps/callback?app_connect_error=mobbin&app_connect_error_reason=feature_locked&return_to=%2Facme%2Fapps",
+        "multica://apps/callback?app_connect_error=mobbin&return_to=%2Facme%2Fapps",
       ),
     ).toEqual({
       kind: "error",
       appSlug: "mobbin",
-      reason: "feature_locked",
       returnTo: "/acme/apps",
       workspaceSlug: "acme",
     });
   });
 
-  it("parses a generic composio_connect_failed error and ignores unknown reasons", () => {
+  it("parses a generic app_connect_failed error and ignores unknown reasons", () => {
     expect(
       parseAppConnectDeepLink(
-        "multica://apps/callback?error=composio_connect_failed&app_connect_error_reason=other",
+        "multica://apps/callback?error=app_connect_failed&app_connect_error_reason=other",
       ),
     ).toEqual({
       kind: "error",
       appSlug: null,
-      reason: null,
       returnTo: null,
       workspaceSlug: null,
     });
@@ -52,7 +49,6 @@ describe("parseAppConnectDeepLink", () => {
     ).toEqual({
       kind: "connected",
       appSlug: "notion",
-      reason: null,
       returnTo: null,
       workspaceSlug: null,
     });

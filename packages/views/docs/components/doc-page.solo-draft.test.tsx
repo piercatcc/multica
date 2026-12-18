@@ -145,14 +145,14 @@ function mount(children: React.ReactNode) {
 
 const storedBody = () => useDocDraftStore.getState().draft.entries["review-ws:runbook"]?.content;
 
-it("distinguishes solo editing from a rejected save and counts emoji once", async () => {
+it("edits long documents without co-editing notices", async () => {
   apiMock.getDoc.mockResolvedValue({ ...doc, content: "🙂".repeat(65_536) });
   mount(<DocPage docId="runbook" />);
   const body = await screen.findByLabelText("Body");
   expect(screen.queryByText(/Live co-editing is off/)).toBeNull();
   fireEvent.change(body, { target: { value: "🙂".repeat(65_536) + "a" } });
   fireEvent.blur(body);
-  expect(await screen.findByText(/Live co-editing is off/)).toBeInTheDocument();
+  expect(screen.queryByText(/Live co-editing is off/)).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
 });
 

@@ -1,10 +1,6 @@
 /** Messaging integrations that live under the Channels page. */
 export const CHANNEL_INTEGRATIONS = [
   "lark",
-  "slack",
-  "dingtalk",
-  "wecom",
-  "telegram",
   "weixin",
 ] as const;
 
@@ -35,19 +31,18 @@ export interface SettingsLocation {
   integration: string | null;
 }
 
-function isComposioCallback(params: URLSearchParams) {
-  return params.has("connected") || params.get("error") === "composio_connect_failed";
+function isAppCallback(params: URLSearchParams) {
+  return params.has("connected") || params.get("error") === "app_connect_failed";
 }
 
-// A plan refusal (`reason=feature_locked`) can only be for a team account.
-function isPersonalComposioCallback(params: URLSearchParams) {
-  return isComposioCallback(params) && params.get("scope") !== "team" && params.get("reason") !== "feature_locked";
+function isPersonalAppCallback(params: URLSearchParams) {
+  return isAppCallback(params) && params.get("scope") !== "team";
 }
 
 /**
  * Resolve a settings URL, including links that predate the current layout.
  * Server redirects still point at some of them — the GitHub App install flow
- * returns to `?tab=github` / `?tab=repositories` and the Composio OAuth flow to
+ * returns to `?tab=github` / `?tab=repositories` and the connected apps OAuth flow to
  * `?tab=apps&connected=…[&scope=team]` (once `?tab=integrations&connected=…`)
  * — so these mappings are part of the URL contract, not bookmarks we can drop.
  *
@@ -85,15 +80,15 @@ export function resolveSettingsLocation(
     case "connected-accounts":
       return { tab: "apps", section: "accounts", integration: null };
     case "apps":
-      if (isPersonalComposioCallback(params)) {
+      if (isPersonalAppCallback(params)) {
         return { tab: "apps", section: "accounts", integration: null };
       }
       return { tab: "apps", section: null, integration: null };
     case "integrations": {
-      if (isPersonalComposioCallback(params)) {
+      if (isPersonalAppCallback(params)) {
         return { tab: "apps", section: "accounts", integration: null };
       }
-      if (isComposioCallback(params) || integration === "composio") {
+      if (isAppCallback(params)) {
         return { tab: "apps", section: null, integration: null };
       }
       if (integration === "github") {
@@ -139,7 +134,7 @@ export function settingsHref(
 export function movedAppsHref(appsPath: string, searchParams: URLSearchParams, section: string | null = null) {
   const params = new URLSearchParams();
   if (section) params.set("tab", section);
-  for (const key of ["connected", "error", "reason"]) {
+  for (const key of ["connected", "error"]) {
     const value = searchParams.get(key);
     if (value) params.set(key, value);
   }

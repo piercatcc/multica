@@ -28,12 +28,12 @@ type quickActionTestServer struct {
 }
 
 const (
-	qaTestIDMerge   = "11111111-1111-4111-8111-111111111111"
-	qaTestIDReview  = "22222222-2222-4222-8222-222222222222"
-	qaTestIDOld     = "33333333-3333-4333-8333-333333333333"
-	qaTestIDAgent   = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	qaTestIDSquad   = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
-	qaTestIDIssue   = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	qaTestIDMerge  = "11111111-1111-4111-8111-111111111111"
+	qaTestIDReview = "22222222-2222-4222-8222-222222222222"
+	qaTestIDOld    = "33333333-3333-4333-8333-333333333333"
+	qaTestIDAgent  = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	qaTestIDSquad  = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	qaTestIDIssue  = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
 )
 
 func newQuickActionTestServer(t *testing.T) *quickActionTestServer {
@@ -58,7 +58,6 @@ func newQuickActionTestServer(t *testing.T) *quickActionTestServer {
 				AssigneeType: "agent",
 				AssigneeID:   qaTestIDAgent,
 				TargetName:   "Lambda",
-				TargetPublic: true,
 				Prompt:       "review this PR",
 				Visibility:   "public",
 				Status:       "active",
@@ -220,7 +219,6 @@ func quickActionTestCmd() *cobra.Command {
 	cmd.Flags().String("agent", "", "")
 	cmd.Flags().String("squad", "", "")
 	cmd.Flags().Bool("clear-target", false, "")
-	cmd.Flags().String("visibility", "private", "")
 	cmd.Flags().String("status", "", "")
 	cmd.Flags().Bool("dry-run", false, "")
 	return cmd
@@ -328,7 +326,7 @@ func TestQuickActionCreateSquadAgentTargetlessAndPromptFile(t *testing.T) {
 		t.Fatalf("posts = %d, want 1", len(api.posts))
 	}
 	p := api.posts[0]
-	if p["assignee_type"] != "squad" || p["assignee_id"] != qaTestIDSquad || p["visibility"] != "private" {
+	if p["assignee_type"] != "squad" || p["assignee_id"] != qaTestIDSquad || p["visibility"] != nil {
 		t.Fatalf("unexpected squad post body: %#v", p)
 	}
 	if !strings.Contains(out, `"target_name": "JSquad"`) {
@@ -350,7 +348,6 @@ func TestQuickActionCreateSquadAgentTargetlessAndPromptFile(t *testing.T) {
 	_ = cmd2.Flags().Set("output", "json")
 	_ = cmd2.Flags().Set("name", "Merge Dev")
 	_ = cmd2.Flags().Set("prompt-file", promptPath)
-	_ = cmd2.Flags().Set("visibility", "public")
 	if _, err := captureStdout(t, func() error { return runQuickActionCreate(cmd2, nil) }); err != nil {
 		t.Fatalf("create targetless quick action: %v", err)
 	}
@@ -358,7 +355,7 @@ func TestQuickActionCreateSquadAgentTargetlessAndPromptFile(t *testing.T) {
 	if _, hasType := p2["assignee_type"]; hasType {
 		t.Fatalf("targetless create must omit assignee_type, got %#v", p2)
 	}
-	if p2["prompt"] != "merge and deploy dev" || p2["visibility"] != "public" {
+	if p2["prompt"] != "merge and deploy dev" || p2["visibility"] != nil {
 		t.Fatalf("unexpected targetless post body: %#v", p2)
 	}
 

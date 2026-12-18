@@ -117,19 +117,17 @@ func (h *Handler) pinnedCommentResponses(r *http.Request, issue db.Issue) ([]Com
 	for i, c := range rows {
 		ids[i] = c.ID
 	}
-	reactions := h.groupReactions(r, ids)
 	attachments := h.groupAttachments(r, ids)
 	resp := make([]CommentResponse, len(rows))
 	for i, c := range rows {
 		cid := uuidToString(c.ID)
-		resp[i] = commentToResponse(c, reactions[cid], attachments[cid])
+		resp[i] = commentToResponse(c, nil, attachments[cid])
 	}
 	return resp, nil
 }
 
 func (h *Handler) commentResponseWithExtras(r *http.Request, c db.Comment) CommentResponse {
 	cid := uuidToString(c.ID)
-	reactions := h.groupReactions(r, []pgtype.UUID{c.ID})
 	attachments := h.groupAttachments(r, []pgtype.UUID{c.ID})
-	return commentToResponse(c, reactions[cid], attachments[cid])
+	return commentToResponse(c, nil, attachments[cid])
 }

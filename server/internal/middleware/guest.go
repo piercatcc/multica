@@ -142,9 +142,6 @@ var guestEmptyReads = []struct {
 	// has neither.
 	{compileGuestRoutes([]string{"GET /api/issue-views"})[0], `[]`},
 	{compileGuestRoutes([]string{"GET /api/project-folders"})[0], `{"folders":[],"filed":[]}`},
-	// The members tab can mount for a moment before settings knows the viewer
-	// is a guest.
-	{compileGuestRoutes([]string{"GET /api/workspaces/*/invitations"})[0], `[]`},
 }
 
 type guestRoute struct {

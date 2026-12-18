@@ -371,6 +371,7 @@ func TestDetectLanguage(t *testing.T) {
 		{"default english", map[string]string{}, LangEN},
 		{"lang zh", map[string]string{"LANG": "zh_CN.UTF-8"}, LangZH},
 		{"lang en", map[string]string{"LANG": "en_US.UTF-8"}, LangEN},
+		{"unsupported locale", map[string]string{"LANG": "ja_JP.UTF-8"}, LangEN},
 		{"lc_all wins over lang", map[string]string{"LC_ALL": "en_US.UTF-8", "LANG": "zh_CN.UTF-8"}, LangEN},
 		{"lc_all zh", map[string]string{"LC_ALL": "zh_CN.UTF-8", "LANG": "en_US.UTF-8"}, LangZH},
 		{"lc_messages zh", map[string]string{"LC_MESSAGES": "zh_TW.UTF-8"}, LangZH},

@@ -185,7 +185,3 @@ func (s *Service) remoteRun(ctx context.Context, rn *run, app RemoteApp, name st
 	s.recordCall(ctx, call)
 	return result
 }
-
-func remoteServerHint(app RemoteApp) map[string]any {
-	return textResult(fmt.Sprintf("%s tools are on the MCP server %q. Call them there directly; they are not run through apps_run_tool.", app.Name, app.Slug), true)
-}

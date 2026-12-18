@@ -16,13 +16,13 @@ test("keeps the Skills intro actions clickable after paging the carousel", async
 
   const intro = page.getByRole("region", { name: "Turn how your team works into skills" });
   const create = intro.getByRole("button", { name: "New skill", exact: true });
-  const docs = intro.getByRole("link", { name: "Read the docs" });
+  await expect(intro.getByRole("link", { name: "Read the docs" })).toHaveCount(0);
 
   for (const slide of [1, 2, 3]) {
     await intro.getByRole("button", { name: `Go to slide ${slide}` }).click();
     // The transparent carousel track used to intercept clicks over the actions
     // on the last slide. Browser hit testing is required; jsdom has no layout.
-    await expect.poll(() => docs.evaluate((link) => {
+    await expect.poll(() => create.evaluate((link) => {
       const rect = link.getBoundingClientRect();
       return link.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     })).toBe(true);

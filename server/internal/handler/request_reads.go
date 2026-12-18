@@ -124,8 +124,6 @@ type issueDetailReads struct {
 	dependentsErr    error
 	labels           []db.ListLabelsForIssuesRow
 	labelsErr        error
-	reactions        []db.IssueReaction
-	reactionsErr     error
 	attachments      []db.Attachment
 	attachmentsErr   error
 }
@@ -153,9 +151,6 @@ func (h *Handler) readIssueDetail(ctx context.Context, issue db.Issue) issueDeta
 	})
 	queueRead(b, &d.labels, &d.labelsErr, func(ctx context.Context, q *db.Queries) ([]db.ListLabelsForIssuesRow, error) {
 		return q.ListLabelsForIssues(ctx, db.ListLabelsForIssuesParams{IssueIds: ids, WorkspaceID: issue.WorkspaceID})
-	})
-	queueRead(b, &d.reactions, &d.reactionsErr, func(ctx context.Context, q *db.Queries) ([]db.IssueReaction, error) {
-		return q.ListIssueReactions(ctx, issue.ID)
 	})
 	queueRead(b, &d.attachments, &d.attachmentsErr, func(ctx context.Context, q *db.Queries) ([]db.Attachment, error) {
 		return q.ListAttachmentsByIssue(ctx, db.ListAttachmentsByIssueParams{IssueID: issue.ID, WorkspaceID: issue.WorkspaceID})

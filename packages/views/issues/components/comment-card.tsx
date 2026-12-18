@@ -3,10 +3,10 @@
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UI_MOTION_DURATION } from "@multica/ui/lib/motion";
 import { revealElement } from "./use-run-comment-motion";
-import { CheckCircle2, ChevronRight, ChevronUp, CornerUpLeft, ListChevronsDownUp, Copy, Link2, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Plus, RotateCcw, SmilePlus, Trash2 } from "@multica/ui/icons";
+import { CheckCircle2, ChevronRight, ChevronUp, CornerUpLeft, ListChevronsDownUp, Copy, Link2, Loader2, MessageSquare, MessageSquarePlus, MoreHorizontal, Pencil, Pin, PinOff, Plus, RotateCcw, Trash2 } from "@multica/ui/icons";
 import { toast } from "sonner";
 import { Card } from "@multica/ui/components/ui/card";
-import { Button, buttonVariants } from "@multica/ui/components/ui/button";
+import { Button } from "@multica/ui/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -29,13 +29,10 @@ import { MenuActionGroups, useContextMenuScope } from "../../common/context-menu
 import { dropdownPrimitives } from "../../common/menu-primitives";
 import type { RowActionItem } from "../../common/row-actions-menu";
 import { DeferredTooltip } from "../../common/deferred-tooltip";
-import { ReactionBar } from "@multica/ui/components/common/reaction-bar";
-import { QuickEmojiPicker } from "@multica/ui/components/common/quick-emoji-picker";
 import { cn } from "@multica/ui/lib/utils";
 import { copyText } from "@multica/ui/lib/clipboard";
 import { useActorName } from "@multica/core/workspace/hooks";
 import { useLocale, useTimeAgo } from "../../i18n";
-import { StorageLimitNotice } from "../../billing/storage-limit-notice";
 import { ContentEditor, type ContentEditorRef, useFileDropZone, FileDropOverlay, Attachment as AttachmentRenderer, AttachmentDownloadProvider, useUploadGate, useComposerSubmit } from "../../editor";
 import { useCommentUploads } from "./use-comment-uploads";
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
@@ -161,7 +158,6 @@ interface CommentCardProps {
   onDiscardPendingComment?: (clientId: string) => void;
   onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string) => Promise<void>;
   onDelete: (commentId: string) => void;
-  onToggleReaction: (commentId: string, emoji: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
   /** Resolve/unresolve any comment in this thread (commentId = the target row). */
   onResolveToggle?: (commentId: string, resolved: boolean) => void;
@@ -412,7 +408,7 @@ function useEditAttachmentState(
   const draftKey = `edit:${issueId}:${entry.id}` as const;
   // `gate` widens the editor gate with coordinator-owned placeholders — see
   // CommentInput.
-  const { uploads, attachments: pendingAttachments, handleUpload, removeUpload, gate, storageRefusal, dismissStorageRefusal } =
+  const { uploads, attachments: pendingAttachments, handleUpload, removeUpload, gate } =
     useCommentUploads(draftKey, { issueId }, uploadGate, editorRef);
   const [retainedStandaloneIds, setRetainedStandaloneIds] = useState<Set<string> | null>(null);
   const triggerPreview = useCommentTriggerPreview({
@@ -581,8 +577,6 @@ function useEditAttachmentState(
     handleUpload,
     uploads,
     removeUpload,
-    storageRefusal,
-    dismissStorageRefusal,
     isDragOver,
     dropZoneProps,
     triggerPreview,
@@ -661,27 +655,23 @@ function CommentRevisionConflict({
  */
 function useCommentMenuGroups({
   entry,
-  editing,
   canEdit,
   canDelete,
   resolve,
   onPinToggle,
   onStartEdit,
   onReply,
-  onAddReaction,
   onCopyLink,
   onCreateSubIssue,
   onDelete,
 }: {
   entry: TimelineEntry;
-  editing: boolean;
   canEdit: boolean;
   canDelete: boolean;
   resolve?: Pick<RowActionItem, "icon" | "label" | "onSelect">;
   onPinToggle?: (commentId: string, pinned: boolean) => void;
   onStartEdit: () => void;
   onReply?: () => void;
-  onAddReaction: () => void;
   onCopyLink?: (commentId: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
   onDelete: () => void;
@@ -690,9 +680,6 @@ function useCommentMenuGroups({
   const respond: RowActionItem[] = [];
   if (onReply) {
     respond.push({ key: "reply", icon: <CornerUpLeft className="h-3.5 w-3.5" />, label: t(($) => $.comment.reply_action), onSelect: onReply });
-  }
-  if (!editing) {
-    respond.push({ key: "react", icon: <SmilePlus className="h-3.5 w-3.5" />, label: t(($) => $.comment.add_reaction), onSelect: onAddReaction });
   }
   if (canEdit) {
     respond.push({ key: "edit", icon: <Pencil className="h-3.5 w-3.5" />, label: t(($) => $.comment.edit_action), onSelect: onStartEdit });
@@ -879,7 +866,6 @@ function CommentRow({
   hasReplies = false,
   onEdit,
   onDelete,
-  onToggleReaction,
   onCreateSubIssue,
   onResolveToggle,
   onPinToggle,
@@ -906,7 +892,6 @@ function CommentRow({
   isHighlighted?: boolean;
   onEdit: (commentId: string, content: string, attachmentIds: string[], suppressAgentIds?: string[], contentBase?: string) => Promise<void>;
   onDelete: (commentId: string) => void;
-  onToggleReaction: (commentId: string, emoji: string) => void;
   onCreateSubIssue?: (commentId: string, prompt?: string) => void;
   onResolveToggle?: (commentId: string, resolved: boolean) => void;
   onPinToggle?: (commentId: string, pinned: boolean) => void;
@@ -955,11 +940,9 @@ function CommentRow({
   // Right-click on the comment opens its ⋯ menu at the cursor; links, images
   // and selected text inside it keep their own menu.
   const rowMenu = useRowMenu();
-  const [reactionOpen, setReactionOpen] = useState(false);
   const afterClose = useAfterMenuClose();
   const menuGroups = useCommentMenuGroups({
     entry,
-    editing: edit.editing,
     canEdit: canEditEntry,
     canDelete: canDeleteEntry,
     resolve: onResolveToggle && (isResolution
@@ -968,7 +951,6 @@ function CommentRow({
     onPinToggle,
     onStartEdit: edit.startEdit,
     onReply: onFocusReply && afterClose.schedule(onFocusReply),
-    onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
     onDelete: () => setConfirmDelete(true),
@@ -979,7 +961,6 @@ function CommentRow({
     scopeRef(node);
   }, [scopeRef]);
 
-  const reactions = entry.reactions ?? [];
 
   // A deleted reply renders nothing at all. Its row is kept only so the
   // replies to it keep a direct parent (#8296), and the thread renders those
@@ -1077,14 +1058,7 @@ function CommentRow({
               }
             />
           )}
-          {!edit.editing && <QuickEmojiPicker
-            onSelect={(emoji) => onToggleReaction(entry.id, emoji)}
-            ariaLabel={t(($) => $.comment.add_reaction)}
-            align="end"
-            open={reactionOpen}
-            onOpenChange={setReactionOpen}
-            className={buttonVariants({ variant: "ghost", size: "icon-sm", className: commentActionClassName })}
-          />}
+
           <DropdownMenu open={rowMenu.menu.open} onOpenChange={rowMenu.onOpenChange}>
             <DeferredTooltip
               content={t(($) => $.comment.more_actions)}
@@ -1146,9 +1120,6 @@ function CommentRow({
               attachments={edit.editorAttachments}
             />
           </div>
-          {edit.storageRefusal && (
-            <StorageLimitNotice refusal={edit.storageRefusal} onDismiss={edit.dismissStorageRefusal} className="mt-2" />
-          )}
           {edit.revisionConflict ? (
             <CommentRevisionConflict
               serverContent={entry.content ?? ""}
@@ -1244,14 +1215,7 @@ function CommentRow({
         </>
       )}
       <div className="pl-12 pr-4 max-md:pl-3 max-md:pr-3">{runMetadata}</div>
-      {!edit.editing && !isOptimisticEntry && <ReactionBar
-        reactions={reactions}
-        showPicker={false}
-        currentUserId={currentUserId}
-        onToggle={(emoji) => onToggleReaction(entry.id, emoji)}
-        getActorName={getActorName}
-        className="mt-1.5 pl-12 pr-4 max-md:pl-3 max-md:pr-3"
-      />}
+
     </div>
   );
 }
@@ -1383,7 +1347,6 @@ function CommentCardImpl({
   onDiscardPendingComment,
   onEdit,
   onDelete,
-  onToggleReaction,
   onCreateSubIssue,
   onResolveToggle,
   onPinToggle,
@@ -1469,7 +1432,6 @@ function CommentCardImpl({
   const canDeleteEntry = !receipts.some(isSupplementInFlight) && (isOwn || canModerate);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const rowMenu = useRowMenu();
-  const [reactionOpen, setReactionOpen] = useState(false);
   const afterClose = useAfterMenuClose();
   const replyBoxRef = useRef<ReplyInputHandle>(null);
   const revealReplyBox = () => {
@@ -1482,7 +1444,6 @@ function CommentCardImpl({
   };
   const menuGroups = useCommentMenuGroups({
     entry,
-    editing: edit.editing,
     canEdit: canEditEntry,
     canDelete: canDeleteEntry,
     resolve: onResolveToggle && (entry.resolved_at
@@ -1491,7 +1452,6 @@ function CommentCardImpl({
     onPinToggle,
     onStartEdit: edit.startEdit,
     onReply: currentUserId ? afterClose.schedule(focusReply) : undefined,
-    onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
     onDelete: () => setConfirmDelete(true),
@@ -1544,7 +1504,7 @@ function CommentCardImpl({
       replyTo={row.replyTo && <ReplyToQuote entry={row.replyTo} onJump={onJumpToComment} />}
       commentProps={row.reply ? {
         issueId, entry: row.reply, replies: [], currentUserId, canModerate, onReply, onEdit, onDelete,
-        onToggleReaction, onCreateSubIssue, onResolveToggle, onPinToggle, onCopyLink, highlightedCommentId, enteringRunIds,
+        onCreateSubIssue, onResolveToggle, onPinToggle, onCopyLink, highlightedCommentId, enteringRunIds,
       } : undefined} />
   ) : renderReply(row, managedAnchor);
 
@@ -1574,7 +1534,6 @@ function CommentCardImpl({
             hasReplies={repliedToIds.has(reply.id)}
             onEdit={onEdit}
             onDelete={onDelete}
-            onToggleReaction={onToggleReaction}
             onCreateSubIssue={onCreateSubIssue}
             onResolveToggle={onResolveToggle}
             onPinToggle={onPinToggle}
@@ -1595,7 +1554,6 @@ function CommentCardImpl({
   const repliedToIds = new Set(allNestedReplies.map((reply) => reply.parent_id));
   const deleted = isDeletedComment(entry);
   const contentPreview = (entry.content ?? "").replace(/\n/g, " ").slice(0, 80);
-  const reactions = entry.reactions ?? [];
 
   const isHighlighted = highlightedCommentId === entry.id;
   const toggleLabel = open ? t(($) => $.comment.collapse_thread) : t(($) => $.comment.expand_thread);
@@ -1802,14 +1760,7 @@ function CommentCardImpl({
                       }
                     />
                   )}
-                  {!edit.editing && <QuickEmojiPicker
-                    onSelect={(emoji) => onToggleReaction(entry.id, emoji)}
-                    ariaLabel={t(($) => $.comment.add_reaction)}
-                    align="end"
-                    open={reactionOpen}
-                    onOpenChange={setReactionOpen}
-                    className={buttonVariants({ variant: "ghost", size: "icon-sm", className: commentActionClassName })}
-                  />}
+
                   <DropdownMenu open={rowMenu.menu.open} onOpenChange={rowMenu.onOpenChange}>
                     <DeferredTooltip
                       content={t(($) => $.comment.more_actions)}
@@ -1897,9 +1848,6 @@ function CommentCardImpl({
                     attachments={edit.editorAttachments}
                   />
                 </div>
-                {edit.storageRefusal && (
-                  <StorageLimitNotice refusal={edit.storageRefusal} onDismiss={edit.dismissStorageRefusal} className="mt-2" />
-                )}
                 {edit.revisionConflict ? (
                   <CommentRevisionConflict
                     serverContent={entry.content ?? ""}
@@ -1995,14 +1943,7 @@ function CommentCardImpl({
               </>
             )}
             <div className="pl-8 max-md:pl-0">{renderRuns(entry.id)}</div>
-            {!edit.editing && !isOptimisticEntry && <ReactionBar
-              reactions={reactions}
-              showPicker={false}
-              currentUserId={currentUserId}
-              onToggle={(emoji) => onToggleReaction(entry.id, emoji)}
-              getActorName={getActorName}
-              className="mt-1.5 pl-8 max-md:pl-0"
-            />}
+
           </div>
         )}
         </div>

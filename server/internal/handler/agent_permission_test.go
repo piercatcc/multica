@@ -30,64 +30,6 @@ func createPermissionTestMember(t *testing.T, email string) string {
 	return userID
 }
 
-// TestCreateAgent_LegacyVisibilityMapsToPermission verifies the lossless
-// legacy-visibility mapping (MUL-3963) at the API layer — the same mapping the
-// migration backfill applies to existing rows:
-//   - visibility "workspace" -> permission_mode public_to + a workspace target
-//   - visibility "private"   -> permission_mode private + no targets
-func TestCreateAgent_LegacyVisibilityMapsToPermission(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	runtimeID := handlerTestRuntimeID(t)
-
-	create := func(name, visibility string) AgentResponse {
-		w := httptest.NewRecorder()
-		testHandler.CreateAgent(w, newRequest("POST", "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
-			"name":       name,
-			"runtime_id": runtimeID,
-			"visibility": visibility,
-		}))
-		if w.Code != http.StatusCreated {
-			t.Fatalf("create %q (visibility=%s): expected 201, got %d: %s", name, visibility, w.Code, w.Body.String())
-		}
-		var resp AgentResponse
-		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-			t.Fatalf("decode: %v", err)
-		}
-		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, resp.ID) })
-		return resp
-	}
-
-	ws := create("legacy-visibility-workspace", "workspace")
-	if ws.PermissionMode != "public_to" {
-		t.Errorf("workspace agent permission_mode = %q, want public_to", ws.PermissionMode)
-	}
-	if ws.Visibility != "workspace" {
-		t.Errorf("workspace agent derived visibility = %q, want workspace", ws.Visibility)
-	}
-	foundWorkspaceTarget := false
-	for _, tgt := range ws.InvocationTargets {
-		if tgt.TargetType == "workspace" {
-			foundWorkspaceTarget = true
-		}
-	}
-	if !foundWorkspaceTarget {
-		t.Errorf("workspace agent invocation_targets = %+v, want a workspace target", ws.InvocationTargets)
-	}
-
-	priv := create("legacy-visibility-private", "private")
-	if priv.PermissionMode != "private" {
-		t.Errorf("private agent permission_mode = %q, want private", priv.PermissionMode)
-	}
-	if priv.Visibility != "private" {
-		t.Errorf("private agent derived visibility = %q, want private", priv.Visibility)
-	}
-	if len(priv.InvocationTargets) != 0 {
-		t.Errorf("private agent invocation_targets = %+v, want none", priv.InvocationTargets)
-	}
-}
-
 // TestMigrationBackfill_VisibilityToPermission exercises the exact backfill
 // statements from migration 130 against a synthetic pre-migration row
 // (visibility='workspace' but permission_mode='private', no target). The
@@ -153,46 +95,21 @@ func TestCanInvokeAgent_PublicToMemberWhitelist(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
-	runtimeID := handlerTestRuntimeID(t)
 
 	allowedMember := createPermissionTestMember(t, "perm-allowed-member@multica.test")
 	otherMember := createPermissionTestMember(t, "perm-other-member@multica.test")
 
-	// Owner (testUserID) creates an agent public_to the allowed member only.
-	w := httptest.NewRecorder()
-	testHandler.CreateAgent(w, newRequest("POST", "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
-		"name":            "public-to-specific-member-agent",
-		"runtime_id":      runtimeID,
-		"permission_mode": "public_to",
-		"invocation_targets": []map[string]any{
-			{"target_type": "member", "target_id": allowedMember},
-		},
-	}))
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create agent: expected 201, got %d: %s", w.Code, w.Body.String())
-	}
-	var agent AgentResponse
-	if err := json.NewDecoder(w.Body).Decode(&agent); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, agent.ID) })
-
-	// Derived legacy visibility for a member-only public_to agent must be
-	// "private" so old clients never treat it as workspace-wide.
-	if agent.Visibility != "private" {
-		t.Errorf("member-only public_to derived visibility = %q, want private", agent.Visibility)
-	}
-
+	agentID := createPublicToAgentWithTargets(t, "public-to-specific-member-agent", memberTargets(allowedMember))
 	assignAs := func(actorID string) int {
 		rec := httptest.NewRecorder()
 		testHandler.CreateIssue(rec, newRequestAs(actorID, "POST", "/api/issues?workspace_id="+testWorkspaceID, map[string]any{
 			"title":         "assign to member-scoped agent",
 			"status":        "todo",
 			"assignee_type": "agent",
-			"assignee_id":   agent.ID,
+			"assignee_id":   agentID,
 		}))
 		t.Cleanup(func() {
-			testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE agent_id = $1`, agent.ID)
+			testPool.Exec(context.Background(), `DELETE FROM agent_task_queue WHERE agent_id = $1`, agentID)
 			testPool.Exec(context.Background(), `DELETE FROM issue WHERE workspace_id = $1 AND title = 'assign to member-scoped agent'`, testWorkspaceID)
 		})
 		return rec.Code
@@ -215,10 +132,8 @@ func createPublicToAgentWithTargets(t *testing.T, name string, targets []map[str
 	t.Helper()
 	w := httptest.NewRecorder()
 	testHandler.CreateAgent(w, newRequest("POST", "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
-		"name":               name,
-		"runtime_id":         handlerTestRuntimeID(t),
-		"permission_mode":    "public_to",
-		"invocation_targets": targets,
+		"name":       name,
+		"runtime_id": handlerTestRuntimeID(t),
 	}))
 	if w.Code != http.StatusCreated {
 		t.Fatalf("create %q: expected 201, got %d: %s", name, w.Code, w.Body.String())
@@ -228,6 +143,19 @@ func createPublicToAgentWithTargets(t *testing.T, name string, targets []map[str
 		t.Fatalf("decode: %v", err)
 	}
 	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, resp.ID) })
+	dbfx.Exec(t, "UPDATE agent SET permission_mode='public_to' WHERE id=$1", resp.ID)
+	for _, target := range targets {
+		if target["target_type"] == "workspace" {
+			target["target_id"] = testWorkspaceID
+		}
+		dbfx.Exec(t, "INSERT INTO agent_invocation_target (agent_id,target_type,target_id,created_by) VALUES ($1,$2,$3,$4)", resp.ID, target["target_type"], target["target_id"], testUserID)
+		if target["target_type"] == "workspace" {
+			dbfx.Exec(t, "UPDATE agent SET visibility='workspace' WHERE id=$1", resp.ID)
+		}
+	}
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), "DELETE FROM agent_invocation_target WHERE agent_id=$1", resp.ID)
+	})
 	return resp.ID
 }
 
@@ -279,146 +207,6 @@ func TestCanInvokeAgent_MixedMemberAndTeamTargets(t *testing.T) {
 	}
 	if canMemberInvoke(t, agentID, memberB) {
 		t.Errorf("member B should NOT invoke — only a (inert) team target applies to them")
-	}
-}
-
-// TestUpdateAgent_BatchReplaceOverlappingMembers verifies the create/update
-// path replaces the WHOLE allow-list (not one row) and that overlapping
-// members survive the replace while removed ones lose access.
-func TestUpdateAgent_BatchReplaceOverlappingMembers(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	memberA := createPermissionTestMember(t, "perm-batch-a@multica.test")
-	memberB := createPermissionTestMember(t, "perm-batch-b@multica.test")
-	memberC := createPermissionTestMember(t, "perm-batch-c@multica.test")
-
-	agentID := createPublicToAgentWithTargets(t, "batch-replace-agent", []map[string]any{
-		{"target_type": "member", "target_id": memberA},
-		{"target_type": "member", "target_id": memberB},
-	})
-	if !canMemberInvoke(t, agentID, memberA) || !canMemberInvoke(t, agentID, memberB) {
-		t.Fatalf("initial: A and B should both invoke")
-	}
-	if canMemberInvoke(t, agentID, memberC) {
-		t.Fatalf("initial: C should not invoke")
-	}
-
-	// Batch-replace the allow-list with an overlapping set: drop A, keep B, add C.
-	w := httptest.NewRecorder()
-	r := newRequest("PUT", "/api/agents/"+agentID, map[string]any{
-		"permission_mode": "public_to",
-		"invocation_targets": []map[string]any{
-			{"target_type": "member", "target_id": memberB},
-			{"target_type": "member", "target_id": memberC},
-		},
-	})
-	r = withURLParam(r, "id", agentID)
-	testHandler.UpdateAgent(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("update: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-
-	if n := invocationTargetCount(t, agentID); n != 2 {
-		t.Errorf("after batch replace expected exactly 2 targets, got %d (stale rows not cleared?)", n)
-	}
-	if canMemberInvoke(t, agentID, memberA) {
-		t.Errorf("A was removed and must no longer invoke")
-	}
-	if !canMemberInvoke(t, agentID, memberB) {
-		t.Errorf("B overlapped both sets and must still invoke")
-	}
-	if !canMemberInvoke(t, agentID, memberC) {
-		t.Errorf("C was added and must now invoke")
-	}
-}
-
-// TestUpdateAgent_WorkspaceStacksWithMembersThenNarrowed verifies workspace and
-// member targets stack (workspace admits any member via OR), and that a
-// subsequent batch replace to a member-only set narrows access correctly.
-func TestUpdateAgent_WorkspaceStacksWithMembersThenNarrowed(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	memberA := createPermissionTestMember(t, "perm-stack-a@multica.test")
-	memberB := createPermissionTestMember(t, "perm-stack-b@multica.test")
-
-	agentID := createPublicToAgentWithTargets(t, "workspace-plus-member-agent", []map[string]any{
-		{"target_type": "workspace"},
-		{"target_type": "member", "target_id": memberA},
-	})
-	// Workspace target admits ANY workspace member via OR, including B who is
-	// not on an explicit member target.
-	if !canMemberInvoke(t, agentID, memberA) || !canMemberInvoke(t, agentID, memberB) {
-		t.Fatalf("workspace target should admit any member (A and B)")
-	}
-
-	// Narrow to member C only — workspace grant is dropped by the replace.
-	memberC := createPermissionTestMember(t, "perm-stack-c@multica.test")
-	w := httptest.NewRecorder()
-	r := newRequest("PUT", "/api/agents/"+agentID, map[string]any{
-		"permission_mode": "public_to",
-		"invocation_targets": []map[string]any{
-			{"target_type": "member", "target_id": memberC},
-		},
-	})
-	r = withURLParam(r, "id", agentID)
-	testHandler.UpdateAgent(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("narrow update: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-	if canMemberInvoke(t, agentID, memberB) {
-		t.Errorf("after dropping workspace target, non-listed member B must lose access")
-	}
-	if !canMemberInvoke(t, agentID, memberC) {
-		t.Errorf("member C must have access after the replace")
-	}
-}
-
-// TestCreateAgent_EmptyPublicToNormalizesToWorkspace locks the MUL-3963 review
-// ruling: a public_to agent with no invocation targets is a phantom, so the
-// backend normalises it to a single workspace target (and therefore derived
-// visibility "workspace"). This also covers `--permission-mode public_to`
-// alone from the CLI, which sends permission_mode without targets.
-func TestCreateAgent_EmptyPublicToNormalizesToWorkspace(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	w := httptest.NewRecorder()
-	testHandler.CreateAgent(w, newRequest("POST", "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
-		"name":            "empty-public-to-agent",
-		"runtime_id":      handlerTestRuntimeID(t),
-		"permission_mode": "public_to",
-		// no invocation_targets on purpose
-	}))
-	if w.Code != http.StatusCreated {
-		t.Fatalf("create: expected 201, got %d: %s", w.Code, w.Body.String())
-	}
-	var resp AgentResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, resp.ID) })
-
-	if resp.PermissionMode != "public_to" {
-		t.Errorf("permission_mode = %q, want public_to", resp.PermissionMode)
-	}
-	if resp.Visibility != "workspace" {
-		t.Errorf("empty public_to should derive visibility=workspace, got %q", resp.Visibility)
-	}
-	foundWorkspace := false
-	for _, tgt := range resp.InvocationTargets {
-		if tgt.TargetType == "workspace" {
-			foundWorkspace = true
-		}
-	}
-	if !foundWorkspace {
-		t.Errorf("empty public_to must normalise to a workspace target, got %+v", resp.InvocationTargets)
-	}
-	// And any workspace member can then invoke it.
-	someMember := createPermissionTestMember(t, "perm-emptypublic-m@multica.test")
-	if !canMemberInvoke(t, resp.ID, someMember) {
-		t.Errorf("a workspace member should be able to invoke the normalised public_to-workspace agent")
 	}
 }
 
@@ -631,12 +419,12 @@ func createPermissionTestAdmin(t *testing.T, email string) string {
 	return userID
 }
 
-// TestUpdateAgent_AccessChangeIsOwnerOnly locks the interaction-bug fix
+// TestUpdateAgent_DeclinesAccessChanges locks the interaction-bug fix
 // (separate PR): a workspace ADMIN who is NOT the agent owner may edit other
 // agent fields but must NOT change access — a real permission change returns an
 // explicit 403 (no more silent "bounce back"), while a no-op resubmit and
 // edits to other fields still succeed. The agent owner can change access.
-func TestUpdateAgent_AccessChangeIsOwnerOnly(t *testing.T) {
+func TestUpdateAgent_DeclinesAccessChanges(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
@@ -667,12 +455,12 @@ func TestUpdateAgent_AccessChangeIsOwnerOnly(t *testing.T) {
 		t.Errorf("access must be unchanged after rejected admin write, got %q", a.PermissionMode)
 	}
 
-	// Admin no-op resubmit of the CURRENT permission (PATCH-as-PUT) → tolerated.
+	// Even an unchanged access field is unsupported.
 	if code := put(adminID, map[string]any{
 		"permission_mode":    "public_to",
 		"invocation_targets": []map[string]any{{"target_type": "workspace"}},
-	}); code != http.StatusOK {
-		t.Errorf("admin no-op permission resubmit: expected 200, got %d", code)
+	}); code != http.StatusForbidden {
+		t.Errorf("admin no-op permission resubmit: expected 403, got %d", code)
 	}
 
 	// Admin editing a NON-permission field still works.
@@ -680,56 +468,11 @@ func TestUpdateAgent_AccessChangeIsOwnerOnly(t *testing.T) {
 		t.Errorf("admin editing other fields: expected 200, got %d", code)
 	}
 
-	// The owner CAN change access.
-	if code := put(testUserID, map[string]any{"permission_mode": "private"}); code != http.StatusOK {
-		t.Errorf("owner access change: expected 200, got %d", code)
+	before := invocationTargetCount(t, agentID)
+	if code := put(testUserID, map[string]any{"permission_mode": "private"}); code != http.StatusForbidden {
+		t.Errorf("owner access change: expected 403, got %d", code)
 	}
-	if n := invocationTargetCount(t, agentID); n != 0 {
-		t.Errorf("owner set private: expected 0 targets, got %d", n)
-	}
-}
-
-// TestUpdateAgent_LegacyVisibilityNoOpForMemberOnlyPublicTo locks the PR #4853
-// compatibility fix: a member-only public_to agent DERIVES legacy visibility
-// "private", so an admin (non-owner) echoing visibility:"private" via an old
-// client / PATCH-as-PUT while editing another field must be treated as a NO-OP
-// (200, targets unchanged) — not misread as a public_to→private downgrade
-// (403). Submitting visibility:"workspace" is a real change and still 403.
-func TestUpdateAgent_LegacyVisibilityNoOpForMemberOnlyPublicTo(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-	ctx := context.Background()
-
-	memberX := createPermissionTestMember(t, "perm-legacyvis-x@multica.test")
-	agentID := createPublicToAgentWithTargets(t, "legacy-vis-member-only-agent", []map[string]any{
-		{"target_type": "member", "target_id": memberX},
-	})
-	adminID := createPermissionTestAdmin(t, "perm-legacyvis-admin@multica.test")
-
-	put := func(actorID string, body map[string]any) int {
-		rec := httptest.NewRecorder()
-		r := newRequestAs(actorID, "PUT", "/api/agents/"+agentID, body)
-		r = withURLParam(r, "id", agentID)
-		testHandler.UpdateAgent(rec, r)
-		return rec.Code
-	}
-
-	// Derived legacy visibility of a member-only public_to agent is "private".
-	// Admin echoing that back while editing description → 200 no-op.
-	if code := put(adminID, map[string]any{"visibility": "private", "description": "admin note"}); code != http.StatusOK {
-		t.Fatalf("admin legacy visibility=private no-op: expected 200, got %d", code)
-	}
-	// Access must be untouched: still public_to with the one member target.
-	if a, _ := testHandler.Queries.GetAgent(ctx, util.MustParseUUID(agentID)); a.PermissionMode != "public_to" {
-		t.Errorf("permission_mode must stay public_to after legacy no-op, got %q", a.PermissionMode)
-	}
-	if n := invocationTargetCount(t, agentID); n != 1 {
-		t.Errorf("member target must be intact after legacy no-op, got %d targets", n)
-	}
-
-	// Admin submitting a REAL legacy change (workspace) is still rejected.
-	if code := put(adminID, map[string]any{"visibility": "workspace"}); code != http.StatusForbidden {
-		t.Errorf("admin legacy visibility=workspace (real change): expected 403, got %d", code)
+	if n := invocationTargetCount(t, agentID); n != before {
+		t.Errorf("unexpected access change: %d targets", n)
 	}
 }

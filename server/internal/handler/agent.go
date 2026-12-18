@@ -24,7 +24,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/dbreader"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
@@ -127,19 +126,19 @@ type AgentResponse struct {
 	// ServiceTier is the runtime-native Codex execution tier persisted for
 	// this agent (empty = inherit local Codex configuration).
 	ServiceTier string `json:"service_tier"`
-	// ComposioToolkitAllowlist is the subset of Composio toolkit slugs this
+	// AppToolkitAllowlist is the subset of connected app toolkit slugs this
 	// agent is allowed to mount as MCP at task dispatch — for ANY run that
 	// passes the agent's invocation permission, using the agent OWNER's
-	// Composio connection (MUL-3963; no longer gated on originator == owner).
+	// connected app connection (MUL-3963; no longer gated on originator == owner).
 	// NULL or empty = no overlay. Like mcp_config, this is
 	// owner-only data: the slugs themselves are not secret, but the
 	// "this is what {agent owner} is willing to surface" view is — surfacing
 	// it cross-account is privacy-confusing UX and would let workspace
 	// members infer another member's integration footprint. Redacted to
-	// `nil` + `composio_toolkit_allowlist_redacted=true` for non-owners,
+	// `nil` + `app_toolkit_allowlist_redacted=true` for non-owners,
 	// mirroring the existing mcp_config redaction contract.
-	ComposioToolkitAllowlist         []string `json:"composio_toolkit_allowlist,omitempty"`
-	ComposioToolkitAllowlistRedacted bool     `json:"composio_toolkit_allowlist_redacted,omitempty"`
+	AppToolkitAllowlist         []string `json:"app_toolkit_allowlist,omitempty"`
+	AppToolkitAllowlistRedacted bool     `json:"app_toolkit_allowlist_redacted,omitempty"`
 	// ToolDetailsVisibility is who can read the inputs and outputs of the
 	// agent's tool calls in its run logs: "everyone" who can see the run, or
 	// "restricted" to the agent's owner and workspace owners/admins.
@@ -197,50 +196,50 @@ func (h *Handler) agentToResponse(a db.Agent) AgentResponse {
 		}
 	}
 
-	// composio_toolkit_allowlist: the column is stored as TEXT[] and arrives
+	// app_toolkit_allowlist: the column is stored as TEXT[] and arrives
 	// here as a []string (sqlc). NULL and `{}` both serialize as nil through
 	// the postgres driver — both correctly mean "no toolkits", but the API
 	// surface keeps them distinguishable from "owner has not opened the
 	// integration yet" only via the trio (slice nil / slice empty / slice
 	// non-empty). We hand the slice through verbatim so the redaction +
 	// owner-only gate below can decide.
-	composioAllowlist := a.ComposioToolkitAllowlist
+	appAllowlist := a.ComposioToolkitAllowlist
 
 	return AgentResponse{
-		ID:                       uuidToString(a.ID),
-		WorkspaceID:              uuidToString(a.WorkspaceID),
-		RuntimeID:                uuidToString(a.RuntimeID),
-		RuntimeBound:             a.RuntimeID.Valid,
-		Name:                     a.Name,
-		Description:              a.Description,
-		Instructions:             a.Instructions,
-		ConversationStarters:     conversationStarters,
-		SystemKey:                a.SystemKey.String,
-		SystemInstructions:       systemInstructionsFor(a),
-		AvatarURL:                h.resolveAvatarURLPtr(textToPtr(a.AvatarUrl)),
-		RuntimeMode:              a.RuntimeMode,
-		RuntimeConfig:            rc,
-		CustomArgs:               customArgs,
-		McpConfig:                mcpConfig,
-		HasCustomEnv:             envKeyCount > 0,
-		CustomEnvKeyCount:        envKeyCount,
-		Visibility:               a.Visibility,
-		PermissionMode:           a.PermissionMode,
-		InvocationTargets:        []AgentInvocationTargetDTO{},
-		Status:                   a.Status,
-		MaxConcurrentTasks:       a.MaxConcurrentTasks,
-		Model:                    a.Model.String,
-		ThinkingLevel:            a.ThinkingLevel.String,
-		ServiceTier:              a.ServiceTier.String,
-		ComposioToolkitAllowlist: composioAllowlist,
-		ToolDetailsVisibility:    a.ToolDetailsVisibility,
-		OwnerID:                  uuidToPtr(a.OwnerID),
-		Skills:                   []AgentSkillSummary{},
-		DisabledRuntimeSkills:    decodeDisabledRuntimeSkills(a.DisabledRuntimeSkills),
-		CreatedAt:                timestampToString(a.CreatedAt),
-		UpdatedAt:                timestampToString(a.UpdatedAt),
-		ArchivedAt:               timestampToPtr(a.ArchivedAt),
-		ArchivedBy:               uuidToPtr(a.ArchivedBy),
+		ID:                    uuidToString(a.ID),
+		WorkspaceID:           uuidToString(a.WorkspaceID),
+		RuntimeID:             uuidToString(a.RuntimeID),
+		RuntimeBound:          a.RuntimeID.Valid,
+		Name:                  a.Name,
+		Description:           a.Description,
+		Instructions:          a.Instructions,
+		ConversationStarters:  conversationStarters,
+		SystemKey:             a.SystemKey.String,
+		SystemInstructions:    systemInstructionsFor(a),
+		AvatarURL:             h.resolveAvatarURLPtr(textToPtr(a.AvatarUrl)),
+		RuntimeMode:           a.RuntimeMode,
+		RuntimeConfig:         rc,
+		CustomArgs:            customArgs,
+		McpConfig:             mcpConfig,
+		HasCustomEnv:          envKeyCount > 0,
+		CustomEnvKeyCount:     envKeyCount,
+		Visibility:            a.Visibility,
+		PermissionMode:        a.PermissionMode,
+		InvocationTargets:     []AgentInvocationTargetDTO{},
+		Status:                a.Status,
+		MaxConcurrentTasks:    a.MaxConcurrentTasks,
+		Model:                 a.Model.String,
+		ThinkingLevel:         a.ThinkingLevel.String,
+		ServiceTier:           a.ServiceTier.String,
+		AppToolkitAllowlist:   appAllowlist,
+		ToolDetailsVisibility: a.ToolDetailsVisibility,
+		OwnerID:               uuidToPtr(a.OwnerID),
+		Skills:                []AgentSkillSummary{},
+		DisabledRuntimeSkills: decodeDisabledRuntimeSkills(a.DisabledRuntimeSkills),
+		CreatedAt:             timestampToString(a.CreatedAt),
+		UpdatedAt:             timestampToString(a.UpdatedAt),
+		ArchivedAt:            timestampToPtr(a.ArchivedAt),
+		ArchivedBy:            uuidToPtr(a.ArchivedBy),
 	}
 }
 
@@ -456,39 +455,39 @@ type AgentTaskResponse struct {
 	ParkedStatusKeys *[]string `json:"parked_status_keys,omitempty"`
 	// ProjectWorkflow is the issue's project workflow, when it has one other
 	// than the Default (MUL-7420). Absent keeps the brief unchanged.
-	ProjectWorkflow    *TaskProjectWorkflowData `json:"project_workflow,omitempty"`
-	ThreadName         string                   `json:"thread_name,omitempty"` // semantic title for provider-native session/thread history
-	Status             string                   `json:"status"`
-	Priority           int32                    `json:"priority"`
-	DispatchedAt       *string                  `json:"dispatched_at"`
-	StartedAt          *string                  `json:"started_at"`
-	CompletedAt        *string                  `json:"completed_at"`
-	TranscriptPurgedAt *string                  `json:"transcript_purged_at,omitempty"`
-	TranscriptPurgedBy string                   `json:"transcript_purged_by,omitempty"`
-	Result             any                      `json:"result"`
-	Error              *string                  `json:"error"`
-	FailureReason      string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
-	Attempt            int32                    `json:"attempt"`
-	MaxAttempts        int32                    `json:"max_attempts"`
-	ParentTaskID       *string                  `json:"parent_task_id,omitempty"`
-	IsLeaderTask       bool                     `json:"is_leader_task,omitempty"`
-	LeaderRoleResolved bool                     `json:"leader_role_resolved,omitempty"` // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
-	DocsEnabled        bool                     `json:"docs_enabled,omitempty"`         // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
-	AgentQuestionsEnabled bool `json:"agent_questions_enabled,omitempty"` // the agent can ask a structured question with `multica issue question ask` (MUL-7067); the daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
-	Agent              *TaskAgentData           `json:"agent,omitempty"`
-	ConnectedApps      []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
+	ProjectWorkflow       *TaskProjectWorkflowData `json:"project_workflow,omitempty"`
+	ThreadName            string                   `json:"thread_name,omitempty"` // semantic title for provider-native session/thread history
+	Status                string                   `json:"status"`
+	Priority              int32                    `json:"priority"`
+	DispatchedAt          *string                  `json:"dispatched_at"`
+	StartedAt             *string                  `json:"started_at"`
+	CompletedAt           *string                  `json:"completed_at"`
+	TranscriptPurgedAt    *string                  `json:"transcript_purged_at,omitempty"`
+	TranscriptPurgedBy    string                   `json:"transcript_purged_by,omitempty"`
+	Result                any                      `json:"result"`
+	Error                 *string                  `json:"error"`
+	FailureReason         string                   `json:"failure_reason,omitempty"` // see TaskService.MaybeRetryFailedTask
+	Attempt               int32                    `json:"attempt"`
+	MaxAttempts           int32                    `json:"max_attempts"`
+	ParentTaskID          *string                  `json:"parent_task_id,omitempty"`
+	IsLeaderTask          bool                     `json:"is_leader_task,omitempty"`
+	LeaderRoleResolved    bool                     `json:"leader_role_resolved,omitempty"`    // claim-only capability, always true here: IsLeaderTask/SquadID authoritatively answer "is this a leader run", so the daemon must not infer the role from briefing text. Servers predating it make no such promise — before #4951 they sent no is_leader_task at all, after it they sent the flag without guaranteeing a briefing — so a daemon seeing no capability keeps the legacy inference. Never rendered into a prompt; see daemon.taskIsSquadLeader (MUL-5811). Mirror field: internal/daemon/types.go, same JSON name
+	DocsEnabled           bool                     `json:"docs_enabled,omitempty"`            // always true: this server serves Docs. The daemon writes the `multica doc` and mention://doc lines into the agent brief only when true, so agents of an older server that gated Docs are not pointed at an API that answers 403. Mirror field: internal/daemon/types.go, same JSON name
+	AgentQuestionsEnabled bool                     `json:"agent_questions_enabled,omitempty"` // the agent can ask a structured question with `multica issue question ask` (MUL-7067); the daemon writes that guidance into the brief only when true, so agents of an older server are never pointed at a request it would reject. Mirror field: internal/daemon/types.go, same JSON name
+	Agent                 *TaskAgentData           `json:"agent,omitempty"`
+	ConnectedApps         []ConnectedAppData       `json:"connected_apps,omitempty"` // daemon-claim only: per-run app capabilities mounted through runtime MCP overlays
 	// AppsGatewayToken is minted at claim time only when a connected CLI app
 	// (Provider == "multica_cli") needs a daemon-managed local auth sidecar.
-	AppsGatewayToken   string                   `json:"apps_gateway_token,omitempty"`
-	Repos              []RepoData               `json:"repos,omitempty"`
-	ProjectID          string                   `json:"project_id,omitempty"`          // issue's project, when present
-	ProjectTitle       string                   `json:"project_title,omitempty"`       // for surfacing in agent context
-	ProjectDescription string                   `json:"project_description,omitempty"` // durable project-level context injected into the brief
-	ProjectArchived    bool                     `json:"project_archived,omitempty"`    // project is archived: the brief tells the agent not to file new issues into it
-	ProjectResources   []ProjectResourceData    `json:"project_resources,omitempty"`   // resources attached to the project
-	CreatedAt          string                   `json:"created_at"`
-	PriorSessionID     string                   `json:"prior_session_id,omitempty"` // session ID from a previous task on same issue
-	PriorWorkDir       string                   `json:"prior_work_dir,omitempty"`   // work_dir from a previous task on same issue
+	AppsGatewayToken   string                `json:"apps_gateway_token,omitempty"`
+	Repos              []RepoData            `json:"repos,omitempty"`
+	ProjectID          string                `json:"project_id,omitempty"`          // issue's project, when present
+	ProjectTitle       string                `json:"project_title,omitempty"`       // for surfacing in agent context
+	ProjectDescription string                `json:"project_description,omitempty"` // durable project-level context injected into the brief
+	ProjectArchived    bool                  `json:"project_archived,omitempty"`    // project is archived: the brief tells the agent not to file new issues into it
+	ProjectResources   []ProjectResourceData `json:"project_resources,omitempty"`   // resources attached to the project
+	CreatedAt          string                `json:"created_at"`
+	PriorSessionID     string                `json:"prior_session_id,omitempty"` // session ID from a previous task on same issue
+	PriorWorkDir       string                `json:"prior_work_dir,omitempty"`   // work_dir from a previous task on same issue
 	// ModelOverride snapshots the agent's persistent OpenClaw model override at
 	// claim time. Later config edits affect subsequent claims, not this payload.
 	// Mirrors internal/daemon/types.go with the same JSON name; empty for other
@@ -1403,7 +1402,7 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		if actsAsAgent(r, actorType) || alwaysRedact || !canViewAgentSecrets(a, userID, member.Role) {
 			redactMcpConfig(&resp)
 		}
-		// composio_toolkit_allowlist is owner-only — not because the slugs
+		// app_toolkit_allowlist is owner-only — not because the slugs
 		// are secret but because surfacing "what {owner} has opted into"
 		// across the workspace leaks the owner's integration footprint and
 		// confuses non-owners who cannot actually edit it. Workspace
@@ -1412,10 +1411,10 @@ func (h *Handler) ListAgents(w http.ResponseWriter, r *http.Request) {
 		// (MUL-3963), so surfacing the slugs to admins gives them nothing
 		// actionable. Agent actors are also redacted (same A2A
 		// lateral-movement reasoning as mcp_config).
-		if !h.composioMCPAppsEnabled(r.Context()) {
-			suppressComposioToolkitAllowlist(&resp)
+		if !h.connectedAppsEnabled(r.Context()) {
+			suppressAppToolkitAllowlist(&resp)
 		} else if actsAsAgent(r, actorType) || uuidToString(a.OwnerID) != userID {
-			redactComposioToolkitAllowlist(&resp)
+			redactAppToolkitAllowlist(&resp)
 		}
 		visible = append(visible, resp)
 	}
@@ -1477,7 +1476,7 @@ func (h *Handler) GetAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // redactAgentSecretsForViewer applies the single-agent read rules for
-// mcp_config and composio_toolkit_allowlist to resp.
+// mcp_config and app_toolkit_allowlist to resp.
 func (h *Handler) redactAgentSecretsForViewer(r *http.Request, agent db.Agent, actorType, userID string, resp *AgentResponse) error {
 	ctx := r.Context()
 	ws, err := h.Queries.GetWorkspace(ctx, agent.WorkspaceID)
@@ -1493,12 +1492,12 @@ func (h *Handler) redactAgentSecretsForViewer(r *http.Request, agent db.Agent, a
 			redactMcpConfig(resp)
 		}
 	}
-	// composio_toolkit_allowlist visibility is strictly owner-only (see
+	// app_toolkit_allowlist visibility is strictly owner-only (see
 	// ListAgents for the rationale). No workspace owner/admin bypass.
-	if !h.composioMCPAppsEnabled(ctx) {
-		suppressComposioToolkitAllowlist(resp)
+	if !h.connectedAppsEnabled(ctx) {
+		suppressAppToolkitAllowlist(resp)
 	} else if actsAsAgent(r, actorType) || uuidToString(agent.OwnerID) != userID {
-		redactComposioToolkitAllowlist(resp)
+		redactAppToolkitAllowlist(resp)
 	}
 	return nil
 }
@@ -1506,14 +1505,14 @@ func (h *Handler) redactAgentSecretsForViewer(r *http.Request, agent db.Agent, a
 // redactAgentMutationResponse applies the GET /api/agents/{id} read rules to
 // the response of a mutation the caller is allowed to make (update, archive,
 // restore). Managing an agent does not widen what the caller may read: the
-// workspace's always-redact setting and the owner-only Composio allowlist
+// workspace's always-redact setting and the owner-only connected app allowlist
 // still apply. The mutation has already committed, so a failed workspace
 // lookup redacts everything instead of failing the request.
 func (h *Handler) redactAgentMutationResponse(r *http.Request, agent db.Agent, actorType, userID string, resp *AgentResponse) {
 	if err := h.redactAgentSecretsForViewer(r, agent, actorType, userID, resp); err != nil {
 		slog.Warn("agent response: redact check failed; redacting secrets", append(logger.RequestAttrs(r), "error", err, "agent_id", uuidToString(agent.ID))...)
 		redactMcpConfig(resp)
-		redactComposioToolkitAllowlist(resp)
+		redactAppToolkitAllowlist(resp)
 	}
 }
 
@@ -1540,13 +1539,13 @@ type CreateAgentRequest struct {
 	Model              string                     `json:"model"`
 	ThinkingLevel      string                     `json:"thinking_level"`
 	ServiceTier        string                     `json:"service_tier"`
-	// ComposioToolkitAllowlist seeds the per-task overlay gate (MUL-3869). On
+	// AppToolkitAllowlist seeds the per-task overlay gate (MUL-3869). On
 	// create only the calling user can be the owner, so we accept the field
 	// unconditionally here; the cross-owner permission gate lives on PUT.
 	// Nil = leave column NULL (no overlay). Empty slice = explicit `{}` (no
 	// overlay either, but the column reads as "configured" — distinct from
 	// "owner has never opened the integration").
-	ComposioToolkitAllowlist []string `json:"composio_toolkit_allowlist"`
+	AppToolkitAllowlist []string `json:"app_toolkit_allowlist"`
 	// Template records the creation-source attribution used by the
 	// `agent_created` analytics event (for example, "agent_builder"). Empty
 	// identifies a manually authored agent.
@@ -1643,8 +1642,9 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Visibility == "" {
-		req.Visibility = "private"
+	if (req.Visibility != "" && req.Visibility != "private") || (req.PermissionMode != nil && *req.PermissionMode != permissionModePrivate) || len(req.InvocationTargets) > 0 {
+		writeError(w, http.StatusForbidden, "sharing settings are not supported")
+		return
 	}
 	if err := defaultAndValidateAgentMaxConcurrentTasks(rawFields, &req.MaxConcurrentTasks); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -1660,17 +1660,6 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve invocation permission (MUL-3963). permission_mode is
-	// authoritative when present; otherwise the legacy visibility value is
-	// mapped. On create the caller is always the owner, so targets are
-	// accepted unconditionally.
-	_, hasTargets := rawFields["invocation_targets"]
-	legacyVis := req.Visibility
-	perm, _, permErr := parsePermissionInput(wsUUID, req.PermissionMode, req.InvocationTargets, req.PermissionMode != nil, hasTargets, &legacyVis)
-	if permErr != nil {
-		writeError(w, http.StatusBadRequest, permErr.Error())
-		return
-	}
 	runtime, err := h.Queries.GetAgentRuntimeForWorkspace(r.Context(), db.GetAgentRuntimeForWorkspaceParams{
 		ID:          runtimeUUID,
 		WorkspaceID: wsUUID,
@@ -1698,16 +1687,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if runtime.Provider == "qoder_cloud" {
-		raw, _ := json.Marshal(req.RuntimeConfig)
-		if err := validateQoderAgentConfig(raw); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
-		overrides := qoderOverrides{skills: len(req.SkillIDs), customEnv: len(req.CustomEnv), customArgs: len(req.CustomArgs), mcpConfig: req.McpConfig, model: req.Model, thinkingLevel: req.ThinkingLevel, serviceTier: req.ServiceTier}
-		if err := overrides.validate(); err != nil {
-			writeError(w, 400, err.Error())
-			return
-		}
+		writeError(w, http.StatusBadRequest, "retired runtime provider")
+		return
 	}
 	// thinking_level validation: fixed-enum providers reject unknown literals;
 	// dynamic-catalog providers (Codex/OpenCode) reject malformed tokens here.
@@ -1794,14 +1775,14 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// composio_toolkit_allowlist: the JSON field is a list-of-slugs that gets
+	// app_toolkit_allowlist: the JSON field is a list-of-slugs that gets
 	// stored as TEXT[]. We normalise here (lowercase + trim + dedupe) so the
 	// dispatch path can compare against per-user connection rows with a
 	// straight equality. A nil slice (or absent JSON key) maps to a NULL
 	// column on insert. An explicitly empty list (`[]`) is preserved as an
 	// empty TEXT[] (the dispatch path treats NULL and `{}` identically).
-	allowlist := normaliseComposioToolkitAllowlist(req.ComposioToolkitAllowlist)
-	if !h.composioMCPAppsEnabled(r.Context()) {
+	allowlist := normaliseAppToolkitAllowlist(req.AppToolkitAllowlist)
+	if !h.connectedAppsEnabled(r.Context()) {
 		allowlist = nil
 	}
 
@@ -1830,15 +1811,6 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	avatarURL, ok := h.newAgentAvatar(w, r, req.AvatarURL, existingAvatars)
 	if !ok {
 		return
-	}
-
-	// Paid feature check after every permission and validation check, so a
-	// caller who could not create this agent anyway gets the ordinary error.
-	var invocationAdmission featureAdmission
-	if agentInvocationMembersAdds(permissionModePrivate, nil, perm) {
-		if invocationAdmission, ok = h.requireFeatureAddition(w, r, wsUUID, entitlement.FeatureAgentInvocationMembers, agentInvocationOpCreate); !ok {
-			return
-		}
 	}
 
 	tx, err := h.TxStarter.Begin(r.Context())
@@ -1879,8 +1851,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		RuntimeMode:              runtime.RuntimeMode,
 		RuntimeConfig:            rc,
 		RuntimeID:                runtime.ID,
-		Visibility:               perm.legacyVisibility(),
-		PermissionMode:           perm.mode,
+		Visibility:               "private",
+		PermissionMode:           permissionModePrivate,
 		MaxConcurrentTasks:       req.MaxConcurrentTasks,
 		OwnerID:                  parseUUID(ownerID),
 		CustomEnv:                ce,
@@ -1906,10 +1878,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create agent")
 		return
 	}
-	if err := replaceInvocationTargetsWithQueries(r.Context(), qtx, created.ID, parseUUID(ownerID), perm.targets); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to save agent access")
-		return
-	}
+
 	if len(allowlist) > 0 {
 		if err := syncAgentAppsFromAllowlist(r.Context(), qtx, created, allowlist, parseUUID(ownerID)); err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to save agent apps")
@@ -1929,7 +1898,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to commit agent create")
 		return
 	}
-	invocationAdmission.admitted(r.Context())
+
 	slog.Info("agent created", append(logger.RequestAttrs(r), "agent_id", uuidToString(created.ID), "name", created.Name, "workspace_id", workspaceID)...)
 
 	if runtime.Status == "online" {
@@ -1958,8 +1927,8 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	))
 
 	redactAgentResponseForActor(&resp, r, actorType)
-	if !h.composioMCPAppsEnabled(r.Context()) {
-		suppressComposioToolkitAllowlist(&resp)
+	if !h.connectedAppsEnabled(r.Context()) {
+		suppressAppToolkitAllowlist(&resp)
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
@@ -1986,7 +1955,7 @@ type UpdateAgentRequest struct {
 	McpConfig  *json.RawMessage `json:"mcp_config"`
 	Visibility *string          `json:"visibility"`
 	// PermissionMode + InvocationTargets are the invocation-permission inputs
-	// (MUL-3963). Owner-only writes (like composio_toolkit_allowlist): a
+	// (MUL-3963). Owner-only writes (like app_toolkit_allowlist): a
 	// non-owner admin passing them is silently ignored, because the invoke
 	// gate is owner/allow-list based and an admin-authored allow-list would
 	// confuse the owner about who can run their agent. permission_mode is
@@ -2006,7 +1975,7 @@ type UpdateAgentRequest struct {
 	// ServiceTier follows the same tri-state contract as ThinkingLevel:
 	// omitted preserves, empty clears, and non-empty sets a Codex catalog ID.
 	ServiceTier *string `json:"service_tier"`
-	// ComposioToolkitAllowlist is a tri-state, same pattern as
+	// AppToolkitAllowlist is a tri-state, same pattern as
 	// thinking_level, mcp_config:
 	//   - field omitted → no change (column preserved as-is)
 	//   - field present with null → explicit clear (ClearAgent... query)
@@ -2015,7 +1984,7 @@ type UpdateAgentRequest struct {
 	// The decode-time raw fields map disambiguates "omitted" from "explicit
 	// null" (a *[]string can't, because a nil pointer is the same wire
 	// representation as both). MUL-3869.
-	ComposioToolkitAllowlist *[]string `json:"composio_toolkit_allowlist"`
+	AppToolkitAllowlist *[]string `json:"app_toolkit_allowlist"`
 	// ToolDetailsVisibility is "everyone" or "restricted". Only a person may
 	// change it: it decides who reads the agent's tool calls, so neither the
 	// agent itself nor any other machine credential gets to widen that.
@@ -2068,7 +2037,7 @@ func canViewAgentSecrets(agent db.Agent, userID string, memberRole string) bool 
 // canonical form in the HTTP response; only the broadcast copy is
 // redacted.
 //
-// composio_toolkit_allowlist follows the same fan-out rule: every
+// app_toolkit_allowlist follows the same fan-out rule: every
 // workspace member subscribes to agent:created/updated/archived, so
 // a non-redacted broadcast would leak the agent owner's per-toolkit
 // allowlist to every member regardless of whether they would have
@@ -2080,7 +2049,7 @@ func broadcastAgentResponse(resp AgentResponse) AgentResponse {
 	// their names.
 	out.Skills = publicAgentSkills(resp.Skills)
 	redactMcpConfig(&out)
-	redactComposioToolkitAllowlist(&out)
+	redactAppToolkitAllowlist(&out)
 	// Belt-and-suspenders: agentToResponse already masks gateway.token on
 	// every read, so by the time a response reaches this broadcast helper
 	// the field is already "***". Re-mask anyway so a future refactor that
@@ -2112,7 +2081,7 @@ func redactMcpConfig(resp *AgentResponse) {
 	}
 }
 
-// redactComposioToolkitAllowlist removes the composio_toolkit_allowlist
+// redactAppToolkitAllowlist removes the app_toolkit_allowlist
 // value from the response when the caller is not the agent owner. The slug
 // list itself is not secret, but the "what {agent owner} has opted into"
 // view leaks the owner's integration footprint across the workspace, which
@@ -2121,35 +2090,35 @@ func redactMcpConfig(resp *AgentResponse) {
 // the front-end can render "Configured" without the contents (parity with
 // mcp_config_redacted). The clearing matters: the JSON `omitempty` only
 // drops nil slices, so reset to nil rather than `[]string{}`.
-func redactComposioToolkitAllowlist(resp *AgentResponse) {
-	if resp.ComposioToolkitAllowlist != nil {
-		resp.ComposioToolkitAllowlist = nil
-		resp.ComposioToolkitAllowlistRedacted = true
+func redactAppToolkitAllowlist(resp *AgentResponse) {
+	if resp.AppToolkitAllowlist != nil {
+		resp.AppToolkitAllowlist = nil
+		resp.AppToolkitAllowlistRedacted = true
 	}
 }
 
-func suppressComposioToolkitAllowlist(resp *AgentResponse) {
-	resp.ComposioToolkitAllowlist = nil
-	resp.ComposioToolkitAllowlistRedacted = false
+func suppressAppToolkitAllowlist(resp *AgentResponse) {
+	resp.AppToolkitAllowlist = nil
+	resp.AppToolkitAllowlistRedacted = false
 }
 
-// normaliseComposioToolkitAllowlist canonicalises an incoming allowlist
+// normaliseAppToolkitAllowlist canonicalises an incoming allowlist
 // payload before persisting. Each slug is trimmed + lowercased so the
-// dispatch path (which compares against user_composio_connection.toolkit_slug,
-// stored lowercased by the Composio service) does a flat string match
+// dispatch path (which compares against agent_app.toolkit_slug,
+// stored lowercased by the connected app service) does a flat string match
 // without needing a CITEXT or per-query LOWER(). Empty / whitespace-only
 // strings are dropped and duplicates collapsed so a sloppy UI payload
 // can't waste DB row-length or surface twice in the response.
 //
 // Contract:
 //   - nil in → nil out: "field absent / explicit null" preserved. Combined
-//     with sqlc.narg('composio_toolkit_allowlist')::text[] in UpdateAgent,
+//     with sqlc.narg('app_toolkit_allowlist')::text[] in UpdateAgent,
 //     this is what makes "omit field" mean "leave column alone".
 //   - empty slice in → empty slice out: "owner cleared all toolkits".
 //     Distinct from nil only at the column-NULL level; the dispatch path
 //     treats both identically as "no overlay".
 //   - non-empty in → trimmed, lowercased, deduped, stable order.
-func normaliseComposioToolkitAllowlist(in []string) []string {
+func normaliseAppToolkitAllowlist(in []string) []string {
 	if in == nil {
 		return nil
 	}
@@ -2180,13 +2149,13 @@ func normaliseComposioToolkitAllowlist(in []string) []string {
 // (e.g. flip max_concurrent_tasks) on a target agent and harvest the
 // target's mcp_config from the mutation response. MUL-2600.
 //
-// composio_toolkit_allowlist is redacted under the same logic: an agent
+// app_toolkit_allowlist is redacted under the same logic: an agent
 // runs with its host owner's PAT, so a mutation against a sibling agent
 // could otherwise return the sibling owner's allowlist in the response.
 func redactAgentResponseForActor(resp *AgentResponse, r *http.Request, actorType string) {
 	if actsAsAgent(r, actorType) {
 		redactMcpConfig(resp)
-		redactComposioToolkitAllowlist(resp)
+		redactAppToolkitAllowlist(resp)
 	}
 }
 
@@ -2382,9 +2351,6 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		targetRuntimeID = runtime.ID
 		targetProvider = runtime.Provider
 	}
-	// Validate the settings the agent will have after this update, not only the
-	// fields in the request: a Qoder agent must never be left with settings the
-	// bridge refuses at run time.
 	runtimeChange := req.RuntimeConfig != nil || req.RuntimeID != nil
 	if runtimeChange || req.CustomArgs != nil || req.McpConfig != nil || req.Model != nil || req.ThinkingLevel != nil || req.ServiceTier != nil {
 		provider := targetProvider
@@ -2414,108 +2380,13 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if provider == "qoder_cloud" {
-			if runtimeChange {
-				raw := existing.RuntimeConfig
-				if req.RuntimeConfig != nil {
-					raw, _ = json.Marshal(req.RuntimeConfig)
-				}
-				if err := validateQoderAgentConfig(raw); err != nil {
-					writeError(w, 400, err.Error())
-					return
-				}
-			}
-			overrides, err := h.storedQoderOverrides(existing)
-			if err != nil {
-				writeError(w, http.StatusInternalServerError, "failed to read agent settings")
-				return
-			}
-			if req.RuntimeID != nil {
-				skills, err := h.Queries.ListAgentSkills(r.Context(), existing.ID)
-				if err != nil {
-					writeError(w, http.StatusInternalServerError, "failed to load agent skills")
-					return
-				}
-				overrides.skills = len(skills)
-			}
-			if req.CustomArgs != nil {
-				overrides.customArgs = len(*req.CustomArgs)
-			}
-			if req.McpConfig != nil {
-				overrides.mcpConfig = *req.McpConfig
-			}
-			if req.Model != nil {
-				overrides.model = *req.Model
-			}
-			if req.ThinkingLevel != nil {
-				overrides.thinkingLevel = *req.ThinkingLevel
-			}
-			if req.ServiceTier != nil {
-				overrides.serviceTier = *req.ServiceTier
-			}
-			if err := overrides.validate(); err != nil {
-				writeError(w, 400, err.Error())
-				return
-			}
+			writeError(w, http.StatusBadRequest, "retired runtime provider")
+			return
 		}
 	}
-	// Invocation permission (MUL-3963). OWNER-ONLY write: access is the one
-	// agent property a workspace admin may NOT change (only the owner decides
-	// who can run their agent — the overlay uses the owner's own Composio
-	// connection, so admin-authored access would be confusing and unsafe).
-	//
-	// Non-owner behaviour: a *real* change is rejected with 403 so the contract
-	// is explicit and matches the owner-only UI (the picker is read-only for
-	// non-owners). A no-op resubmit — an admin editing OTHER fields via a
-	// PATCH-as-PUT client that echoes the unchanged permission back — is
-	// tolerated (dropped) so it doesn't break legitimate admin edits.
-	_, hasPermissionMode := rawFields["permission_mode"]
-	_, hasTargets := rawFields["invocation_targets"]
-	permissionTouched := hasPermissionMode || hasTargets || req.Visibility != nil
-	replacePermissionTargets := false
-	invocationAddition := false
-	var resolvedPerm resolvedPermission
-	if permissionTouched {
-		isAgentOwner := h.requestIsUser(r, existing.OwnerID)
-		machine := isMachineCredentialActor(r)
-		if !isAgentOwner || machine {
-			changed, permErr := h.permissionInputChangesAgent(r.Context(), existing, req, hasPermissionMode, hasTargets)
-			if permErr != nil {
-				writeError(w, http.StatusInternalServerError, "failed to evaluate invocation permission change")
-				return
-			}
-			if changed && machine {
-				writeError(w, http.StatusForbidden, "access (permission_mode / invocation_targets) can only be changed by a person, not by an agent run")
-				return
-			}
-			if changed {
-				writeError(w, http.StatusForbidden, "only the agent owner can change access (permission_mode / invocation_targets)")
-				return
-			}
-			slog.Debug("update agent: non-owner permission fields matched current state; ignored",
-				append(logger.RequestAttrs(r), "agent_id", id)...)
-		} else {
-			var targetsDTO []AgentInvocationTargetDTO
-			if req.InvocationTargets != nil {
-				targetsDTO = *req.InvocationTargets
-			}
-			perm, _, permErr := parsePermissionInput(existing.WorkspaceID, req.PermissionMode, targetsDTO, hasPermissionMode, hasTargets, req.Visibility)
-			if permErr != nil {
-				writeError(w, http.StatusBadRequest, permErr.Error())
-				return
-			}
-			resolvedPerm = perm
-			replacePermissionTargets = true
-			params.PermissionMode = pgtype.Text{String: perm.mode, Valid: true}
-			params.Visibility = pgtype.Text{String: perm.legacyVisibility(), Valid: true}
-			if agentPermissionNeedsCurrentTargets(perm) {
-				current, err := h.Queries.ListAgentInvocationTargets(r.Context(), existing.ID)
-				if err != nil {
-					writeError(w, http.StatusInternalServerError, "failed to load agent invocation targets")
-					return
-				}
-				invocationAddition = agentInvocationMembersAdds(existing.PermissionMode, current, perm)
-			}
-		}
+	if req.PermissionMode != nil || req.InvocationTargets != nil || req.Visibility != nil {
+		writeError(w, http.StatusForbidden, "sharing settings are not supported")
+		return
 	}
 	if req.Status != nil {
 		params.Status = pgtype.Text{String: *req.Status, Valid: true}
@@ -2672,13 +2543,13 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// composio_toolkit_allowlist handling (MUL-3869). Tri-state semantics
+	// app_toolkit_allowlist handling (MUL-3869). Tri-state semantics
 	// mirror thinking_level (see above): omitted → no change, null →
 	// ClearAgentComposioToolkitAllowlist, slice → wholesale replace.
 	//
 	// Owner-only WRITE. The caller is already past canManageAgent, which lets
 	// workspace owner/admins through alongside the agent owner — but the
-	// Composio overlay uses the agent OWNER's connection (MUL-3963), so an
+	// connected app overlay uses the agent OWNER's connection (MUL-3963), so an
 	// admin editing someone else's allowlist would silently reshape what the
 	// OWNER exposes through their own connected apps, confusing the owner
 	// about what their agent surfaces. Keep it owner-only.
@@ -2686,18 +2557,18 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// UI that sends the whole agent payload back on every save (PATCH-as-PUT)
 	// keeps working — same "silent ignore" stance the issue calls out, and
 	// the same one mcp_config takes for the broader admin pattern.
-	shouldClearComposioAllowlist := false
-	if _, hasAllowlist := rawFields["composio_toolkit_allowlist"]; hasAllowlist {
+	shouldClearAppAllowlist := false
+	if _, hasAllowlist := rawFields["app_toolkit_allowlist"]; hasAllowlist {
 		isAgentOwner := h.requestIsUser(r, existing.OwnerID)
-		if !h.composioMCPAppsEnabled(r.Context()) {
-			slog.Debug("update agent: composio_toolkit_allowlist write dropped because feature flag is disabled",
+		if !h.connectedAppsEnabled(r.Context()) {
+			slog.Debug("update agent: app_toolkit_allowlist write dropped because feature flag is disabled",
 				append(logger.RequestAttrs(r), "agent_id", id)...)
 		} else if !isAgentOwner {
-			slog.Debug("update agent: composio_toolkit_allowlist write by non-owner silently dropped",
+			slog.Debug("update agent: app_toolkit_allowlist write by non-owner silently dropped",
 				append(logger.RequestAttrs(r), "agent_id", id)...)
-		} else if req.ComposioToolkitAllowlist == nil {
+		} else if req.AppToolkitAllowlist == nil {
 			// JSON null → explicit clear via the dedicated query.
-			shouldClearComposioAllowlist = true
+			shouldClearAppAllowlist = true
 		} else {
 			// Normalise (trim/lowercase/dedupe). Empty slice is preserved as
 			// an empty TEXT[] so the persisted value distinguishes "owner
@@ -2705,15 +2576,7 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			// integration" (the dispatch path treats both as "no overlay"
 			// either way, but the column tells UX whether to show a primed
 			// vs empty picker).
-			params.ComposioToolkitAllowlist = normaliseComposioToolkitAllowlist(*req.ComposioToolkitAllowlist)
-		}
-	}
-
-	// Paid feature check after every permission and validation check above.
-	var invocationAdmission featureAdmission
-	if invocationAddition {
-		if invocationAdmission, ok = h.requireFeatureAddition(w, r, existing.WorkspaceID, entitlement.FeatureAgentInvocationMembers, agentInvocationOpAddMembers); !ok {
-			return
+			params.ComposioToolkitAllowlist = normaliseAppToolkitAllowlist(*req.AppToolkitAllowlist)
 		}
 	}
 
@@ -2848,33 +2711,21 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if shouldClearComposioAllowlist {
+	if shouldClearAppAllowlist {
 		updated, err = h.Queries.ClearAgentComposioToolkitAllowlist(r.Context(), updated.ID)
 		if err != nil {
-			slog.Warn("clear agent composio_toolkit_allowlist failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to clear composio_toolkit_allowlist")
+			slog.Warn("clear agent app_toolkit_allowlist failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
+			writeError(w, http.StatusInternalServerError, "failed to clear app_toolkit_allowlist")
 			return
 		}
 	}
-	if shouldClearComposioAllowlist || params.ComposioToolkitAllowlist != nil {
+	if shouldClearAppAllowlist || params.ComposioToolkitAllowlist != nil {
 		if err := syncAgentAppsFromAllowlist(r.Context(), h.Queries, updated, params.ComposioToolkitAllowlist, parseUUID(requestUserID(r))); err != nil {
 			slog.Warn("update agent: sync agent apps failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
 			writeError(w, http.StatusInternalServerError, "failed to update agent apps")
 			return
 		}
 	}
-
-	// Invocation targets (MUL-3963): replace wholesale when the owner touched
-	// permission. Done after the row update so a permission_mode flip and its
-	// targets land together.
-	if replacePermissionTargets {
-		if err := h.replaceInvocationTargets(r.Context(), updated.ID, parseUUID(requestUserID(r)), resolvedPerm.targets); err != nil {
-			slog.Warn("update agent: persist invocation targets failed", append(logger.RequestAttrs(r), "error", err, "agent_id", id)...)
-			writeError(w, http.StatusInternalServerError, "failed to update invocation targets")
-			return
-		}
-	}
-	invocationAdmission.admitted(r.Context())
 
 	resp := h.agentToResponse(updated)
 	if err := h.enrichAgentResponseWithTargets(r.Context(), &resp, updated.ID); err != nil {
@@ -2901,8 +2752,8 @@ func (h *Handler) UpdateAgent(w http.ResponseWriter, r *http.Request) {
 	// runtime), but they must not learn more from the mutation response than
 	// GET /api/agents/{id} shows them.
 	h.redactAgentMutationResponse(r, updated, actorType, userID, &resp)
-	if h.composioMCPAppsEnabled(r.Context()) && !h.requestIsUser(r, updated.OwnerID) {
-		redactComposioToolkitAllowlist(&resp)
+	if h.connectedAppsEnabled(r.Context()) && !h.requestIsUser(r, updated.OwnerID) {
+		redactAppToolkitAllowlist(&resp)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -3836,4 +3687,11 @@ func (h *Handler) hydrateSnapshotIssueMetadata(ctx context.Context, workspaceID 
 			resp[i].IssueTitle = meta.title
 		}
 	}
+}
+
+func systemInstructionsFor(a db.Agent) string {
+	if a.SystemKey.String == service.MikaSystemKey {
+		return service.MikaSystemInstructions(a.Name)
+	}
+	return ""
 }

@@ -75,10 +75,10 @@ describe("Callout Markdown codec & behavior", () => {
   const codec = createDocumentCodec();
 
   it.each(["NOTE", "IMPORTANT", "TIP", "WARNING", "CAUTION"] as const)(
-    "round-trips > [!%s] through codec, Y.Doc, and editor",
+    "round-trips > [!%s] through the codec and editor",
     (marker) => {
       const md = `> [!${marker}]\n> First line with **bold** and \`code\`.\n>\n> Second paragraph.`;
-      expect(codec.ydocToMarkdown(codec.createYDoc(md))).toBe(md);
+      expect(codec.serialize(codec.toNode(codec.parse(md)).toJSON())).toBe(md);
 
       const editor = createTestEditor(md);
       const callout = editor.getJSON().content?.find((n) => n.type === "callout");
@@ -119,7 +119,7 @@ describe("Callout Markdown codec & behavior", () => {
 describe("Toggle Markdown codec & behavior", () => {
   const codec = createDocumentCodec();
 
-  it("round-trips <details>/<summary> with rich inner Markdown through Y.Doc and editor", () => {
+  it("round-trips <details>/<summary> with rich inner Markdown through the codec and editor", () => {
     const md = [
       "<details>",
       "<summary>Migration checklist</summary>",
@@ -130,7 +130,7 @@ describe("Toggle Markdown codec & behavior", () => {
       "</details>",
     ].join("\n");
 
-    expect(codec.ydocToMarkdown(codec.createYDoc(md))).toBe(md);
+    expect(codec.serialize(codec.toNode(codec.parse(md)).toJSON())).toBe(md);
 
     const editor = createTestEditor(md);
     const toggle = editor.getJSON().content?.find((n) => n.type === "toggle");
@@ -153,7 +153,7 @@ describe("Toggle Markdown codec & behavior", () => {
       "</details>",
     ].join("\n");
 
-    expect(codec.ydocToMarkdown(codec.createYDoc(md))).toBe(md);
+    expect(codec.serialize(codec.toNode(codec.parse(md)).toJSON())).toBe(md);
   });
 
   it("does not split inside <details> during chunked markdown parsing", () => {

@@ -73,16 +73,8 @@ type outsideProjectParam struct {
 // not probed.
 var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"workspaces/{id}":                {why: "the workspace itself"},
-	"members/{memberId}":             {why: "a workspace membership"},
-	"invitations/{id}":               {why: "the caller's own workspace invitation"},
-	"invitations/{invitationId}":     {why: "a workspace invitation"},
-	"share-links/{code}":             {why: "a workspace join link"},
-	"share-links/{linkId}":           {why: "a workspace join link"},
 	"tokens/{id}":                    {why: "the caller's own access token"},
 	"grants/{id}":                    {why: "the caller's own MCP OAuth grant"},
-	"checkout-sessions/{sessionId}":  {why: "a billing checkout"},
-	"themes/{themeId}":               {why: "a theme store entry"},
-	"screenshots/{mode}":             {why: "a theme screenshot variant"},
 	"avatars/{sig}":                  {why: "a signed avatar URL"},
 	"v1/{robotPNG}":                  {why: "an index into a fixed set of public pixel robots"},
 	"plugin-surfaces/{token}":        {why: "a signed plugin surface URL"},
@@ -110,15 +102,12 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"issue-statuses/{id}":            {why: "a workspace issue status"},
 	"issue-workflows/{id}":           {why: "a workspace workflow; the projects using it are filtered out of its payload"},
 	"handoffs/{status}":              {why: "a workflow handoff status key"},
-	"project-folders/{id}":           {why: "a workspace folder of projects"},
 	"docs/{id}":                      {why: "a workspace doc"},
 	"doc-folders/{id}":               {why: "a workspace folder of docs"},
 	"comments/{docCommentId}":        {why: "a discussion on a workspace doc"},
 	"versions/{number}":              {why: "a version of a workspace doc; the run that wrote it is recorded by id only"},
 	"metadata/{key}":                 {why: "a metadata key", value: func(*privateRouteFixture) string { return "route-probe" }},
 	"system-wakeups/{rule}":          {why: "a system wakeup rule name", value: func(*privateRouteFixture) string { return "child_done" }},
-	"members/{userId}":               {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
-	"collaborators/{userId}":         {why: "a user", value: func(f *privateRouteFixture) string { return f.fx.UserID }},
 	"sessions/{sessionId}":           {why: "a chat or agent-builder session, which only its creator reaches; a hidden project drops out of its runs' context instead"},
 	"queued-tasks/{taskId}":          {why: "a run of the caller's own chat session"},
 	"draft-restores/{restoreId}":     {why: "a draft of the caller's own chat session"},
@@ -126,7 +115,7 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"pins/{itemType}":                {why: "the caller's own pin, removed without reading what it names"},
 	"pins/{itemId}":                  {why: "the caller's own pin, removed without reading what it names"},
 	"app-requests/{id}":              {why: "an app action request, answered only by the human it was raised for"},
-	"connections/{id}":               {why: "an app or Composio connection"},
+	"connections/{id}":               {why: "an app connection"},
 	"connections/{connectionId}":     {why: "a VCS connection"},
 	"installations/{installationId}": {why: "a chat or VCS integration installation"},
 	"plugins/{installationId}":       {why: "a plugin installation"},
@@ -134,7 +123,6 @@ var routeParamsOutsideProjects = map[string]outsideProjectParam{
 	"mcp/{hookKey}":                  {why: "a plugin MCP hook"},
 	"mcp/{app}":                      {why: "a built-in remote MCP app slug, reached with a task token"},
 	"surfaces/{surfaceKey}":          {why: "a plugin surface"},
-	"groups/{conversationId}":        {why: "a DingTalk group"},
 	"install/{sessionId}":            {why: "an integration install session"},
 	"logins/{loginId}":               {why: "a Weixin login session"},
 	"w/{slug}":                       {why: "a workspace slug for the public MCP gateway"},
@@ -153,7 +141,6 @@ var routePrefixesNotProbed = map[string]string{
 // project-scoped parameter that the probe cannot judge, each with the reason.
 var privateProjectRoutesNotProbed = map[string]string{
 	"GET /api/attachments/{id}/signed-download": "the signed URL is the credential, not a session; it is minted only by the attachment routes probed here",
-	"POST /api/projects/{id}/join":              "the workspace owner's way into a private project they cannot see; TestWorkspaceOwnerJoinsPrivateProject covers who may call it",
 }
 
 // privateRouteRequest shapes the probe for a route an empty request cannot

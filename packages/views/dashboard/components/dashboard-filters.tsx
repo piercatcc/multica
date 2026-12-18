@@ -1,6 +1,6 @@
 "use client";
 
-import { Bot, CalendarDays, ChevronDown, FolderKanban, Lock, Users } from "@multica/ui/icons";
+import { Bot, CalendarDays, ChevronDown, FolderKanban, Users } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import { ActorAvatar as ActorAvatarBase } from "@multica/ui/components/common/actor-avatar";
 import { resolvePublicFileUrl } from "@multica/core/workspace/avatar-url";
@@ -15,9 +15,6 @@ import {
   DropdownMenuSeparator,
 } from "@multica/ui/components/ui/dropdown-menu";
 import { ProjectIcon } from "../../projects/components/project-icon";
-import { useRef } from "react";
-import { capturePaywallSeen } from "@multica/core/billing";
-import { useWorkspaceId } from "@multica/core/hooks";
 import { useT } from "../../i18n";
 import {
   ALL_PROJECTS,
@@ -27,7 +24,6 @@ import {
   type TimeRange,
   type TimeRangeOption,
 } from "./dashboard-shared";
-import { isRangeAllowed, type UpgradePlan } from "../history-range";
 
 type DashboardProject = { id: string; title: string; icon: string | null };
 type DashboardSquad = { id: string; name: string; avatar_url: string | null; archived_at?: string | null };
@@ -44,45 +40,21 @@ type DashboardSquad = { id: string; name: string; avatar_url: string | null; arc
  * No "clear" entry: the range is a required parameter of every query on the
  * page, so it has no empty value to return to.
  *
- * Under a plan's history limit (`maxDays`, MUL-9490) the longer ranges stay
- * listed but locked, each marked with the plan that covers it when that is
- * known, and the menu ends with a note and a way to the plans. Admins and
- * members see the same menu. `onViewPlans` is null where billing is off.
  */
 export function TimeRangeFilter({
   days,
   onChange,
-  maxDays = null,
-  planForDays = () => null,
-  onViewPlans = null,
   ranges = TIME_RANGES,
 }: {
   days: TimeRange;
   onChange: (days: TimeRange) => void;
-  maxDays?: number | null;
-  planForDays?: (days: TimeRange) => UpgradePlan | null;
-  onViewPlans?: (() => void) | null;
   ranges?: readonly TimeRangeOption[];
 }) {
   const { t } = useT("usage");
-  const wsId = useWorkspaceId();
-  const lockedTrackedRef = useRef(false);
   const current = ranges.find((r) => r.days === days) ?? TIME_RANGES[2];
-  const hasLocked = ranges.some((r) => !isRangeAllowed(r.days, maxDays));
 
   return (
     <DropdownMenu
-      onOpenChange={(open) => {
-        if (!open || !hasLocked || maxDays === null || lockedTrackedRef.current) return;
-        lockedTrackedRef.current = true;
-        capturePaywallSeen({
-          workspaceId: wsId,
-          gate: "dashboard_history_days",
-          mode: "enforce",
-          state: "locked",
-          triggerSource: "dashboard_history_days",
-        });
-      }}
     >
       <DropdownMenuTrigger
         render={
@@ -98,54 +70,26 @@ export function TimeRangeFilter({
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className={hasLocked ? "w-64" : "w-auto min-w-32"}>
+      <DropdownMenuContent align="end" className="w-auto min-w-32">
         <DropdownMenuRadioGroup
           value={String(days)}
           onValueChange={(value) => {
             const next = Number(value) as TimeRange;
-            if (isRangeAllowed(next, maxDays)) onChange(next);
+            onChange(next);
           }}
         >
           {ranges.map((range) => {
-            const allowed = isRangeAllowed(range.days, maxDays);
-            const plan = allowed ? null : planForDays(range.days);
             return (
               <DropdownMenuRadioItem
                 key={range.days}
                 value={String(range.days)}
-                disabled={!allowed}
                 className="tabular-nums"
               >
                 <span className="flex-1">{range.label}</span>
-                {allowed ? null : (
-                  <span className="ml-3 flex shrink-0 items-center gap-1 text-caption text-muted-foreground">
-                    <Lock className="size-3" aria-hidden="true" />
-                    {plan ? (
-                      <span>{t(($) => $.history_limit.plan[plan])}</span>
-                    ) : (
-                      <span className="sr-only">{t(($) => $.history_limit.locked)}</span>
-                    )}
-                  </span>
-                )}
               </DropdownMenuRadioItem>
             );
           })}
         </DropdownMenuRadioGroup>
-        {hasLocked && maxDays !== null ? (
-          <>
-            <DropdownMenuSeparator />
-            <div className="flex flex-col gap-2 px-2 py-1.5">
-              <p className="text-caption text-muted-foreground">
-                {t(($) => $.history_limit.note, { days: maxDays })}
-              </p>
-              {onViewPlans ? (
-                <Button variant="outline" size="sm" className="w-full" onClick={onViewPlans}>
-                  {t(($) => $.history_limit.view_plans)}
-                </Button>
-              ) : null}
-            </div>
-          </>
-        ) : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

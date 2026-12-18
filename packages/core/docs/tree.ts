@@ -43,7 +43,7 @@ function compareManualPosition(a: SortableDocNode, b: SortableDocNode): number {
 
 /**
  * Sorts sibling folders or docs under one parent.
- * - `manual`: team-shared server `position` ascending (unpositioned rows follow in natural title order).
+ * - `manual`: server `position` ascending (unpositioned rows follow in natural title order).
  * - `name`: natural case-insensitive title order.
  * - `updated`: newest activity first (uses `updatedAtById` override when provided, e.g. latest descendant edit for a folder).
  * - `created`: newest created first.

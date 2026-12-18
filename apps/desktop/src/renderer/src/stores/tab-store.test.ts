@@ -24,10 +24,9 @@ describe("sanitizeTabPath", () => {
     expect(sanitizeTabPath("")).toBeNull();
   });
 
-  it("silently rejects transition paths (no warn — navigation adapter intercepts them)", () => {
+  it("silently rejects the former workspace creation path in saved tabs", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(sanitizeTabPath("/workspaces/new")).toBeNull();
-    expect(sanitizeTabPath("/invite/abc")).toBeNull();
     expect(warn).not.toHaveBeenCalled();
     warn.mockRestore();
   });
@@ -123,7 +122,6 @@ describe("migrateV1ToV2", () => {
       tabs: [
         { id: "t1", path: "/", title: "Issues", icon: "ListTodo" },
         { id: "t2", path: "/workspaces/new", title: "New", icon: "Plus" },
-        { id: "t3", path: "/invite/abc", title: "Invite", icon: "Mail" },
         { id: "t4", path: "/acme/issues", title: "Issues", icon: "ListTodo" },
       ],
       activeTabId: "t1",
@@ -167,7 +165,7 @@ describe("useTabStore actions", () => {
     });
   });
 
-  it("switchWorkspace without openPath restores the group's last active tab", () => {
+  it("switchWorkspace restores the group's last active tab", () => {
     const store = useTabStore.getState();
     store.switchWorkspace("acme");
     store.addTab("/acme/projects", "Projects");
@@ -184,47 +182,14 @@ describe("useTabStore actions", () => {
     expect(s.byWorkspace.acme.activeTabId).toBe(acmeProjectsId);
   });
 
-  it("switchWorkspace with openPath dedupes into an existing tab with the same resourceKey", () => {
+  it("rejects tabs outside the active workspace", () => {
     const store = useTabStore.getState();
-    store.switchWorkspace("acme"); // creates default /acme/issues
-    store.addTab("/acme/projects", "Projects");
-
-    store.switchWorkspace("acme", "/acme/issues");
-    const s = useTabStore.getState();
-    expect(s.byWorkspace.acme.tabs).toHaveLength(2); // no duplicate created
-    const activeTab = s.byWorkspace.acme.tabs.find(
-      (t) => t.id === s.byWorkspace.acme.activeTabId,
-    );
-    expect(activeTab?.url).toBe("/acme/issues");
-  });
-
-  it("records the URL of the tab actually restored by a cross-workspace open", () => {
-    const store = useTabStore.getState();
-    store.switchWorkspace("butter");
-    store.navigateActiveSession("/butter/issues?filter=mine", {
-      replace: true,
-    });
     store.switchWorkspace("acme");
-
-    store.switchWorkspace("butter", "/butter/issues");
-
+    expect(store.openTab("/other/issues", "", { activate: true })).toBe("");
+    expect(store.addTab("/other/projects", "")).toBe("");
     const state = useTabStore.getState();
-    expect(getActiveTab(state)?.url).toBe("/butter/issues?filter=mine");
-    expect(state.byWorkspace.butter.browsingHistory[0]).toBe(
-      "/butter/issues?filter=mine",
-    );
-  });
-
-  it("switchWorkspace with openPath not matching any tab adds a new tab", () => {
-    const store = useTabStore.getState();
-    store.switchWorkspace("acme");
-    store.switchWorkspace("acme", "/acme/issues/bug-42");
-    const s = useTabStore.getState();
-    expect(s.byWorkspace.acme.tabs).toHaveLength(2);
-    const activeTab = s.byWorkspace.acme.tabs.find(
-      (t) => t.id === s.byWorkspace.acme.activeTabId,
-    );
-    expect(activeTab?.url).toBe("/acme/issues/bug-42");
+    expect(state.byWorkspace.acme.tabs).toHaveLength(1);
+    expect(getActiveTab(state)?.url).toBe("/acme/issues");
   });
 
   it("openTab dedupes by resourceKey within the active workspace", () => {
@@ -578,7 +543,7 @@ describe("issue UUID and identifier URLs share one tab", () => {
     expect(getActiveTab(useTabStore.getState())?.url).toBe("/acme/issues/ACM-1");
   });
 
-  it("matches a deliverable link and a cross-workspace open of the same issue", () => {
+  it("matches a deliverable link after restoring the issue tab", () => {
     const store = useTabStore.getState();
     store.switchWorkspace("acme");
     const issueTabId = store.openTab(
@@ -591,9 +556,11 @@ describe("issue UUID and identifier URLs share one tab", () => {
     });
     store.switchWorkspace("butter");
 
-    store.switchWorkspace(
-      "acme",
+    store.switchWorkspace("acme");
+    store.openTab(
       `/acme/issues/${ISSUE_UUID}/deliverables/report.pdf`,
+      "ACM-1",
+      { activate: true },
     );
 
     const group = useTabStore.getState().byWorkspace.acme;
@@ -911,7 +878,7 @@ describe("navigateActiveSession", () => {
     });
   });
 
-  it("rejects cross-workspace urls (those go through switchWorkspace)", () => {
+  it("rejects cross-workspace urls", () => {
     const store = useTabStore.getState();
     store.switchWorkspace("acme");
 

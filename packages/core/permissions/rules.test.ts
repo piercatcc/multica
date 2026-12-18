@@ -1,16 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { Agent, Comment, Member, RuntimeDevice, Skill } from "../types";
+import type { Agent, Comment, RuntimeDevice, Skill } from "../types";
 import {
   canAssignAgentToIssue,
-  canChangeMemberRole,
   canDeleteComment,
   canDeleteRuntime,
   canDeleteSkill,
-  canDeleteWorkspace,
   canEditAgent,
   canEditComment,
   canEditSkill,
-  canManageMembers,
   canUpdateWorkspaceSettings,
 } from "./rules";
 
@@ -374,16 +371,6 @@ describe("canDeleteRuntime", () => {
 });
 
 describe("workspace-level rules", () => {
-  it("only owner can delete workspace", () => {
-    expect(canDeleteWorkspace({ userId: ALICE, role: "owner" }).allowed).toBe(
-      true,
-    );
-    expect(canDeleteWorkspace({ userId: ALICE, role: "admin" }).allowed).toBe(
-      false,
-    );
-    expect(canDeleteWorkspace({ userId: ALICE, role: "member" }).allowed)
-      .toBe(false);
-  });
   it("owner+admin can update settings, member cannot", () => {
     expect(
       canUpdateWorkspaceSettings({ userId: ALICE, role: "owner" }).allowed,
@@ -394,44 +381,5 @@ describe("workspace-level rules", () => {
     expect(
       canUpdateWorkspaceSettings({ userId: ALICE, role: "member" }).allowed,
     ).toBe(false);
-  });
-  it("manage members same gate as settings", () => {
-    expect(canManageMembers({ userId: ALICE, role: "admin" }).allowed).toBe(
-      true,
-    );
-    expect(canManageMembers({ userId: ALICE, role: "member" }).allowed).toBe(
-      false,
-    );
-  });
-});
-
-describe("canChangeMemberRole", () => {
-  const ctxOwner = { userId: ALICE, role: "owner" as const };
-  const ctxAdmin = { userId: ALICE, role: "admin" as const };
-  const ctxMember = { userId: ALICE, role: "member" as const };
-
-  const targetOwner: Pick<Member, "role"> = { role: "owner" };
-  const targetAdmin: Pick<Member, "role"> = { role: "admin" };
-  const targetMember: Pick<Member, "role"> = { role: "member" };
-
-  it("non-managers cannot change roles", () => {
-    expect(canChangeMemberRole(targetMember, 2, ctxMember).allowed).toBe(false);
-  });
-  it("admin cannot change owner's role", () => {
-    const d = canChangeMemberRole(targetOwner, 2, ctxAdmin);
-    expect(d.allowed).toBe(false);
-    expect(d.reason).toBe("not_owner_role");
-  });
-  it("admin can change admin/member roles", () => {
-    expect(canChangeMemberRole(targetAdmin, 1, ctxAdmin).allowed).toBe(true);
-    expect(canChangeMemberRole(targetMember, 1, ctxAdmin).allowed).toBe(true);
-  });
-  it("owner cannot demote the last owner", () => {
-    const d = canChangeMemberRole(targetOwner, 1, ctxOwner);
-    expect(d.allowed).toBe(false);
-    expect(d.reason).toBe("last_owner");
-  });
-  it("owner can change owner role when 2+ owners exist", () => {
-    expect(canChangeMemberRole(targetOwner, 2, ctxOwner).allowed).toBe(true);
   });
 });

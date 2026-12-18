@@ -4,22 +4,18 @@ import { useCallback, useMemo, useState } from "react";
 import {
   AlertCircle,
   Bot,
-  Lock,
 } from "@multica/ui/icons";
 import { useQuery } from "@tanstack/react-query";
 import type {
   Agent,
   AgentRuntime,
-  MemberWithUser,
 } from "@multica/core/types";
 import {
   type AgentActivity,
   agentRunCounts30dOptions,
-  effectiveAccessScope,
   isAgentRuntimeBound,
   useWorkspaceActivityMap,
   useWorkspacePresenceMap,
-  VISIBILITY_TOOLTIP,
   type AgentPresenceDetail,
 } from "@multica/core/agents";
 import {
@@ -39,11 +35,6 @@ import {
 } from "@multica/core/workspace/queries";
 import { runtimeDisplayLabel, runtimeListOptions } from "@multica/core/runtimes";
 import { Button } from "@multica/ui/components/ui/button";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@multica/ui/components/ui/tooltip";
 import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
 import { useNavigation } from "../../navigation";
 import { ActorAvatar } from "../../common/actor-avatar";
@@ -62,7 +53,6 @@ import {
   CollectionEmptyValue,
   CollectionList,
   CollectionNameCell,
-  CollectionTag,
   type CollectionColumn,
   type CollectionSort,
 } from "../../layout/collection-list";
@@ -84,8 +74,6 @@ export interface AgentListRow {
   runCount: number;
   /** Days since the last bucket with runs; null = nothing in the window. */
   lastActiveDays: number | null;
-  owner: MemberWithUser | null;
-  isOwnedByMe: boolean;
   canManage: boolean;
 }
 
@@ -121,9 +109,6 @@ export function matchesAgentSearch(row: AgentListRow, search: string): boolean {
 /**
  * Pure row-filter predicate: returns true if the row matches all active
  * filter dimensions. Empty filter arrays are inactive (the row passes). The
- * `access` dimension derives its key via `effectiveAccessScope` so the column
- * and the filter share one derivation. Exported for testing — the page wires
- * it inside its `useMemo`.
  */
 export function rowMatchesFilters(
   row: AgentListRow,
@@ -142,41 +127,16 @@ export function rowMatchesFilters(
     return false;
   }
   if (
-    filters.owners.length > 0 &&
-    (!row.agent.owner_id || !filters.owners.includes(row.agent.owner_id))
-  ) {
-    return false;
-  }
-  if (
     filters.models.length > 0 &&
     !filters.models.includes(row.agent.model)
-  ) {
-    return false;
-  }
-  if (
-    filters.access.length > 0 &&
-    !filters.access.includes(
-      effectiveAccessScope(
-        row.agent.permission_mode,
-        row.agent.invocation_targets,
-      ),
-    )
   ) {
     return false;
   }
   return true;
 }
 
-/**
- * Bulk-access dialog confirm-button enablement is centralized in
- * `@multica/core/agents` as `isAccessChangeReady` (MUL-3963). The dialog
- * consumes it; the picker also gates its internal Save button on the same
- * predicate (its own Save button is hidden via `hideFooter` in the bulk flow).
- */
-import { isAccessChangeReady } from "@multica/core/agents";
 import { AgentBatchToolbar } from "./agent-batch-toolbar";
 import { AgentsIntro } from "./agents-intro";
-export { isAccessChangeReady };
 
 export interface AgentsPageProps {
   /** Desktop-only daemon wiring, currently unused by the list (kept for
@@ -220,10 +180,8 @@ function ListError({
 // Cells
 
 function NameCell({ row }: { row: AgentListRow }) {
-  const { t } = useT("agents");
-  const { agent, isOwnedByMe } = row;
+  const { agent } = row;
   const isArchived = !!agent.archived_at;
-  const isPrivate = agent.visibility === "private";
   return (
     <CollectionNameCell
       icon={
@@ -237,19 +195,6 @@ function NameCell({ row }: { row: AgentListRow }) {
       }
       title={agent.name}
       muted={isArchived}
-      badges={
-        <>
-          {isPrivate && !isArchived && (
-            <Tooltip>
-              <TooltipTrigger
-                render={<Lock className="h-3 w-3 shrink-0 text-faint-foreground" />}
-              />
-              <TooltipContent>{VISIBILITY_TOOLTIP.private}</TooltipContent>
-            </Tooltip>
-          )}
-          {isOwnedByMe && <CollectionTag>{t(($) => $.row.you)}</CollectionTag>}
-        </>
-      }
       description={agent.description || undefined}
     />
   );
@@ -288,45 +233,6 @@ function StatusCell({ row }: { row: AgentListRow }) {
       </span>
     </>
   );
-}
-
-// Owner = the agent's owner_id, which is set to the creator at creation and
-// never transferred (so owner ≡ creator). It carries management rights, so
-// the column is "Owner", not "Created by".
-function OwnerCell({ row }: { row: AgentListRow }) {
-  const { agent, owner } = row;
-  if (!agent.owner_id) return <CollectionEmptyValue />;
-  return (
-    <>
-      <ActorAvatar actorType="member" actorId={agent.owner_id} size="sm" />
-      <span className="min-w-0 truncate">
-        {owner?.name ?? agent.owner_id.slice(0, 8)}
-      </span>
-    </>
-  );
-}
-
-// Effective access scope derived from permission_mode + invocation_targets
-// (not the lossy derived `visibility`). Text label, not icon-only, so screen
-// readers announce the scope.
-export function AccessCell({ row }: { row: AgentListRow }) {
-  const { t } = useT("agents");
-  const scope = useMemo(
-    () =>
-      effectiveAccessScope(
-        row.agent.permission_mode,
-        row.agent.invocation_targets,
-      ),
-    [row.agent.permission_mode, row.agent.invocation_targets],
-  );
-  const label = t(($) =>
-    scope === "workspace"
-      ? $.access.scope_labels.workspace
-      : scope === "specific-people"
-        ? $.access.scope_labels.specific_people
-        : $.access.scope_labels.owner_only,
-  );
-  return <span className="min-w-0 truncate">{label}</span>;
 }
 
 function RuntimeCell({ row }: { row: AgentListRow }) {
@@ -401,7 +307,7 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
     new Set(),
   );
   const rawScope = useAgentsViewStore((s) => s.scope);
-  const scope = AGENT_SCOPES.includes(rawScope) ? rawScope : "mine";
+  const scope = AGENT_SCOPES.includes(rawScope) ? rawScope : "all";
   const setScope = useAgentsViewStore((s) => s.setScope);
   const sortField = useAgentsViewStore((s) => s.sortField);
   const sortDirection = useAgentsViewStore((s) => s.sortDirection);
@@ -429,12 +335,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
     return m;
   }, [runCountsRaw]);
 
-  const membersById = useMemo(() => {
-    const m = new Map<string, MemberWithUser>();
-    for (const mem of members) m.set(mem.user_id, mem);
-    return m;
-  }, [members]);
-
   const isWorkspaceAdmin = useMemo(() => {
     if (!currentUser) return false;
     const me = members.find((m) => m.user_id === currentUser.id);
@@ -442,34 +342,18 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
   }, [members, currentUser]);
 
   // Scope counts come from the FULL set (filters never affect them).
-  // Archived ignores the ownership lens (see the view store comment).
   const scopeCounts = useMemo<Record<AgentsScope, number>>(() => {
-    let mine = 0;
-    let all = 0;
-    let archived = 0;
-    for (const a of agents) {
-      if (a.archived_at) {
-        archived++;
-        continue;
-      }
-      all++;
-      if (currentUser && a.owner_id === currentUser.id) mine++;
-    }
-    return { mine, all, archived };
-  }, [agents, currentUser]);
+    const archived = agents.filter((agent) => agent.archived_at).length;
+    return { all: agents.length - archived, archived };
+  }, [agents]);
 
   // Rows within the current scope, unfiltered, fully assembled — the
   // filter menu's option lists derive from this; cells never pull their
   // own queries.
   const scopeRows = useMemo<AgentListRow[]>(() => {
-    const inScope = agents.filter((a) => {
-      if (scope === "archived") return !!a.archived_at;
-      if (a.archived_at) return false;
-      if (scope === "mine") {
-        return !!currentUser && a.owner_id === currentUser.id;
-      }
-      return true;
-    });
+    const inScope = agents.filter(
+      (agent) => !!agent.archived_at === (scope === "archived"),
+    );
     return inScope.map((agent) => {
       const isOwner = !!currentUser?.id && agent.owner_id === currentUser.id;
       const activity = activityMap.get(agent.id) ?? null;
@@ -480,8 +364,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
         activity,
         runCount: runCountsById.get(agent.id) ?? 0,
         lastActiveDays: lastActiveDaysAgo(activity),
-        owner: agent.owner_id ? membersById.get(agent.owner_id) ?? null : null,
-        isOwnedByMe: isOwner,
         canManage: isWorkspaceAdmin || isOwner,
       };
     });
@@ -490,7 +372,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
     scope,
     currentUser,
     runtimesById,
-    membersById,
     presenceMap,
     activityMap,
     runCountsById,
@@ -578,20 +459,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
         cell: (row) => <StatusCell row={row} />,
       },
       {
-        key: "owner",
-        header: t(($) => $.columns.owner),
-        width: 132,
-        hideable: true,
-        cell: (row) => <OwnerCell row={row} />,
-      },
-      {
-        key: "access",
-        header: t(($) => $.columns.access),
-        width: 120,
-        hideable: true,
-        cell: (row) => <AccessCell row={row} />,
-      },
-      {
         key: "runtime",
         header: t(($) => $.columns.runtime),
         width: 152,
@@ -659,7 +526,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
     setSearch("");
   };
   const scopeTitles: Record<AgentsScope, string> = {
-    mine: t(($) => $.page.scope_title.mine),
     all: t(($) => $.page.scope_title.all),
     archived: t(($) => $.page.scope_title.archived),
   };
@@ -710,7 +576,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
               filters={filters}
               onToggleFilter={toggleFilter}
               allRows={scopeRows}
-              members={members}
             />
             <CollectionSearch
               value={search}
@@ -784,8 +649,6 @@ export function AgentsPage(_props: AgentsPageProps = {}) {
 
       <AgentBatchToolbar
         rows={selectedRows}
-        members={members}
-        currentUserId={currentUser?.id ?? null}
         onClear={() => setSelectedIds(new Set())}
       />
 

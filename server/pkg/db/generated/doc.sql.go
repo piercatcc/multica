@@ -393,34 +393,6 @@ func (q *Queries) GetDoc(ctx context.Context, arg GetDocParams) (Doc, error) {
 	return i, err
 }
 
-const getDocByIDForUpdate = `-- name: GetDocByIDForUpdate :one
-SELECT id, workspace_id, folder_id, title, content, revision, version_count, created_by_type, created_by_id, updated_by_type, updated_by_id, created_at, updated_at, position, visibility, owner_id FROM doc WHERE id = $1 FOR UPDATE
-`
-
-func (q *Queries) GetDocByIDForUpdate(ctx context.Context, id pgtype.UUID) (Doc, error) {
-	row := q.db.QueryRow(ctx, getDocByIDForUpdate, id)
-	var i Doc
-	err := row.Scan(
-		&i.ID,
-		&i.WorkspaceID,
-		&i.FolderID,
-		&i.Title,
-		&i.Content,
-		&i.Revision,
-		&i.VersionCount,
-		&i.CreatedByType,
-		&i.CreatedByID,
-		&i.UpdatedByType,
-		&i.UpdatedByID,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.Position,
-		&i.Visibility,
-		&i.OwnerID,
-	)
-	return i, err
-}
-
 const getDocComment = `-- name: GetDocComment :one
 SELECT id, workspace_id, doc_id, parent_id, author_type, author_id, content, anchor_quote, anchor_prefix, anchor_suffix, resolved_at, resolved_by_type, resolved_by_id, created_at, updated_at, source_task_id FROM doc_comment
 WHERE id = $1 AND doc_id = $2 AND workspace_id = $3
@@ -485,39 +457,6 @@ func (q *Queries) GetDocFolder(ctx context.Context, arg GetDocFolderParams) (Doc
 	return i, err
 }
 
-const getDocForCollab = `-- name: GetDocForCollab :one
-SELECT d.workspace_id, d.title, d.content, d.revision,
-    s.ystate AS ystate, s.revision AS ystate_revision
-FROM doc d
-LEFT JOIN doc_collab_state s ON s.doc_id = d.id
-WHERE d.id = $1
-`
-
-type GetDocForCollabRow struct {
-	WorkspaceID    pgtype.UUID `json:"workspace_id"`
-	Title          string      `json:"title"`
-	Content        string      `json:"content"`
-	Revision       int64       `json:"revision"`
-	Ystate         []byte      `json:"ystate"`
-	YstateRevision pgtype.Int8 `json:"ystate_revision"`
-}
-
-// The collaboration service's view of a doc: stored content plus the Yjs
-// state last saved with it, which is only reusable at the same revision.
-func (q *Queries) GetDocForCollab(ctx context.Context, id pgtype.UUID) (GetDocForCollabRow, error) {
-	row := q.db.QueryRow(ctx, getDocForCollab, id)
-	var i GetDocForCollabRow
-	err := row.Scan(
-		&i.WorkspaceID,
-		&i.Title,
-		&i.Content,
-		&i.Revision,
-		&i.Ystate,
-		&i.YstateRevision,
-	)
-	return i, err
-}
-
 const getDocForUpdate = `-- name: GetDocForUpdate :one
 SELECT id, workspace_id, folder_id, title, content, revision, version_count, created_by_type, created_by_id, updated_by_type, updated_by_id, created_at, updated_at, position, visibility, owner_id FROM doc
 WHERE id = $1 AND workspace_id = $2
@@ -551,23 +490,6 @@ func (q *Queries) GetDocForUpdate(ctx context.Context, arg GetDocForUpdateParams
 		&i.OwnerID,
 	)
 	return i, err
-}
-
-const getDocRevisionContent = `-- name: GetDocRevisionContent :one
-SELECT content FROM doc_revision
-WHERE doc_id = $1 AND revision = $2
-`
-
-type GetDocRevisionContentParams struct {
-	DocID    pgtype.UUID `json:"doc_id"`
-	Revision int64       `json:"revision"`
-}
-
-func (q *Queries) GetDocRevisionContent(ctx context.Context, arg GetDocRevisionContentParams) (string, error) {
-	row := q.db.QueryRow(ctx, getDocRevisionContent, arg.DocID, arg.Revision)
-	var content string
-	err := row.Scan(&content)
-	return content, err
 }
 
 const getDocVersion = `-- name: GetDocVersion :one
@@ -1183,49 +1105,6 @@ func (q *Queries) LockDocTree(ctx context.Context, workspaceID pgtype.UUID) erro
 	return err
 }
 
-const mergeCollabEditIntoVersion = `-- name: MergeCollabEditIntoVersion :execrows
-UPDATE doc_version SET
-    title = $1,
-    content = $2,
-    contributors = (
-        SELECT COALESCE(jsonb_agg(DISTINCT e), '[]'::jsonb)
-        FROM jsonb_array_elements(doc_version.contributors || $3::jsonb) AS e
-    ),
-    updated_at = now()
-WHERE doc_id = $4
-  AND number = $5
-  AND action = 'edit'
-  AND message = ''
-  AND author_type = 'member'
-  AND task_id IS NULL
-  AND created_at > now() - interval '30 minutes'
-`
-
-type MergeCollabEditIntoVersionParams struct {
-	Title        string      `json:"title"`
-	Content      string      `json:"content"`
-	Contributors []byte      `json:"contributors"`
-	DocID        pgtype.UUID `json:"doc_id"`
-	Number       int32       `json:"number"`
-}
-
-// Folds a save from people editing together into the latest snapshot while
-// the session lasts: an unlabeled member edit within 30 minutes of the
-// snapshot's start. Everyone who joined is added to its contributors.
-func (q *Queries) MergeCollabEditIntoVersion(ctx context.Context, arg MergeCollabEditIntoVersionParams) (int64, error) {
-	result, err := q.db.Exec(ctx, mergeCollabEditIntoVersion,
-		arg.Title,
-		arg.Content,
-		arg.Contributors,
-		arg.DocID,
-		arg.Number,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const mergeDocEditIntoVersion = `-- name: MergeDocEditIntoVersion :execrows
 UPDATE doc_version SET
     title = $1,
@@ -1636,32 +1515,6 @@ func (q *Queries) UpdateDocFolderSubtreeVisibility(ctx context.Context, arg Upda
 		arg.OwnerID,
 		arg.WorkspaceID,
 		arg.FolderID,
-	)
-	return err
-}
-
-const upsertDocCollabState = `-- name: UpsertDocCollabState :exec
-INSERT INTO doc_collab_state (doc_id, workspace_id, ystate, revision)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (doc_id) DO UPDATE SET
-    ystate = EXCLUDED.ystate,
-    revision = EXCLUDED.revision,
-    updated_at = now()
-`
-
-type UpsertDocCollabStateParams struct {
-	DocID       pgtype.UUID `json:"doc_id"`
-	WorkspaceID pgtype.UUID `json:"workspace_id"`
-	Ystate      []byte      `json:"ystate"`
-	Revision    int64       `json:"revision"`
-}
-
-func (q *Queries) UpsertDocCollabState(ctx context.Context, arg UpsertDocCollabStateParams) error {
-	_, err := q.db.Exec(ctx, upsertDocCollabState,
-		arg.DocID,
-		arg.WorkspaceID,
-		arg.Ystate,
-		arg.Revision,
 	)
 	return err
 }

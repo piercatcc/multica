@@ -37,7 +37,7 @@ type Config struct {
 	Timeout      time.Duration
 	HTTPClient   *http.Client
 	// Recorder, when non-nil, receives one observation per Do() call with
-	// the inferred op, status bucket, and elapsed time. Production wires
+	// the operation, status bucket, and elapsed time. Production wires
 	// this to the BusinessMetrics collector; tests leave it nil.
 	Recorder RequestRecorder
 }
@@ -45,33 +45,16 @@ type Config struct {
 type Request struct {
 	Method    string
 	Path      string
-	Query     url.Values
 	Body      []byte
 	UserID    string
 	RequestID string
 
-	// Op is the high-level operation label fed to the request metric (e.g.
-	// "billing", "status"). Empty defaults to a
-	// path-derived bucket — useful for ad-hoc proxy calls that don't have
-	// an obvious symbolic name.
+	// Op identifies the protected deletion operation in request metrics.
 	Op string
-
-	// Headers carries arbitrary outbound headers that the caller wants
-	// forwarded verbatim. They are applied AFTER the client's defaults
-	// (Accept, Content-Type, X-User-ID, X-Request-ID) so a caller
-	// supplying any of those overrides them — useful when proxying a
-	// request whose Content-Type is not application/json or whose
-	// signed body must not be touched (e.g. the Stripe webhook
-	// passthrough preserving Stripe-Signature alongside the raw body).
-	//
-	// Nil / empty is the common case; existing call sites can ignore
-	// this field.
-	Headers http.Header
 }
 
 type Response struct {
 	StatusCode int
-	Header     http.Header
 	Body       []byte
 }
 
@@ -122,12 +105,11 @@ func (c *Client) Do(ctx context.Context, req Request) (*Response, error) {
 		return nil, ErrDisabled
 	}
 
-	op := inferCloudOp(req.Op, req.Method, req.Path)
 	start := time.Now()
 	resp, err := c.doInner(ctx, req)
 	if c.recorder != nil {
 		status := requestStatusBucket(resp, err)
-		c.recorder.RecordCloudRequest(op, status, time.Since(start).Seconds())
+		c.recorder.RecordCloudRequest(req.Op, status, time.Since(start).Seconds())
 	}
 	return resp, err
 }
@@ -143,7 +125,7 @@ func (c *Client) doInner(ctx context.Context, req Request) (*Response, error) {
 
 	u := *base
 	u.Path = strings.TrimRight(base.Path, "/") + req.Path
-	u.RawQuery = req.Query.Encode()
+	u.RawQuery = ""
 
 	var body io.Reader
 	if len(req.Body) > 0 {
@@ -156,25 +138,6 @@ func (c *Client) doInner(ctx context.Context, req Request) (*Response, error) {
 	httpReq.Header.Set("Accept", "application/json")
 	if len(req.Body) > 0 {
 		httpReq.Header.Set("Content-Type", "application/json")
-	}
-	// Caller-supplied headers go before the Authorization / X-User-ID /
-	// X-Request-ID stamps, since those are derived from configuration or
-	// authenticated context and must not be overridable by the caller. Defaults (Accept,
-	// Content-Type) ARE overridable — a webhook passthrough may need
-	// to preserve a non-JSON Content-Type.
-	for k, vs := range req.Headers {
-		// Skip the headers we stamp authoritatively below. Canonicalize
-		// once per key — http.CanonicalHeaderKey allocates on its
-		// fast path so calling it twice per iteration would double
-		// the per-request header overhead for no reason.
-		canon := http.CanonicalHeaderKey(k)
-		if canon == "Authorization" || canon == "X-User-Id" || canon == "X-Request-Id" {
-			continue
-		}
-		httpReq.Header.Del(k)
-		for _, v := range vs {
-			httpReq.Header.Add(k, v)
-		}
 	}
 	SetServiceAuth(httpReq.Header, c.serviceToken)
 	if req.UserID != "" {
@@ -199,7 +162,6 @@ func (c *Client) doInner(ctx context.Context, req Request) (*Response, error) {
 	}
 	return &Response{
 		StatusCode: resp.StatusCode,
-		Header:     resp.Header.Clone(),
 		Body:       data,
 	}, nil
 }
@@ -211,23 +173,6 @@ func SetServiceAuth(h http.Header, token string) {
 	if token != "" {
 		h.Set("Authorization", "Bearer "+token)
 	}
-}
-
-// inferCloudOp returns the symbolic op label for the request metric.
-// Callers may pin Request.Op explicitly; otherwise the bucket is derived
-// from the path so existing call sites don't need to change.
-func inferCloudOp(op, method, path string) string {
-	op = strings.ToLower(strings.TrimSpace(op))
-	if op != "" {
-		return op
-	}
-	switch {
-	case strings.Contains(path, "/billing"):
-		return "billing"
-	case strings.Contains(path, "/status") || strings.Contains(path, "/health") || strings.Contains(path, "/ready"):
-		return "status"
-	}
-	return "fleet"
 }
 
 // requestStatusBucket maps the (response, error) pair into the fixed metric

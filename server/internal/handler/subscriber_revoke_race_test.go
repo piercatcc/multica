@@ -99,7 +99,7 @@ func TestSubtreeUnsubscribe_LosesToConcurrentRevoke(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		w := httptest.NewRecorder()
-		req := newRequest("POST", "/api/issues/"+issueID+"/unsubscribe/subtree", map[string]any{
+		req := newRequestAs(userID, "POST", "/api/issues/"+issueID+"/unsubscribe/subtree", map[string]any{
 			"user_id":   userID,
 			"user_type": "member",
 		})

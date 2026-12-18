@@ -8,10 +8,6 @@ import { LOCALE_COOKIE } from "@multica/core/i18n";
 import { resolveEmergencyLocale } from "./emergency-locale";
 import GlobalError from "./global-error";
 
-vi.mock("@multica/core/analytics", () => ({
-  captureException: vi.fn(),
-}));
-
 function setBrowserLanguages(languages: string[]) {
   Object.defineProperty(window.navigator, "languages", {
     configurable: true,
@@ -66,9 +62,8 @@ describe("resolveEmergencyLocale", () => {
     setBrowserLanguages(["ja-JP", "ja"]);
     const { reset, onRecoverableError } = await hydrateGlobalError("ja-JP");
 
-    expect(document.documentElement.lang).toBe("ja-JP");
-    expect(document.body).toHaveTextContent("問題が発生しました");
-    expect(document.body).not.toHaveTextContent("Something went wrong");
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.body).toHaveTextContent("Something went wrong");
     expect(onRecoverableError).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -79,7 +74,6 @@ describe("resolveEmergencyLocale", () => {
 
   it.each([
     { locale: "zh-Hans", lang: "zh-CN", title: "出现了问题", reload: "重新加载" },
-    { locale: "fr", lang: "fr-FR", title: "Une erreur s'est produite", reload: "Recharger" },
   ])("hydrates in $locale from the cookie when the browser uses another language", async ({ locale, lang, title, reload }) => {
     document.cookie = `${LOCALE_COOKIE}=${locale};path=/`;
     setBrowserLanguages(["ja-JP"]);

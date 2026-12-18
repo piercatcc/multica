@@ -1,4 +1,3 @@
-import { qoderAgentId } from "./qoder-runtime-config";
 import { isRuntimeUsableForUser } from "../runtimes/access";
 import type {
   Agent,
@@ -18,7 +17,6 @@ import {
 // without types/ having to import from agents/.
 export type { AgentPermissionScope };
 
-const QODER_PROVIDER = "qoder_cloud";
 
 /**
  * The in-progress configuration of an agent being created. Shared by every
@@ -34,7 +32,6 @@ export interface AgentDraft {
   /** Stable across edits, even while an explicit avatar overrides it. */
   defaultAvatarUrl?: string;
   runtimeId: string;
-  qoderAgentId: string;
   model: string;
   /** Runtime-native reasoning/effort token, scoped to `model`. */
   thinkingLevel: string;
@@ -54,7 +51,6 @@ export const EMPTY_AGENT_DRAFT: AgentDraft = {
   conversationStarters: [],
   avatarUrl: null,
   runtimeId: "",
-  qoderAgentId: "",
   model: "",
   thinkingLevel: "",
   serviceTier: "",
@@ -80,7 +76,6 @@ export function applyDraftRuntimeChange(
   return {
     ...draft,
     runtimeId,
-    qoderAgentId: "",
     model: "",
     thinkingLevel: "",
     serviceTier: "",
@@ -208,7 +203,6 @@ export function buildDuplicateDraft(
     runtimeId: keepsRuntime
       ? (source.runtime_id as string)
       : options.fallbackRuntimeId,
-    qoderAgentId: keepsRuntime ? qoderAgentId(source.runtime_config) : "",
     model: keepsRuntime ? source.model ?? "" : "",
     thinkingLevel: keepsRuntime ? source.thinking_level ?? "" : "",
     serviceTier: keepsRuntime ? source.service_tier ?? "" : "",
@@ -228,27 +222,12 @@ export function buildDuplicateDraft(
 export function buildCreateAgentRequest(options: {
   draft: AgentDraft;
   runtimeId: string;
-  /** Provider of `runtimeId`; drafts outlive runtime switches, so fields the target runtime cannot run are dropped here. */
-  runtimeProvider?: string;
   /** Creation-source attribution for the `agent_created` analytics event. */
   template?: string;
   duplicateSource?: Agent | null;
 }): CreateAgentRequest {
-  const { runtimeId, runtimeProvider, template, duplicateSource } = options;
-  const qoder = runtimeProvider === QODER_PROVIDER;
-  // The Qoder bridge refuses skills and execution overrides, and the form
-  // hides them once Qoder is chosen.
-  const draft: AgentDraft = qoder
-    ? {
-        ...options.draft,
-        model: "",
-        thinkingLevel: "",
-        serviceTier: "",
-        skillIds: new Set(),
-      }
-    : runtimeProvider
-      ? { ...options.draft, qoderAgentId: "" }
-      : options.draft;
+  const { runtimeId, template, duplicateSource } = options;
+  const draft = options.draft;
   const request: CreateAgentRequest = {
     name: draft.name.trim(),
     description: draft.description.trim(),
@@ -263,18 +242,16 @@ export function buildCreateAgentRequest(options: {
       : {}),
     avatar_url: draft.avatarUrl ?? draft.defaultAvatarUrl,
     runtime_id: runtimeId,
-    ...(draft.qoderAgentId ? { runtime_config: { qoder_agent_id: draft.qoderAgentId } } : {}),
     model: draft.model.trim() || undefined,
     thinking_level: draft.thinkingLevel.trim() || undefined,
     service_tier: draft.serviceTier.trim() || undefined,
-    permission_mode:
-      draft.permissionScope === "private" ? "private" : "public_to",
-    invocation_targets: buildInvocationTargets(draft),
+    permission_mode: "private",
+    invocation_targets: [],
     skill_ids: [...draft.skillIds],
     template,
   };
   if (duplicateSource) {
-    if (!qoder && duplicateSource.custom_args.length > 0) {
+    if (duplicateSource.custom_args.length > 0) {
       request.custom_args = duplicateSource.custom_args;
     }
     const sourceConcurrency = duplicateSource.max_concurrent_tasks;

@@ -135,7 +135,6 @@ func (s *TaskService) EnqueueDocCommentTask(ctx context.Context, agent db.Agent,
 	if err != nil {
 		return db.AgentTaskQueue{}, false, err
 	}
-	s.RecordHumanDelegation(ctx, attr)
 	if merged {
 		s.BroadcastTaskCoalesced(ctx, task)
 		return task, true, nil
@@ -178,17 +177,6 @@ func (s *TaskService) attributionFromDocComment(ctx context.Context, comment db.
 func (s *TaskService) CancelTasksForDoc(ctx context.Context, docID pgtype.UUID) error {
 	return s.cancelDocTasks(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
 		return qtx.CancelAgentTasksByDoc(ctx, docID)
-	})
-}
-
-// CancelTasksForDocExceptOriginator cancels every active run on a doc that was
-// not originated by ownerID (used when a workspace doc is reclaimed to private).
-func (s *TaskService) CancelTasksForDocExceptOriginator(ctx context.Context, docID, ownerID pgtype.UUID) error {
-	return s.cancelDocTasks(ctx, func(qtx *db.Queries) ([]db.AgentTaskQueue, error) {
-		return qtx.CancelAgentTasksByDocExceptOriginator(ctx, db.CancelAgentTasksByDocExceptOriginatorParams{
-			DocID:   docID,
-			OwnerID: ownerID,
-		})
 	})
 }
 

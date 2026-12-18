@@ -6,8 +6,6 @@ import enSettings from "./en/settings.json";
 import enIssues from "./en/issues.json";
 import enAgents from "./en/agents.json";
 import enEditor from "./en/editor.json";
-import enOnboarding from "./en/onboarding.json";
-import enInvite from "./en/invite.json";
 import enLabels from "./en/labels.json";
 import enMembers from "./en/members.json";
 import enMyIssues from "./en/my-issues.json";
@@ -24,7 +22,6 @@ import enLayout from "./en/layout.json";
 import enUsage from "./en/usage.json";
 import enUi from "./en/ui.json";
 import enSquads from "./en/squads.json";
-import enBilling from "./en/billing.json";
 
 const resources: LocaleResources = {
   docs: enDocs,
@@ -34,8 +31,6 @@ const resources: LocaleResources = {
   issues: enIssues,
   agents: enAgents,
   editor: enEditor,
-  onboarding: enOnboarding,
-  invite: enInvite,
   labels: enLabels,
   members: enMembers,
   "my-issues": enMyIssues,
@@ -52,7 +47,6 @@ const resources: LocaleResources = {
   usage: enUsage,
   ui: enUi,
   squads: enSquads,
-  billing: enBilling,
 };
 
 export default resources;

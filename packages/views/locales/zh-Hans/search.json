@@ -8,7 +8,6 @@
     "pages": "页面",
     "views": "视图",
     "commands": "命令",
-    "members": "成员",
     "agents": "智能体",
     "squads": "小队",
     "projects": "项目",
@@ -19,7 +18,6 @@
     "docs": "文档",
     "cancelled": "已取消",
     "recent": "最近",
-    "workspaces": "工作区",
     "new": "新建",
     "best_match": "最佳匹配",
     "actions": "操作"
@@ -41,7 +39,6 @@
     "new_autopilot": "新建自动化任务",
     "chat_with_agent": "和智能体对话",
     "change_theme": "切换主题...",
-    "send_feedback": "发送反馈",
     "copy_issue_link": "复制任务链接",
     "copy_identifier": "复制编号（{{identifier}}）",
     "fold_all_comments": "收起全部评论",
@@ -132,7 +129,7 @@
     "no_results": "未找到结果。",
     "no_labels": "没有标签",
     "type_to_find_issue": "输入关键词查找任务",
-    "type_to_find_people": "输入关键词查找成员和智能体"
+    "type_to_find_people": "输入关键词查找智能体和小队"
   },
   "delegate": {
     "row": "交给智能体：\"{{prompt}}\"",
@@ -149,7 +146,6 @@
     "agent": "智能体",
     "autopilot": "自动化",
     "squad": "小队",
-    "member": "成员",
     "doc": "文档",
     "chat": "对话",
     "view": "视图"
@@ -161,7 +157,7 @@
     "back": "返回",
     "prefix_commands": "命令",
     "prefix_issues": "任务",
-    "prefix_people": "成员与智能体"
+    "prefix_people": "智能体和小队"
   },
   "trigger": {
     "label": "搜索..."

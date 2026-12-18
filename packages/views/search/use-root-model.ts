@@ -15,7 +15,7 @@ import { WORKSPACE_PAGES, type WorkspacePageKey } from "@multica/core/paths";
 import { useIsGuest } from "@multica/core/permissions";
 import { partitionAggregatedSearchResults } from "@multica/core/search/cancelled-rank";
 import type { SearchDocResult, SearchIssueResult, SearchProjectResult } from "@multica/core/types";
-import { useComposioAvailable } from "../common/use-composio-available";
+import { useConnectedAppsAvailable } from "../common/use-connected-apps-available";
 import { useT } from "../i18n";
 import { useAgentCommandGroup, useAutopilotCommandGroup, useChatCommandGroup, useInboxCommandGroup, useProjectCommandGroup } from "./commands/context-commands";
 import { useGlobalCommands } from "./commands/global-commands";
@@ -58,7 +58,7 @@ const PAGE_KEYWORDS: Record<WorkspacePageKey, string[]> = {
   runtimes: ["runtimes", "environments", "machines", "运行时"],
   docs: ["docs", "knowledge", "知识库"],
   skills: ["skills", "library", "技能"],
-  apps: ["apps", "integrations", "connected", "accounts", "composio", "应用", "集成"],
+  apps: ["apps", "integrations", "connected", "accounts", "应用", "集成"],
   settings: ["settings", "config", "preferences", "设置", "配置"],
 };
 
@@ -73,7 +73,6 @@ export interface NavPage {
 export type BestMatch =
   | { type: "agent"; entry: AgentEntry; score: number }
   | { type: "squad"; entry: ObjectHits["squads"][number]["item"]; score: number }
-  | { type: "member"; member: ObjectHits["members"][number]["item"]; score: number }
   | { type: "project"; project: SearchProjectResult; score: number };
 
 /**
@@ -224,7 +223,7 @@ export function useRootModel(
   const recentVisits = useRecentVisitsStore(selectRecentVisits(wsId));
   const frecency = useCommandFrecencyStore(selectCommandFrecencyEntries);
 
-  const appsAvailable = useComposioAvailable();
+  const appsAvailable = useConnectedAppsAvailable();
   const navPages = useMemo<NavPage[]>(
     () =>
       NAV_PAGE_KEYS.filter((key) => key !== "apps" || appsAvailable).map((key) => ({
@@ -348,13 +347,11 @@ export function useRootModel(
     const visibleObjects: ObjectHits = {
       agents: people ? objects.agents : [],
       squads: people ? objects.squads : [],
-      members: people ? objects.members : [],
       views: scope === "all" ? objects.views : [],
       autopilots: scope === "all" ? objects.autopilots : [],
       chats: scope === "all" ? objects.chats : [],
       skills: scope === "all" ? objects.skills : [],
       docs: mergedDocs,
-      workspaces: scope === "all" ? objects.workspaces : [],
     };
 
     // Best match: a top hit worth acting on directly ("Assign MUL-1 to
@@ -367,8 +364,6 @@ export function useRootModel(
       if (agent) candidates.push({ type: "agent", entry: agent.item, score: agent.score });
       const squad = visibleObjects.squads[0];
       if (squad) candidates.push({ type: "squad", entry: squad.item, score: squad.score });
-      const member = visibleObjects.members[0];
-      if (member) candidates.push({ type: "member", member: member.item, score: member.score });
       if (!stale) {
         const project = partitioned.liveProjects.find((p) => scoreText(p.title, resultsQ) >= 80);
         if (project) candidates.push({ type: "project", project, score: scoreText(project.title, resultsQ) });
@@ -380,13 +375,11 @@ export function useRootModel(
     const objectCount =
       visibleObjects.agents.length +
       visibleObjects.squads.length +
-      visibleObjects.members.length +
       visibleObjects.views.length +
       visibleObjects.autopilots.length +
       visibleObjects.chats.length +
       visibleObjects.skills.length +
-      visibleObjects.docs.length +
-      visibleObjects.workspaces.length;
+      visibleObjects.docs.length;
     const hasResults =
       objectCount > 0 ||
       results.issues.length > 0 ||

@@ -100,9 +100,9 @@ describe("AgentDetailInspector conversation starters", () => {
     );
   });
 
-  it("offers starters and a chat preview for a Qoder agent", () => {
+  it("offers starters and a chat preview for a local agent", () => {
     renderInspector({
-      runtime: { id: "runtime-1", provider: "qoder_cloud" } as AgentRuntime,
+      runtime: { id: "runtime-1", provider: "codex" } as AgentRuntime,
     });
 
     expect(screen.getByText("Conversation starters")).toBeInTheDocument();

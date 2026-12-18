@@ -65,7 +65,6 @@ vi.mock("@multica/core/paths", () => ({
   useHasOnboarded: () => true,
 }));
 
-vi.mock("@multica/core/analytics", () => ({ captureEvent: vi.fn() }));
 vi.mock("@multica/ui/components/common/theme-provider", () => ({
   ThemeProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
   useTheme: () => ({ theme: "system" }),
@@ -109,12 +108,6 @@ vi.mock("./stores/tab-store", () => ({
     { getState: () => tabStore },
   ),
 }));
-vi.mock("./stores/window-overlay-store", () => ({
-  useWindowOverlayStore: {
-    getState: () => ({ close: vi.fn(), open: vi.fn(), overlay: null }),
-  },
-}));
-
 vi.mock("./hooks/use-open-settings-shortcut", () => ({
   useOpenSettingsShortcut: () => {},
 }));
@@ -133,9 +126,6 @@ vi.mock("./platform/i18n-adapter", () => ({
     getUserChoice: () => null,
     persist: vi.fn(),
   }),
-}));
-vi.mock("./platform/client-usage-reporter", () => ({
-  DesktopClientUsageReporter: () => null,
 }));
 vi.mock("./platform/diagnostic-route-reporter", () => ({
   DiagnosticRouteReporter: () => null,
@@ -167,10 +157,8 @@ beforeEach(() => {
       stop: vi.fn(),
     },
     desktopAPI: {
-      ackFreeze: vi.fn(),
       appInfo: { os: "macos", version: "0.5.1" },
       closeWindow: vi.fn(),
-      getLastFreeze: vi.fn(),
       onAuthToken: () => () => {},
       onAuthCallbackRejected: () => () => {},
       onCloseActiveTab: () => () => {},

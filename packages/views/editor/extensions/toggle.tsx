@@ -27,7 +27,7 @@ declare module "@tiptap/core" {
 function ToggleView({ node, editor, getPos }: NodeViewProps) {
   const { t } = useT("editor");
   // Expand/collapse is purely local UI state so reading or clicking a toggle
-  // never mutates the document or emits Yjs diffs. Newly inserted empty toggles
+  // never mutates the document. Newly inserted empty toggles
   // open automatically so the author can type title → Enter → body seamlessly.
   const [open, setOpen] = useState<boolean>(
     () => Boolean(node.attrs.defaultOpen) || node.firstChild?.textContent.trim() === "",

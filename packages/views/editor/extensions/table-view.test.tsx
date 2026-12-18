@@ -125,7 +125,7 @@ describe("editor TableView", () => {
     ].join("\n");
     const { editor } = await renderEditor(source, "Name");
     const codec = createDocumentCodec();
-    const live = codec.ydocToMarkdown(codec.createYDoc(source));
+    const live = codec.serialize(codec.toNode(codec.parse(source)).toJSON());
     expect(source.length).toBeLessThan(65_536);
     expect(live.length).toBeGreaterThan(65_536);
     expect(editor.getMarkdown().trim()).toBe(live);
@@ -238,7 +238,7 @@ describe("editor TableView", () => {
     fireEvent.pointerMove(table.rows[2]!.cells[0]!, { bubbles: true });
     await userEvent.click(await screen.findByRole("button", { name: "Row actions 3" }));
     const deleteRow = await screen.findByRole("menuitem", { name: "Delete row" });
-    // A collaborator's paragraph above the table moves every position in it.
+    // An inserted paragraph above the table moves every position in it.
     act(() => {
       editor.commands.insertContentAt(0, "<p>intro</p>");
     });
@@ -275,8 +275,8 @@ describe("editor TableView", () => {
     fireEvent.pointerMove(chosen, { bubbles: true });
     await userEvent.click(await screen.findByRole("button", { name: "Row actions 2" }));
     const deleteRow = await screen.findByRole("menuitem", { name: "Delete row" });
-    // A collaborator removes "harness switch" and edits "agent registry"; the
-    // update replaces the whole document, as a Yjs binding does.
+    // An edit removes "harness switch" and edits "agent registry"; the
+    // update replaces the whole document.
     act(() => {
       const { schema } = editor;
       const cell = (type: "tableHeader" | "tableCell", text: string) =>

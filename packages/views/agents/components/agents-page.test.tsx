@@ -38,9 +38,7 @@ const mocks = vi.hoisted(() => ({
     filters: {
       availability: [] as string[],
       runtimes: [] as string[],
-      owners: [] as string[],
       models: [] as string[],
-      access: [] as string[],
     },
     search: "",
     setSearch: vi.fn(),
@@ -99,20 +97,13 @@ vi.mock("@multica/core/agents", () => ({
   agentRunCounts30dOptions: () => ({ queryKey: ["agent-run-counts"] }),
   useWorkspaceActivityMap: () => mocks.activity,
   useWorkspacePresenceMap: () => mocks.presence,
-  VISIBILITY_TOOLTIP: { private: "Private", workspace: "Workspace" },
-  effectiveAccessScope: (pm: unknown, it: unknown) => {
-    if (pm !== "public_to") return "owner-only";
-    if ((Array.isArray(it) ? it : []).some((t) => (t as {target_type?: string})?.target_type === "workspace")) return "workspace";
-    return "specific-people";
-  },
-  ALL_ACCESS_SCOPES: ["workspace", "specific-people", "owner-only"],
 }));
 
 vi.mock("@multica/core/agents/stores", () => ({
   useAgentsViewStore: (selector: (state: unknown) => unknown) =>
     selector(mocks.viewState),
   AGENT_DEFAULT_HIDDEN_COLUMNS: ["created"],
-  AGENT_SCOPES: ["mine", "all", "archived"],
+  AGENT_SCOPES: ["all", "archived"],
 }));
 
 vi.mock("@multica/core/api", () => ({
@@ -262,9 +253,7 @@ beforeEach(() => {
   mocks.viewState.filters = {
     availability: [],
     runtimes: [],
-    owners: [],
     models: [],
-    access: [],
   };
 });
 
@@ -362,10 +351,6 @@ describe("AgentsPage listReady gate", () => {
 
     const intro = screen.getByRole("region", { name: "Hire your first AI teammate" });
     expect(within(intro).getByRole("button", { name: "New agent" })).toBeInTheDocument();
-    expect(within(intro).getByRole("link", { name: /Read the docs/ })).toHaveAttribute(
-      "href",
-      "https://multica.ai/docs/agents",
-    );
     const steps = within(intro).getByRole("list", { name: "Setup steps" });
     expect(within(steps).getByRole("link", { name: "Connect" })).toHaveAttribute(
       "href",
@@ -388,21 +373,20 @@ describe("AgentsPage header", () => {
     fireEvent.click(within(title).getByRole("button"));
     const options = screen.getAllByRole("menuitemradio");
     expect(options.map((option) => option.textContent)).toEqual([
-      "My agents2",
       "All agents2",
       "Archived agents0",
     ]);
-    fireEvent.click(options[0]!);
-    expect(mocks.viewState.setScope).toHaveBeenCalledWith("mine");
+    fireEvent.click(options[1]!);
+    expect(mocks.viewState.setScope).toHaveBeenCalledWith("archived");
   });
 
   it("localizes the scope title", () => {
     mocks.viewState.scope = "archived";
-    renderPage("fr");
+    renderPage("zh-Hans");
 
     expect(
       within(screen.getByRole("banner")).getByRole("heading", { level: 1 }),
-    ).toHaveTextContent("Agents archivés");
+    ).toHaveTextContent("已归档智能体");
   });
 
   it("offers Reset only while a filter narrows the list", () => {
@@ -411,7 +395,7 @@ describe("AgentsPage header", () => {
   });
 
   it("resets the filters", () => {
-    mocks.viewState.filters.access = ["workspace"];
+    mocks.viewState.filters.models = ["custom"];
     renderPage();
 
     fireEvent.click(screen.getByRole("button", { name: "Reset" }));

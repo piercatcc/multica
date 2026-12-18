@@ -21,10 +21,7 @@ export type DocDropIntent =
       targetVisibility: DocVisibility;
     };
 
-export const DOC_WORKSPACE_ROOT_DROP_ID = "doc-tree:root:workspace";
-export const DOC_PRIVATE_ROOT_DROP_ID = "doc-tree:root:private";
-/** Alias kept for callers/tests targeting the workspace root drop zone. */
-export const DOC_ROOT_DROP_ID = DOC_WORKSPACE_ROOT_DROP_ID;
+export const DOC_ROOT_DROP_ID = "doc-tree:root";
 
 export function docTreeItemId(item: DocTreeItem): string {
   return `${item.kind}:${item.item.id}`;
@@ -60,13 +57,9 @@ export function canDropInto(
   folders: readonly Pick<DocFolder, "id" | "parentId">[],
   targetVisibility?: DocVisibility,
 ): boolean {
-  const sameScope =
-    targetVisibility === undefined ||
-    itemVisibility(dragged.item) === targetVisibility;
-  if (dragged.kind === "doc") {
-    return dragged.item.folderId !== destination || !sameScope;
-  }
-  if (dragged.item.parentId === destination && sameScope) return false;
+  if (targetVisibility && itemVisibility(dragged.item) !== targetVisibility) return false;
+  if (dragged.kind === "doc") return dragged.item.folderId !== destination;
+  if (dragged.item.parentId === destination) return false;
   return destination === null || !folderAndDescendants(folders, dragged.item.id).has(destination);
 }
 
@@ -82,8 +75,7 @@ export function canPlaceInParent(
 
 /**
  * Resolves a pointer hover over a tree row (or a scope root drop zone) into a concrete drop intent:
- * - Cross-scope drops always resolve to `into` (folder or section root) so they go through
- *   the explicit visibility confirmation dialog rather than silent reordering.
+ * - A move never changes the visibility of a document or subtree.
  * - Same-scope folder over folder: top 25% → before, bottom 25% (when collapsed) → after, middle → into.
  * - Same-scope doc over folder: into that folder (unless already directly inside it).
  * - Same-scope doc over doc: top 50% → before, bottom 50% → after (within target doc's folder).
@@ -93,7 +85,6 @@ export function resolveDocDropIntent({
   dragged,
   overItem,
   overIsRoot,
-  overRootVisibility = "workspace",
   pointerRatioY,
   overFolderExpanded,
   folders,
@@ -101,14 +92,13 @@ export function resolveDocDropIntent({
   dragged: DocTreeItem;
   overItem: DocTreeItem | null;
   overIsRoot: boolean;
-  overRootVisibility?: DocVisibility;
   pointerRatioY: number;
   overFolderExpanded: boolean;
   folders: readonly Pick<DocFolder, "id" | "parentId">[];
 }): DocDropIntent | null {
   if (overIsRoot) {
-    return canDropInto(dragged, null, folders, overRootVisibility)
-      ? { kind: "into", folderId: null, targetVisibility: overRootVisibility }
+    return canDropInto(dragged, null, folders)
+      ? { kind: "into", folderId: null, targetVisibility: itemVisibility(dragged.item) }
       : null;
   }
   if (!overItem) return null;
@@ -116,15 +106,10 @@ export function resolveDocDropIntent({
 
   const draggedVis = itemVisibility(dragged.item);
   const targetVis = itemVisibility(overItem.item);
-  const crossScope = draggedVis !== targetVis;
+  if (draggedVis !== targetVis) return null;
 
   if (overItem.kind === "folder") {
     const targetFolder = overItem.item;
-    if (crossScope) {
-      return canDropInto(dragged, targetFolder.id, folders, targetVis)
-        ? { kind: "into", folderId: targetFolder.id, targetVisibility: targetVis }
-        : null;
-    }
     if (dragged.kind === "folder") {
       const blocked = folderAndDescendants(folders, dragged.item.id);
       if (blocked.has(targetFolder.id)) return null;
@@ -159,11 +144,6 @@ export function resolveDocDropIntent({
 
   // overItem.kind === "doc"
   const targetDoc = overItem.item;
-  if (crossScope) {
-    return canDropInto(dragged, targetDoc.folderId, folders, targetVis)
-      ? { kind: "into", folderId: targetDoc.folderId, targetVisibility: targetVis }
-      : null;
-  }
   if (dragged.kind === "doc") {
     return {
       kind: pointerRatioY < 0.5 ? "before" : "after",

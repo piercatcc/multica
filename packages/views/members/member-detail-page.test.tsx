@@ -17,7 +17,7 @@ const surfaceProps = vi.hoisted(() => ({ current: null as Record<string, unknown
 vi.mock("@multica/core/hooks", () => ({ useWorkspaceId: () => "ws-test" }));
 vi.mock("@multica/core/paths", () => ({
   useWorkspacePaths: () => ({
-    settings: () => "/acme/settings",
+    agents: () => "/acme/agents",
     agentDetail: (id: string) => `/acme/agents/${id}`,
   }),
 }));
@@ -100,9 +100,9 @@ describe("MemberDetailPage", () => {
 
     expect(screen.getAllByRole("banner")).toHaveLength(1);
     const header = screen.getByRole("banner");
-    expect(within(header).getByRole("link", { name: "Members" })).toHaveAttribute(
+    expect(within(header).getByRole("link", { name: "Agents" })).toHaveAttribute(
       "href",
-      "/acme/settings?tab=members",
+      "/acme/agents",
     );
     expect(header).toHaveTextContent("Ada Lovelace");
     expect(within(header).queryByRole("button", { name: "Search issues..." })).not.toBeInTheDocument();
@@ -143,11 +143,11 @@ describe("MemberDetailPage", () => {
     expect(actorIssuesViewStore.getState().scope).toBe("assigned");
   });
 
-  it("shows not-found in the body under the Members breadcrumb", () => {
+  it("shows not-found in the body under the Agents breadcrumb", () => {
     renderPage("missing");
 
     expect(
-      within(screen.getByRole("banner")).getByRole("link", { name: "Members" }),
+      within(screen.getByRole("banner")).getByRole("link", { name: "Agents" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Member not found" })).toBeInTheDocument();
     expect(screen.queryByTestId("issue-surface")).not.toBeInTheDocument();

@@ -185,7 +185,6 @@ func createSecondAgent(t *testing.T) string {
 	resp = authRequest(t, "POST", "/api/agents?workspace_id="+testWorkspaceID, map[string]any{
 		"name":       fmt.Sprintf("Second Test Agent %d", time.Now().UnixNano()),
 		"runtime_id": runtimeID,
-		"visibility": "workspace",
 	})
 	if resp.StatusCode != 201 {
 		body, _ := io.ReadAll(resp.Body)

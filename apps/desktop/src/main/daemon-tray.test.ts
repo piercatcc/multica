@@ -128,19 +128,15 @@ function makeMenuOptions(
     activeTasks: [],
     recentTasks: [],
     unreadInboxCount: 0,
-    updateState: { status: "idle" },
     onFocusApp: vi.fn(),
     onNewIssue: vi.fn(),
     onOpenInbox: vi.fn(),
     onOpenTask: vi.fn(),
     onOpenDaemonLogs: vi.fn(),
     onOpenDaemonSettings: vi.fn(),
-    onNewWorkspaceWindow: vi.fn(),
     onStartDaemon: vi.fn(),
     onRestartDaemon: vi.fn(),
     onStopDaemon: vi.fn(),
-    onCheckForUpdates: vi.fn(),
-    onInstallUpdate: vi.fn(),
     onQuit: vi.fn(),
     ...overrides,
   };
@@ -516,25 +512,18 @@ describe("buildDaemonTrayMenuTemplate", () => {
 
   it("shows Start when stopped and Restart to Update when downloaded", () => {
     const onStartDaemon = vi.fn();
-    const onInstallUpdate = vi.fn();
     const items = buildDaemonTrayMenuTemplate(
       makeMenuOptions({
         locale: "zh-Hans",
         status: { state: "stopped" },
-        updateState: { status: "downloaded", version: "0.15.0" },
         onStartDaemon,
-        onInstallUpdate,
       }),
     );
 
     const startItem = items.find((i) => i.label === "启动本地 Daemon");
-    const updateItem = items.find((i) => i.label === "重启以安装更新 (v0.15.0)…");
     expect(startItem).toBeDefined();
-    expect(updateItem).toBeDefined();
     startItem?.click?.({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent);
-    updateItem?.click?.({} as Electron.MenuItem, undefined, {} as Electron.KeyboardEvent);
     expect(onStartDaemon).toHaveBeenCalledTimes(1);
-    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -567,12 +556,9 @@ describe("setupDaemonTray", () => {
     onOpenTask: vi.fn(),
     onOpenDaemonLogs: vi.fn(),
     onOpenDaemonSettings: vi.fn(),
-    onNewWorkspaceWindow: vi.fn(),
     onStartDaemon: vi.fn(),
     onRestartDaemon: vi.fn(),
     onStopDaemon: vi.fn(),
-    onCheckForUpdates: vi.fn(),
-    onInstallUpdate: vi.fn(),
     onQuit: vi.fn(),
   });
 

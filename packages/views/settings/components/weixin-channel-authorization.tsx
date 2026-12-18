@@ -1,7 +1,7 @@
 "use client";
 
 // The QR half of connecting WeChat, rendered inside the shared connection
-// dialog like the Lark and WeCom scan flows: the login starts on mount, the QR
+// dialog like the Lark scan flow: the login starts on mount, the QR
 // shows immediately, and a confirmed login closes the dialog.
 
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -20,7 +20,6 @@ import { Button } from "@multica/ui/components/ui/button";
 import { DialogFooter } from "@multica/ui/components/ui/dialog";
 import { Input } from "@multica/ui/components/ui/input";
 import { Label } from "@multica/ui/components/ui/label";
-import { BookOpen } from "@multica/ui/icons";
 import { cn } from "@multica/ui/lib/utils";
 import { useT } from "../../i18n";
 
@@ -30,12 +29,10 @@ const pollsProvider = (status?: string) =>
 export function WeixinChannelAuthorization({
   wsId,
   agentId,
-  onOpenGuide,
   onClose,
 }: {
   wsId: string;
   agentId: string;
-  onOpenGuide: () => void;
   onClose: () => void;
 }) {
   const { t } = useT("settings");
@@ -263,15 +260,6 @@ export function WeixinChannelAuthorization({
         )}
       </div>
       <DialogFooter className="items-center sm:justify-between">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-muted-foreground"
-          onClick={onOpenGuide}
-        >
-          <BookOpen />
-          {t(($) => $.channels.setup_guide)}
-        </Button>
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
           <Button variant="outline" onClick={onClose}>
             {t(($) => $.weixin.close)}

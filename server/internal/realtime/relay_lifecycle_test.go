@@ -92,12 +92,8 @@ func (r *recordingManagedRelay) BroadcastToScope(scopeType, scopeID string, fram
 	r.PublishWithID(scopeType, scopeID, "", frame, "")
 }
 
-func (r *recordingManagedRelay) SendToUser(userID string, frame []byte, excludeWorkspace ...string) {
-	exclude := ""
-	if len(excludeWorkspace) > 0 {
-		exclude = excludeWorkspace[0]
-	}
-	r.PublishWithID(ScopeUser, userID, exclude, frame, "")
+func (r *recordingManagedRelay) SendToUser(userID string, frame []byte) {
+	r.PublishWithID(ScopeUser, userID, "", frame, "")
 }
 
 func (r *recordingManagedRelay) PublishWithID(scopeType, scopeID, exclude string, frame []byte, id string) error {

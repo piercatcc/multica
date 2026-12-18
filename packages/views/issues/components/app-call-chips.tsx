@@ -6,11 +6,11 @@ import { Ban, CircleCheck, Clock, XCircle } from "@multica/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@multica/ui/components/ui/tooltip";
 import { cn } from "@multica/ui/lib/utils";
 import { useFeatureEnabled } from "@multica/core/config";
-import { COMPOSIO_MCP_APPS_FLAG } from "@multica/core/feature-flags";
+import { CONNECTED_APPS_FLAG } from "@multica/core/feature-flags";
 import { useWorkspaceId } from "@multica/core/hooks";
 import { appCatalogOptions, issueAppCallsOptions } from "@multica/core/connected-apps";
 import type { IssueAppCall } from "@multica/core/types";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { useT } from "../../i18n";
 
 const MAX_CHIPS = 6;
@@ -21,7 +21,7 @@ type IssuesT = ReturnType<typeof useT<"issues">>["t"];
  * chips and the sidebar read this one query. */
 export function useIssueAppCalls(issueId: string) {
   const wsId = useWorkspaceId();
-  const enabled = useFeatureEnabled(COMPOSIO_MCP_APPS_FLAG, false);
+  const enabled = useFeatureEnabled(CONNECTED_APPS_FLAG, false);
   const calls = useQuery({ ...issueAppCallsOptions(wsId, issueId), enabled });
   const catalog = useQuery({ ...appCatalogOptions(wsId), enabled: enabled && (calls.data?.length ?? 0) > 0 });
   const appName = useMemo(() => {
@@ -49,7 +49,6 @@ export function outcomeLabel(outcome: string, t: IssuesT): string {
     case "approved":
     case "rejected":
     case "rate_limited":
-    case "quota_exceeded":
       return t(($) => $.app_calls.outcome[outcome]);
     default:
       return outcome;
@@ -67,8 +66,6 @@ export function OutcomeIcon({ outcome, className }: { outcome: string; className
       return <Clock className={cn(cls, "text-warning")} />;
     case "blocked":
       return <Ban className={cn(cls, "text-muted-foreground")} />;
-    case "quota_exceeded":
-      return <Ban className={cn(cls, "text-warning")} />;
     default:
       return <XCircle className={cn(cls, "text-destructive")} />;
   }
@@ -108,7 +105,7 @@ export function AppCallChips({ issueId, taskId, className }: { issueId: string; 
             <TooltipTrigger
               render={
                 <span className="inline-flex h-6 max-w-56 items-center gap-1.5 rounded-md border bg-card px-1.5 text-micro font-medium text-muted-foreground">
-                  <ComposioToolkitLogo slug={group.toolkit} name={app} className="size-3.5 rounded-xs text-[8px]" />
+                  <AppLogo slug={group.toolkit} name={app} className="size-3.5 rounded-xs text-[8px]" />
                   <span className="truncate text-foreground">{toolLabel(group.toolkit, group.tool)}</span>
                   {group.calls.length > 1 && <span className="tabular-nums">×{group.calls.length}</span>}
                   <OutcomeIcon outcome={latest.outcome} />

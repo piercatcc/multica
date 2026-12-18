@@ -3,13 +3,9 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
-
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // createPlainMember adds a fresh member-role user to the test workspace and
@@ -77,24 +73,11 @@ func createAutopilotAs(t *testing.T, userID, title string) string {
 	return ap.ID
 }
 
-// grantAutopilotAccess grants the target member write access via the API as the
-// given caller (empty caller = workspace owner), asserting the expected status.
-func grantAutopilotAccess(t *testing.T, caller, apID, targetUserID string, wantStatus int) {
+// Historical grants affect authorization but are no longer mutable through HTTP.
+func seedAutopilotCollaborator(t *testing.T, apID, userID string) {
 	t.Helper()
-	w := httptest.NewRecorder()
-	path := "/api/autopilots/" + apID + "/collaborators?workspace_id=" + testWorkspaceID
-	body := map[string]any{"user_id": targetUserID}
-	var r *http.Request
-	if caller == "" {
-		r = newRequest("POST", path, body)
-	} else {
-		r = newRequestAs(caller, "POST", path, body)
-	}
-	r = withURLParam(r, "id", apID)
-	testHandler.AddAutopilotCollaborator(w, r)
-	if w.Code != wantStatus {
-		t.Fatalf("AddAutopilotCollaborator: expected %d, got %d: %s", wantStatus, w.Code, w.Body.String())
-	}
+	dbfx.Exec(t, `INSERT INTO autopilot_collaborator (autopilot_id,user_type,user_id,granted_by)
+ VALUES ($1,'member',$2,$3)`, apID, userID, testUserID)
 }
 
 // autopilotCanWrite fetches the detail as the given caller and returns the
@@ -182,8 +165,7 @@ func TestAutopilotCollaborator_GrantedMemberCanWrite(t *testing.T) {
 		t.Fatalf("pre-grant: expected can_write=false for member")
 	}
 
-	// Grant.
-	grantAutopilotAccess(t, "", apID, member, http.StatusCreated)
+	seedAutopilotCollaborator(t, apID, member)
 
 	// After grant: allowed, and can_write=true.
 	if !autopilotCanWrite(t, member, apID) {
@@ -193,14 +175,7 @@ func TestAutopilotCollaborator_GrantedMemberCanWrite(t *testing.T) {
 		t.Fatalf("post-grant update: expected 200, got %d", code)
 	}
 
-	// Revoke.
-	w := httptest.NewRecorder()
-	r := newRequest("DELETE", "/api/autopilots/"+apID+"/collaborators/"+member+"?workspace_id="+testWorkspaceID, nil)
-	r = withURLParams(r, "id", apID, "userId", member)
-	testHandler.RemoveAutopilotCollaborator(w, r)
-	if w.Code != http.StatusOK {
-		t.Fatalf("RemoveAutopilotCollaborator: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
+	dbfx.Exec(t, `DELETE FROM autopilot_collaborator WHERE autopilot_id=$1 AND user_id=$2`, apID, member)
 
 	// After revoke: blocked again.
 	if code := updateAs(member); code != http.StatusForbidden {
@@ -208,28 +183,6 @@ func TestAutopilotCollaborator_GrantedMemberCanWrite(t *testing.T) {
 	}
 }
 
-// TestAutopilotCollaborator_NonWriterCannotGrant verifies a member without write
-// access cannot manage the access list, and granting a non-member is rejected.
-func TestAutopilotCollaborator_NonWriterCannotGrant(t *testing.T) {
-	if testHandler == nil || testPool == nil {
-		t.Skip("database not available")
-	}
-
-	apID := createAutopilotAs(t, "", "ap-collab-guard")
-	stranger := createPlainMember(t, "ap-collab-stranger@multica.test")
-	victim := createPlainMember(t, "ap-collab-victim@multica.test")
-
-	// A non-writer cannot grant access to anyone.
-	grantAutopilotAccess(t, stranger, apID, victim, http.StatusForbidden)
-
-	// Owner granting a non-member (random UUID) is rejected as bad input.
-	grantAutopilotAccess(t, "", apID, "00000000-0000-0000-0000-000000000000", http.StatusBadRequest)
-}
-
-// TestAutopilotCollaborator_CannotManageAccessList verifies the privilege-
-// escalation boundary: a granted collaborator keeps write/execute access but
-// CANNOT manage the access list — they cannot grant access to others or revoke
-// peers. Only the creator / owner / admin may manage access (MUL-3807).
 func TestAutopilotCollaborator_CannotManageAccessList(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
@@ -240,29 +193,21 @@ func TestAutopilotCollaborator_CannotManageAccessList(t *testing.T) {
 	dave := createPlainMember(t, "ap-collab-dave@multica.test")
 	bob := createPlainMember(t, "ap-collab-bob2@multica.test")
 
-	// Owner grants two collaborators.
-	grantAutopilotAccess(t, "", apID, carol, http.StatusCreated)
-	grantAutopilotAccess(t, "", apID, dave, http.StatusCreated)
+	seedAutopilotCollaborator(t, apID, carol)
+	seedAutopilotCollaborator(t, apID, dave)
 
 	// Collaborator carol keeps write access (can still edit the autopilot).
 	w := httptest.NewRecorder()
-	r := newRequestAs(carol, "PATCH", "/api/autopilots/"+apID+"?workspace_id="+testWorkspaceID, map[string]any{"title": "carol edit"})
+	r := newRequestAs(carol, "PATCH", "/api/autopilots/"+apID+"?workspace_id="+testWorkspaceID, map[string]any{"title": "carol edit", "collaborators": []map[string]string{{"user_type": "member", "user_id": bob}}})
 	r = withURLParam(r, "id", apID)
 	testHandler.UpdateAutopilot(w, r)
 	if w.Code != http.StatusOK {
 		t.Fatalf("collaborator update: expected 200, got %d: %s", w.Code, w.Body.String())
 	}
 
-	// ...but cannot grant access to a new member.
-	grantAutopilotAccess(t, carol, apID, bob, http.StatusForbidden)
-
-	// ...and cannot revoke a peer collaborator.
-	w = httptest.NewRecorder()
-	r = newRequestAs(carol, "DELETE", "/api/autopilots/"+apID+"/collaborators/"+dave+"?workspace_id="+testWorkspaceID, nil)
-	r = withURLParams(r, "id", apID, "userId", dave)
-	testHandler.RemoveAutopilotCollaborator(w, r)
-	if w.Code != http.StatusForbidden {
-		t.Fatalf("collaborator revoke peer: expected 403, got %d: %s", w.Code, w.Body.String())
+	// An ordinary edit cannot grant another member or remove an existing peer.
+	if autopilotCanWrite(t, bob, apID) || !autopilotCanWrite(t, dave, apID) {
+		t.Fatal("an edit changed historical collaborator access")
 	}
 
 	// can_manage_access: false for the collaborator, true for the owner.
@@ -423,72 +368,5 @@ func TestAutopilotWrite_WebhookSecretRedactedForNonWriter(t *testing.T) {
 	}
 	if strangerView.Triggers[0].WebhookURL != nil {
 		t.Fatalf("stranger view: webhook_url leaked: %v", *strangerView.Triggers[0].WebhookURL)
-	}
-}
-
-// TestAddAutopilotCollaborator_LosesToConcurrentRevoke: a grant that validated
-// membership before a removal committed must not land behind the removal's
-// prune. It waits for the removal's lock, then rejects the departed member.
-func TestAddAutopilotCollaborator_LosesToConcurrentRevoke(t *testing.T) {
-	ctx := context.Background()
-	apID := createAutopilotAs(t, "", fmt.Sprintf("collaborator-revoke-race-%d", time.Now().UnixNano()))
-	target := createPlainMember(t, fmt.Sprintf("collaborator-revoke-race-%d@multica.ai", time.Now().UnixNano()))
-
-	revokeTx, err := testPool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin revoke tx: %v", err)
-	}
-	defer revokeTx.Rollback(context.Background())
-	holderPID := holderBackendPID(t, ctx, revokeTx)
-	qtx := testHandler.Queries.WithTx(revokeTx)
-	if err := qtx.LockSubscriberWrites(ctx, db.LockSubscriberWritesParams{
-		WorkspaceID: parseUUID(testWorkspaceID),
-		UserID:      parseUUID(target),
-	}); err != nil {
-		t.Fatalf("revoke lock: %v", err)
-	}
-	if err := qtx.DeleteAutopilotCollaboratorsByMember(ctx, db.DeleteAutopilotCollaboratorsByMemberParams{
-		WorkspaceID: parseUUID(testWorkspaceID),
-		UserID:      parseUUID(target),
-	}); err != nil {
-		t.Fatalf("revoke cleanup: %v", err)
-	}
-	if _, err := revokeTx.Exec(ctx,
-		`DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, target,
-	); err != nil {
-		t.Fatalf("revoke member delete: %v", err)
-	}
-
-	done := make(chan int, 1)
-	go func() {
-		w := httptest.NewRecorder()
-		r := newRequest("POST", "/api/autopilots/"+apID+"/collaborators?workspace_id="+testWorkspaceID, map[string]any{"user_id": target})
-		testHandler.AddAutopilotCollaborator(w, withURLParam(r, "id", apID))
-		done <- w.Code
-	}()
-	if !waitForWaiterBlockedBy(t, holderPID, 10*time.Second) {
-		t.Fatal("grant did not wait for the removal's lock")
-	}
-	if err := revokeTx.Commit(ctx); err != nil {
-		t.Fatalf("commit revoke: %v", err)
-	}
-	select {
-	case code := <-done:
-		if code != http.StatusBadRequest {
-			t.Fatalf("grant status = %d, want 400 after the member left", code)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("grant never returned after the removal committed")
-	}
-
-	granted, err := testHandler.Queries.IsAutopilotCollaborator(ctx, db.IsAutopilotCollaboratorParams{
-		AutopilotID: parseUUID(apID),
-		UserID:      parseUUID(target),
-	})
-	if err != nil {
-		t.Fatalf("read collaborator: %v", err)
-	}
-	if granted {
-		t.Fatal("grant landed behind the removal's prune")
 	}
 }

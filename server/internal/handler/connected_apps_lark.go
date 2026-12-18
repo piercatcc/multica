@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
-	"github.com/multica-ai/multica/server/internal/integrations/composio"
 	"github.com/multica-ai/multica/server/internal/logger"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -74,7 +73,7 @@ func (h *Handler) larkPersonalConnection(ctx context.Context, id, userID pgtype.
 // AppsLarkProxy (POST /api/apps/lark/proxy) is the server-side proxy called by
 // the daemon's task-scoped Lark auth sidecar. Authenticated by task run token.
 func (h *Handler) AppsLarkProxy(w http.ResponseWriter, r *http.Request) {
-	if h.ConnectedApps == nil || !h.composioMCPAppsEnabled(r.Context()) {
+	if h.ConnectedApps == nil || !h.connectedAppsEnabled(r.Context()) {
 		http.Error(w, "connected apps are not configured", http.StatusServiceUnavailable)
 		return
 	}
@@ -295,7 +294,7 @@ func (h *Handler) PollLarkAppAuth(w http.ResponseWriter, r *http.Request) {
 
 func writeLarkConnectError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, composio.ErrToolkitNotSupported):
+	case errors.Is(err, connectedapps.ErrToolkitNotSupported):
 		writeFeatureDisabled(w, "apps_not_configured", "Feishu / Lark app is not configured")
 	case errors.Is(err, connectedapps.ErrLarkScopeUnsupported):
 		writeError(w, http.StatusBadRequest, err.Error())

@@ -49,7 +49,6 @@ function renderAuthorization(onClose = vi.fn(), onOpenGuide = vi.fn()) {
           <WeixinChannelAuthorization
             wsId="workspace-1"
             agentId="agent-1"
-            onOpenGuide={onOpenGuide}
             onClose={onClose}
           />
         </I18nProvider>
@@ -68,16 +67,9 @@ describe("WeChat QR connection", () => {
     mocks.cancel.mockResolvedValue(undefined);
   });
 
-  it("shows the QR on open with the guide below it, requesting one login", async () => {
-    const user = userEvent.setup();
-    const { onOpenGuide } = renderAuthorization();
-    const qr = await screen.findByTitle("WeChat connection QR code");
-    const guide = screen.getByRole("button", { name: "Setup guide" });
-    expect(
-      qr.compareDocumentPosition(guide) & Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    await user.click(guide);
-    expect(onOpenGuide).toHaveBeenCalledTimes(1);
+  it("shows the QR on open, requesting one login", async () => {
+    renderAuthorization();
+    await screen.findByTitle("WeChat connection QR code");
     expect(mocks.begin).toHaveBeenCalledTimes(1);
     expect(mocks.begin).toHaveBeenCalledWith("workspace-1", "agent-1");
     expect(

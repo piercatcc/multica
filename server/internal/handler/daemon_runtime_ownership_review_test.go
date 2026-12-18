@@ -155,11 +155,8 @@ func TestDaemonRegister_ConcurrentDifferentProvidersAndProfilesHaveOneOwner(t *t
 	}
 }
 
-// TestDaemonRPC_QoderClaimRevalidatesConnectionCredential: a WS RPC replays
-// the claim without an Authorization header, so the Qoder revocation check
-// must use the connection's credential — accepting it while valid and
-// refusing it once revoked.
-func TestDaemonRPC_QoderClaimRevalidatesConnectionCredential(t *testing.T) {
+// A previously valid managed credential cannot authenticate after the bridge is retired.
+func TestDaemonRPC_RejectsRetiredConnectionCredential(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
@@ -182,57 +179,14 @@ func TestDaemonRPC_QoderClaimRevalidatesConnectionCredential(t *testing.T) {
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), `DELETE FROM cloud_agent_connection WHERE workspace_id = $1 AND provider = 'qoder_cloud'`, testWorkspaceID)
 	})
-	runtimeID := dbfx.Runtime(t, "qoder ws runtime", testutil.Cols{"daemon_id": daemonID, "provider": "qoder_cloud"})
-	agentID, issueID := createClaimReclaimAgentAndIssue(t, ctx, runtimeID, "qoder ws agent")
-
-	// Handshake through the real DaemonAuth middleware, as production does.
-	var (
-		identity daemonws.ClientIdentity
-		ok       bool
-	)
 	handshake := httptest.NewRequest(http.MethodGet, "/api/daemon/ws", nil)
 	handshake.Header.Set("Authorization", "Bearer "+raw)
 	hw := httptest.NewRecorder()
 	middleware.DaemonAuth(testHandler.Queries, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		identity, ok = testHandler.buildDaemonWebSocketIdentity(w, r, []string{runtimeID}, "")
+		t.Fatal("retired credential reached the WebSocket handler")
 	})).ServeHTTP(hw, handshake)
-	if !ok {
-		t.Fatalf("valid Qoder handshake refused: %d %s", hw.Code, hw.Body.String())
-	}
-	if identity.DaemonTokenHash == "" {
-		t.Fatal("WS identity did not capture the authenticating token")
-	}
-
-	claim := func(t *testing.T) []AgentTaskResponse {
-		t.Helper()
-		body, _ := json.Marshal(map[string]any{"daemon_id": daemonID, "runtime_ids": []string{runtimeID}, "max_tasks": 1})
-		status, respBody, err := testHandler.DaemonRPCHandler(ctx, identity, "tasks.claim", body)
-		if err != nil || status != http.StatusOK {
-			t.Fatalf("rpc claim: status=%d err=%v body=%s", status, err, respBody)
-		}
-		var resp struct {
-			Tasks []AgentTaskResponse `json:"tasks"`
-		}
-		if err := json.Unmarshal(respBody, &resp); err != nil {
-			t.Fatal(err)
-		}
-		return resp.Tasks
-	}
-
-	first := seedQueuedIssueTask(t, ctx, agentID, runtimeID, issueID)
-	if tasks := claim(t); len(tasks) != 1 || tasks[0].ID != first {
-		t.Fatalf("valid credential: claimed %+v, want task %s", tasks, first)
-	}
-
-	// Revoke the connection: the same open WS must stop claiming.
-	dbfx.Exec(t, `UPDATE cloud_agent_connection SET enabled = false WHERE workspace_id = $1 AND provider = 'qoder_cloud'`, testWorkspaceID)
-	dbfx.Exec(t, `UPDATE agent_task_queue SET status = 'completed', completed_at = now() WHERE id = $1`, first)
-	second := seedQueuedIssueTask(t, ctx, agentID, runtimeID, issueID)
-	if tasks := claim(t); len(tasks) != 0 {
-		t.Fatalf("revoked credential still claimed %+v", tasks)
-	}
-	if got := taskStatusOf(t, second); got != "queued" {
-		t.Fatalf("task status after revoked claim = %q, want queued", got)
+	if hw.Code != http.StatusForbidden {
+		t.Fatalf("retired credential returned %d, want 403", hw.Code)
 	}
 }
 
@@ -432,11 +386,8 @@ func TestDaemonToken_ReplacedOwnerAndUnboundTokensCannotRegisterOrAct(t *testing
 	}
 }
 
-// Fourth #9423 review: a qoder-managed-* daemon token gets the owner-binding
-// exemption only with a live cloud_agent_connection, whatever runtime type
-// the body declares. Pre-upgrade tokens under that prefix were issued for
-// ordinary runtimes and have no connection.
-func TestDaemonRegister_QoderPrefixNeedsLiveConnectionForEveryShape(t *testing.T) {
+// Retired managed tokens are denied even with a historical connection row.
+func TestDaemonRegister_RejectsRetiredDaemonPrefix(t *testing.T) {
 	if testHandler == nil || testPool == nil {
 		t.Skip("database not available")
 	}
@@ -494,8 +445,6 @@ func TestDaemonRegister_QoderPrefixNeedsLiveConnectionForEveryShape(t *testing.T
 		t.Fatalf("%d runtimes under the qoder prefix, want only the victim's", n)
 	}
 
-	// With a live connection the bridge's own registration shape works, and
-	// it still cannot register anything other than its qoder_cloud runtime.
 	dbfx.Exec(t, `INSERT INTO cloud_agent_connection (workspace_id, provider, owner_id, token_id, config_encrypted, enabled)
 		VALUES ($1, 'qoder_cloud', $2, $3, 'test-only', true)`, testWorkspaceID, testUserID, token.ID)
 	t.Cleanup(func() {
@@ -505,8 +454,8 @@ func TestDaemonRegister_QoderPrefixNeedsLiveConnectionForEveryShape(t *testing.T
 	if code := register(map[string]any{"runtimes": []map[string]any{{"type": "claude", "name": "written via prefix", "status": "offline"}}}); code != http.StatusForbidden {
 		t.Fatalf("connected qoder token registering a claude runtime = %d, want 403", code)
 	}
-	if code := register(map[string]any{"runtimes": []map[string]any{{"type": "qoder_cloud", "runtime_mode": "cloud", "name": "QCA", "status": "online"}}}); code != http.StatusOK {
-		t.Fatalf("connected qoder token registering its qoder_cloud runtime = %d, want 200", code)
+	if code := register(map[string]any{"runtimes": []map[string]any{{"type": "qoder_cloud", "runtime_mode": "cloud", "name": "QCA", "status": "online"}}}); code != http.StatusForbidden {
+		t.Fatalf("retired daemon registered a runtime = %d, want 403", code)
 	}
 }
 

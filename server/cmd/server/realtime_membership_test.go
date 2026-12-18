@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/multica-ai/multica/server/internal/util"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -19,7 +19,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
-	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -88,7 +87,7 @@ func wantRealtimeMembershipClosed(t *testing.T, conn *websocket.Conn) {
 }
 
 func TestRealtimeMemberRevocation(t *testing.T) {
-	for _, method := range []string{"delete", "leave"} {
+	for _, method := range []string{"leave"} {
 		for _, failCommit := range []bool{false, true} {
 			name := method
 			if failCommit {
@@ -116,25 +115,10 @@ func TestRealtimeMemberRevocation(t *testing.T) {
 				if failCommit {
 					h.TxStarter = membershipFailCommitPool{testPool}
 				}
-				request := httptest.NewRequest(http.MethodDelete, "/", nil)
-				actor := testUserID
-				if method == "leave" {
-					actor = userID
+				err := h.RevokeMembership(t.Context(), util.MustParseUUID(wsID), util.MustParseUUID(userID), util.MustParseUUID(memberID))
+				if (err != nil) != failCommit {
+					t.Fatalf("revoke membership: %v", err)
 				}
-				request.Header.Set("X-User-ID", actor)
-				route := chi.NewRouteContext()
-				route.URLParams.Add("id", wsID)
-				route.URLParams.Add("memberId", memberID)
-				request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, route))
-				endpoint := h.DeleteMember
-				if method == "leave" {
-					endpoint = h.LeaveWorkspace
-				}
-				status := http.StatusNoContent
-				if failCommit {
-					status = http.StatusInternalServerError
-				}
-				testutil.Call(t, endpoint, request).Want(status)
 				if failCommit {
 					if fx.Count(t, `SELECT count(*) FROM member WHERE id=$1`, memberID) != 1 {
 						t.Fatal("failed revocation did not restore membership")

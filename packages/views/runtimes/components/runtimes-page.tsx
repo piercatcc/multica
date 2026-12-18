@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   Check,
-  Download,
   ExternalLink,
   Laptop,
   Loader2,
@@ -18,37 +17,21 @@ import {
   SquareTerminal,
 } from "@multica/ui/icons";
 import { useQuery } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { useAuthStore } from "@multica/core/auth";
 import { useWorkspaceId } from "@multica/core/hooks";
 import {
-  memberNeedsMikaSetup,
-  useBootstrapMika,
-} from "@multica/core/onboarding";
-import { MIKA_PLACEHOLDER_EMOJI } from "../../onboarding/components/mika-intro";
-import {
-  useRequiredWorkspaceSlug,
   useWorkspacePaths,
 } from "@multica/core/paths";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
-import { chatSessionsOptions } from "@multica/core/chat/queries";
 import { runtimeProfileListOptions } from "@multica/core/runtimes";
 import { runtimeListOptions } from "@multica/core/runtimes/queries";
 import {
   agentListOptions,
   memberListOptions,
 } from "@multica/core/workspace/queries";
-import type { AgentRuntime, MemberWithUser } from "@multica/core/types";
-import type { QoderConnection } from "@multica/core/runtimes/qoder";
-import { Badge } from "@multica/ui/components/ui/badge";
-import { Button, buttonVariants } from "@multica/ui/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@multica/ui/components/ui/dialog";
+import type { MemberWithUser } from "@multica/core/types";
+
+import { Button } from "@multica/ui/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -58,10 +41,6 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@multica/ui/components/ui/dropdown-menu";
-import {
-  MikaRuntimeChoice,
-  type MikaRuntimeSelection,
-} from "./mika-runtime-choice";
 import {
   CollectionCreateButton,
   CollectionNoMatches,
@@ -81,13 +60,8 @@ import { cn } from "@multica/ui/lib/utils";
 import {
   AppLink,
   useIntentNavigate,
-  useNavigation,
 } from "../../navigation";
 import { useRestoredScrollRef } from "../../platform/scroll-restoration";
-import { getMikaOnboarding, pickContentLang } from "../../onboarding/templates";
-import { qoderOptions } from "@multica/core/runtimes/qoder";
-import { QODER_RUNTIME_LOCATOR } from "./qoder-detail-page";
-import { RemoteRuntimeDialog } from "./remote-runtime-dialog";
 import { ConnectRemoteDialog } from "./connect-remote-dialog";
 import { ProviderLogo } from "./provider-logo";
 import { RuntimeList, buildWorkloadIndex } from "./runtime-list";
@@ -123,15 +97,10 @@ export interface RuntimesPageProps {
 type StatusFilter = "all" | "online" | "offline";
 const STATUS_FILTERS: StatusFilter[] = ["all", "online", "offline"];
 
-const COMING_SOON_SERVICES = [
-  { provider: "cursor", name: "Cursor Cloud Agents", vendor: "Cursor" },
-  { provider: "claude", name: "Claude Managed Agents", vendor: "Anthropic" },
-];
 
 type RuntimeRow =
   | { kind: "machine"; id: string; machine: RuntimeMachine; agentCount: number }
-  | { kind: "qoder"; id: string; connection: QoderConnection; agentCount: number }
-  | { kind: "coming-soon"; id: string; provider: string; name: string; vendor: string }
+
   | {
       kind: "action";
       id: string;
@@ -141,7 +110,6 @@ type RuntimeRow =
       action: ReactNode;
     };
 
-type QoderStatus = "stopped" | "online" | "error" | "offline" | "starting";
 
 function useNowTick(intervalMs = 30_000): number {
   const [now, setNow] = useState(() => Date.now());
@@ -152,29 +120,6 @@ function useNowTick(intervalMs = 30_000): number {
   return now;
 }
 
-function qoderIsOnline(connection: QoderConnection): boolean {
-  return (
-    connection.configured &&
-    connection.enabled &&
-    connection.status === "online"
-  );
-}
-
-function qoderStatus(connection: QoderConnection): QoderStatus {
-  if (!connection.enabled) return "stopped";
-  if (connection.status === "online") return "online";
-  if (connection.status === "error") return "error";
-  if (connection.status === "offline") return "offline";
-  return "starting";
-}
-
-const QODER_DOT: Record<QoderStatus, string> = {
-  online: "bg-success",
-  error: "bg-destructive",
-  starting: "bg-warning",
-  offline: "bg-muted-foreground/40",
-  stopped: "bg-muted-foreground/40",
-};
 
 export function RuntimesPage({
   localDaemonId,
@@ -187,9 +132,6 @@ export function RuntimesPage({
   const currentUserId = useAuthStore((state) => state.user?.id);
   const wsId = useWorkspaceId();
   const paths = useWorkspacePaths();
-  const { data: qoderConnection, isLoading: qoderLoading } = useQuery(qoderOptions(wsId));
-  const navigation = useNavigation();
-  const [qoderDialogOpen, setQoderDialogOpen] = useState(false);
   const [showConnectDialog, setShowConnectDialog] = useState(false);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const restoreScrollRef = useRestoredScrollRef("runtimes");
@@ -200,18 +142,11 @@ export function RuntimesPage({
   const { data: runtimeProfiles = [], isLoading: profilesLoading } = useQuery(
     runtimeProfileListOptions(wsId),
   );
-  const { data: agents = [], isLoading: agentsLoading } = useQuery(
+  const { data: agents = [] } = useQuery(
     agentListOptions(wsId),
   );
   const { data: members = [] } = useQuery(memberListOptions(wsId));
   const { data: snapshot = [] } = useQuery(agentTaskSnapshotOptions(wsId));
-  // The Mika entrypoint is per member, not per workspace: the agent alone does
-  // not say whether *this* member's conversation was ever opened and kicked
-  // off. See memberNeedsMikaSetup.
-  const { data: chatSessions = [], isLoading: chatSessionsLoading } = useQuery(
-    chatSessionsOptions(wsId),
-  );
-
   const workloadIndex = useMemo(
     () => buildWorkloadIndex(agents, snapshot),
     [agents, snapshot],
@@ -262,11 +197,6 @@ export function RuntimesPage({
   const listLoading = isAuthLoading || runtimesLoading || profilesLoading;
 
   const isDesktop = hasLocalMachine === true;
-  const qoder = qoderConnection ?? null;
-  const qoderHref = paths.runtimeDetail(QODER_RUNTIME_LOCATOR);
-  // Qoder's runtime registers like a machine, but it is listed once, as a
-  // cloud service — never as a machine, even when this server cannot run
-  // Qoder and the cloud row is hidden.
   const machineList = machines.filter(
     (machine) =>
       !(
@@ -274,14 +204,6 @@ export function RuntimesPage({
         machine.runtimes.every((runtime) => runtime.provider === "qoder_cloud")
       ),
   );
-  const qoderAgentCount = agents.filter(
-    (agent) =>
-      !agent.archived_at &&
-      runtimes.some(
-        (runtime) =>
-          runtime.id === agent.runtime_id && runtime.provider === "qoder_cloud",
-      ),
-  ).length;
   const localMachine = machineList.find((machine) => machine.isCurrent);
 
   const filtering = statusFilter !== "all";
@@ -291,34 +213,18 @@ export function RuntimesPage({
   const visibleMachines = machineList.filter((machine) =>
     matchesStatus(machine.health === "online"),
   );
-  const qoderConfigured = qoder?.configured === true;
-  const showQoderRow =
-    qoder !== null &&
-    (statusFilter === "all" ||
-      (qoderConfigured && matchesStatus(qoderIsOnline(qoder))));
-  const visibleComingSoon = statusFilter === "all" ? COMING_SOON_SERVICES : [];
-  const showThisComputerRow =
-    !filtering && !isDesktop && machineList.length === 0;
+
   const showAddMachineRow = !filtering && machineList.length === 0;
   const showIntro =
     !listLoading &&
-    !qoderLoading &&
     !filtering &&
     !isDesktop &&
     machineList.length === 0 &&
-    !qoderConfigured &&
     orphanProfileRuntimes.length === 0;
-  const nothingMatches =
-    filtering &&
-    visibleMachines.length === 0 &&
-    !showQoderRow &&
-    visibleComingSoon.length === 0;
+  const nothingMatches = filtering && visibleMachines.length === 0;
 
-  const configuredCloudCount = qoderConfigured ? 1 : 0;
-  const totalCount = machineList.length + configuredCloudCount;
-  const onlineCount =
-    machineList.filter((machine) => machine.health === "online").length +
-    (qoder && qoderIsOnline(qoder) ? 1 : 0);
+  const totalCount = machineList.length;
+  const onlineCount = machineList.filter((machine) => machine.health === "online").length;
   const statusCounts: Record<StatusFilter, number> = {
     all: totalCount,
     online: onlineCount,
@@ -331,14 +237,10 @@ export function RuntimesPage({
     offline: t(($) => $.page.filters.offline),
   };
 
-  const openQoder = () =>
-    qoderConfigured ? navigation.push(qoderHref) : setQoderDialogOpen(true);
   const addMenuProps = {
     isDesktop,
     localMachineName: localMachineName ?? localMachine?.title ?? null,
-    qoder,
     onAddMachine: () => setShowConnectDialog(true),
-    onQoder: openQoder,
   };
 
   const columns = useMemo<CollectionColumn<RuntimeRow>[]>(
@@ -351,7 +253,6 @@ export function RuntimesPage({
             row={row}
             currentUserId={currentUserId ?? null}
             members={members}
-            onConnectQoder={() => setQoderDialogOpen(true)}
           />
         ),
       },
@@ -362,8 +263,6 @@ export function RuntimesPage({
         cell: (row) =>
           row.kind === "machine" ? (
             <ProviderIconStack providers={row.machine.providerNames} />
-          ) : row.kind === "qoder" ? (
-            <CollectionEmptyValue />
           ) : null,
       },
       {
@@ -373,11 +272,7 @@ export function RuntimesPage({
         align: "end",
         className: "tabular-nums",
         cell: (row) =>
-          row.kind === "machine" || (row.kind === "qoder" && row.connection.configured)
-            ? row.agentCount
-            : row.kind === "qoder"
-              ? <CollectionEmptyValue />
-              : null,
+          row.kind === "machine" ? row.agentCount : null,
       },
       {
         key: "workload",
@@ -405,26 +300,6 @@ export function RuntimesPage({
       0,
     ),
   }));
-  if (showThisComputerRow) {
-    machineRows.push({
-      kind: "action",
-      id: "action:this-computer",
-      icon: Laptop,
-      title: t(($) => $.page.rows.this_computer_title),
-      description: t(($) => $.page.rows.this_computer_hint),
-      action: (
-        <a
-          href="/download"
-          target="_blank"
-          rel="noreferrer"
-          className={buttonVariants({ variant: "outline", size: "xs" })}
-        >
-          <Download aria-hidden="true" className="size-3.5" />
-          {t(($) => $.page.rows.download_desktop)}
-        </a>
-      ),
-    });
-  }
   if (showAddMachineRow) {
     machineRows.push({
       kind: "action",
@@ -439,18 +314,7 @@ export function RuntimesPage({
       ),
     });
   }
-  const cloudRows: RuntimeRow[] = [];
-  if (showQoderRow && qoder) {
-    cloudRows.push({
-      kind: "qoder",
-      id: "qoder",
-      connection: qoder,
-      agentCount: qoderAgentCount,
-    });
-  }
-  for (const service of visibleComingSoon) {
-    cloudRows.push({ kind: "coming-soon", id: `soon:${service.provider}`, ...service });
-  }
+
   const groups: CollectionGroup<RuntimeRow>[] = nothingMatches
     ? []
     : [
@@ -460,18 +324,11 @@ export function RuntimesPage({
           count: machineList.length,
           rows: machineRows,
         },
-        {
-          key: "cloud",
-          label: t(($) => $.page.groups.cloud.title),
-          count: configuredCloudCount,
-          rows: cloudRows,
-        },
+
       ];
   const rowHref = (row: RuntimeRow) =>
     row.kind === "machine"
       ? paths.runtimeDetail(row.machine.id)
-      : row.kind === "qoder" && row.connection.configured
-        ? qoderHref
         : null;
 
   return (
@@ -524,16 +381,13 @@ export function RuntimesPage({
             getRowId={(row) => row.id}
             getRowHref={rowHref}
             rowMenu={(row) =>
-              row.kind === "machine" ||
-              (row.kind === "qoder" && row.connection.configured) ? (
+                row.kind === "machine" ? (
                 <RuntimeRowMenu row={row} />
               ) : null
             }
             getRowTitle={(row) =>
               row.kind === "machine"
                 ? row.machine.title
-                : row.kind === "qoder"
-                  ? t(($) => $.qoder.cloud_title)
                   : undefined
             }
             empty={
@@ -545,19 +399,6 @@ export function RuntimesPage({
             }
           />
           <div className="flex flex-col gap-6 px-6 pt-6 pb-16 empty:hidden">
-            {!agentsLoading &&
-              !chatSessionsLoading &&
-              memberNeedsMikaSetup(agents, chatSessions) &&
-              runtimes.some((runtime) => runtime.provider !== "qoder_cloud") && (
-                <MikaSetupCard
-                  workspaceId={wsId}
-                  runtimes={runtimes.filter(
-                    (runtime) => runtime.provider !== "qoder_cloud",
-                  )}
-                  runtimesLoading={runtimesLoading}
-                  currentUserId={currentUserId ?? null}
-                />
-              )}
             {orphanProfileRuntimes.length > 0 && (
               <OrphanRuntimeProfiles
                 runtimes={orphanProfileRuntimes}
@@ -568,9 +409,6 @@ export function RuntimesPage({
         </div>
       )}
 
-      {qoderDialogOpen && (
-        <RemoteRuntimeDialog onClose={() => setQoderDialogOpen(false)} />
-      )}
       {showConnectDialog && (
         <ConnectRemoteDialog onClose={() => setShowConnectDialog(false)} />
       )}
@@ -581,17 +419,13 @@ export function RuntimesPage({
 function AddRuntimeMenu({
   isDesktop,
   localMachineName,
-  qoder,
   onAddMachine,
-  onQoder,
   trigger,
   align = "end",
 }: {
   isDesktop: boolean;
   localMachineName: string | null;
-  qoder: QoderConnection | null;
   onAddMachine: () => void;
-  onQoder: () => void;
   trigger?: ReactElement;
   align?: "start" | "end";
 }) {
@@ -604,7 +438,7 @@ function AddRuntimeMenu({
       <DropdownMenuContent align={align} className="w-80">
         <DropdownMenuGroup>
           <DropdownMenuLabel>{t(($) => $.page.add_menu.machines)}</DropdownMenuLabel>
-          {isDesktop ? (
+          {isDesktop && (
             <AddMenuItem
               icon={<Laptop className="size-4 text-muted-foreground" />}
               title={t(($) => $.page.add_menu.this_computer)}
@@ -618,13 +452,6 @@ function AddRuntimeMenu({
               trailing={<Check className="size-4 text-muted-foreground" />}
               disabled
             />
-          ) : (
-            <AddMenuItem
-              icon={<Laptop className="size-4 text-muted-foreground" />}
-              title={t(($) => $.page.add_menu.this_computer)}
-              description={t(($) => $.page.add_menu.this_computer_download)}
-              render={<a href="/download" target="_blank" rel="noreferrer" />}
-            />
           )}
           <AddMenuItem
             icon={<SquareTerminal className="size-4 text-muted-foreground" />}
@@ -633,43 +460,7 @@ function AddRuntimeMenu({
             onClick={onAddMachine}
           />
         </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>{t(($) => $.page.add_menu.cloud_services)}</DropdownMenuLabel>
-          {qoder && (
-            <AddMenuItem
-              icon={<ProviderLogo provider="qoder_cloud" className="size-4" />}
-              title={t(($) => $.qoder.cloud_title)}
-              description={
-                qoder.configured
-                  ? t(($) => $.page.add_menu.qoder_manage_hint)
-                  : t(($) => $.page.rows.provided_by, { vendor: "Qoder" })
-              }
-              trailing={
-                qoder.configured ? (
-                  <Check className="size-4 text-muted-foreground" />
-                ) : undefined
-              }
-              onClick={onQoder}
-            />
-          )}
-          {COMING_SOON_SERVICES.map((service) => (
-            <AddMenuItem
-              key={service.provider}
-              icon={<ProviderLogo provider={service.provider} className="size-4" />}
-              title={service.name}
-              description={t(($) => $.page.rows.provided_by, {
-                vendor: service.vendor,
-              })}
-              trailing={
-                <Badge variant="secondary" className="shrink-0">
-                  {t(($) => $.page.groups.cloud.coming_soon)}
-                </Badge>
-              }
-              disabled
-            />
-          ))}
-        </DropdownMenuGroup>
+
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -709,12 +500,10 @@ function RuntimeNameCell({
   row,
   currentUserId,
   members,
-  onConnectQoder,
 }: {
   row: RuntimeRow;
   currentUserId: string | null;
   members: MemberWithUser[];
-  onConnectQoder: () => void;
 }) {
   const { t } = useT("runtimes");
   switch (row.kind) {
@@ -744,41 +533,7 @@ function RuntimeNameCell({
         />
       );
     }
-    case "qoder": {
-      const { connection } = row;
-      const byQoder = t(($) => $.page.rows.provided_by, { vendor: "Qoder" });
-      const error =
-        connection.configured &&
-        qoderStatus(connection) === "error" &&
-        connection.lastError;
-      return (
-        <CollectionNameCell
-          icon={<ProviderLogo provider="qoder_cloud" className="size-4 shrink-0" />}
-          title={t(($) => $.qoder.cloud_title)}
-          description={error || byQoder}
-          trailing={
-            connection.configured ? undefined : (
-              <Button variant="outline" size="xs" onClick={onConnectQoder}>
-                {t(($) => $.page.rows.connect)}
-              </Button>
-            )
-          }
-        />
-      );
-    }
-    case "coming-soon":
-      return (
-        <CollectionNameCell
-          icon={
-            <span className="shrink-0 opacity-60">
-              <ProviderLogo provider={row.provider} className="size-4" />
-            </span>
-          }
-          title={row.name}
-          description={t(($) => $.page.rows.provided_by, { vendor: row.vendor })}
-          muted
-        />
-      );
+
     case "action": {
       const Icon = row.icon;
       return (
@@ -803,30 +558,12 @@ function RuntimeNameCell({
 function RuntimeRowMenu({
   row,
 }: {
-  row: Extract<RuntimeRow, { kind: "machine" | "qoder" }>;
+  row: Extract<RuntimeRow, { kind: "machine" }>;
 }) {
   const { t } = useT("runtimes");
   const { t: tCommon } = useT("common");
   const paths = useWorkspacePaths();
   const intentNavigate = useIntentNavigate();
-  if (row.kind === "qoder") {
-    return (
-      <CollectionRowMenu label={t(($) => $.list.row_actions_aria)}>
-        <DropdownMenuItem
-          onClick={() =>
-            intentNavigate(
-              paths.runtimeDetail(QODER_RUNTIME_LOCATOR),
-              "foreground-tab",
-              t(($) => $.qoder.cloud_title),
-            )
-          }
-        >
-          <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
-          {tCommon(($) => $.navigation.open_in_new_tab)}
-        </DropdownMenuItem>
-      </CollectionRowMenu>
-    );
-  }
   const { machine } = row;
   // Pending custom runtimes have no settings page yet.
   const runtimes = machine.runtimes.filter(
@@ -887,13 +624,6 @@ function RuntimeWorkloadCell({ row }: { row: RuntimeRow }) {
       <CollectionEmptyValue />
     );
   }
-  if (row.kind === "qoder") {
-    return row.connection.configured && qoderStatus(row.connection) === "online" ? (
-      <WorkloadText running={row.connection.activeRuns} queued={row.connection.queuedRuns} />
-    ) : (
-      <CollectionEmptyValue />
-    );
-  }
   return null;
 }
 
@@ -929,160 +659,10 @@ function RuntimeStatusCell({
         </>
       );
     }
-    case "qoder": {
-      if (!row.connection.configured) {
-        return (
-          <Badge variant="secondary" className="bg-warning/10 text-warning">
-            {t(($) => $.page.rows.not_connected)}
-          </Badge>
-        );
-      }
-      const status = qoderStatus(row.connection);
-      return (
-        <>
-          <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", QODER_DOT[status])} />
-          <span
-            className={cn(
-              "truncate",
-              status === "online" && "text-foreground",
-              status === "error" && "text-destructive",
-            )}
-          >
-            {t(($) => $.qoder[status])}
-          </span>
-        </>
-      );
-    }
-    case "coming-soon":
-      return <Badge variant="secondary">{t(($) => $.page.groups.cloud.coming_soon)}</Badge>;
+
     case "action":
       return null;
   }
-}
-
-/**
- * Entry point for creating Mika once a runtime exists.
- *
- * The action opens a picker rather than provisioning straight away. It used to
- * take `runtimes.find(online) ?? runtimes[0]` and create Mika on it silently —
- * but one machine commonly exposes every agent CLI it has installed (nine, on
- * the box this was reported from), so "the first online one" is arbitrary and
- * could well be a CLI the member never intended to run their Chief of Staff
- * on. Onboarding already makes this an explicit choice; this is the same
- * decision reached from a different entry point, so it asks the same way and
- * reuses the same two controls.
- */
-function MikaSetupCard({
-  workspaceId,
-  runtimes,
-  runtimesLoading,
-  currentUserId,
-}: {
-  workspaceId: string;
-  runtimes: AgentRuntime[];
-  runtimesLoading?: boolean;
-  currentUserId: string | null;
-}) {
-  const { t, i18n } = useT("runtimes");
-  const navigation = useNavigation();
-  const paths = useWorkspacePaths();
-  const wsSlug = useRequiredWorkspaceSlug();
-  const bootstrapMika = useBootstrapMika(workspaceId);
-
-  const [open, setOpen] = useState(false);
-  // Seeded with the old heuristic so the dialog opens on a sensible default;
-  // the point is that it is now visible and changeable, not that it is unset.
-  const defaultRuntimeId =
-    runtimes.find((runtime) => runtime.status === "online")?.id ??
-    runtimes[0]?.id ??
-    "";
-  const [choice, setChoice] = useState<MikaRuntimeSelection | null>(null);
-
-  const value: MikaRuntimeSelection = choice ?? {
-    runtimeId: defaultRuntimeId,
-    model: "",
-  };
-  const runtimeId = value.runtimeId;
-
-  const handleStart = async () => {
-    if (!runtimeId || bootstrapMika.isPending) return;
-    const lang = pickContentLang(i18n.language);
-    try {
-      const result = await bootstrapMika.mutateAsync({
-        workspaceSlug: wsSlug,
-        runtimeId,
-        model: value.model || undefined,
-        ...getMikaOnboarding(lang),
-      });
-      setOpen(false);
-      navigation.push(paths.chatSession(result.chatSession.id));
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : t(($) => $.mika_setup.failed),
-      );
-    }
-  };
-
-  return (
-    <>
-      <div className="flex flex-col gap-4 rounded-xl border bg-card p-5 sm:flex-row sm:items-center">
-        <span
-          role="img"
-          aria-label={t(($) => $.mika_setup.title)}
-          className="flex size-10 shrink-0 select-none items-center justify-center rounded-full bg-muted text-title-lg leading-none"
-        >
-          {MIKA_PLACEHOLDER_EMOJI}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h2 className="text-body font-semibold">
-            {t(($) => $.mika_setup.title)}
-          </h2>
-          <p className="mt-1 text-body leading-relaxed text-muted-foreground">
-            {t(($) => $.mika_setup.description)}
-          </p>
-        </div>
-        <Button className="shrink-0" onClick={() => setOpen(true)}>
-          {t(($) => $.mika_setup.action)}
-        </Button>
-      </div>
-
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className="sm:max-w-[480px]">
-          <DialogHeader>
-            <DialogTitle>{t(($) => $.mika_setup.dialog_title)}</DialogTitle>
-          </DialogHeader>
-
-          <MikaRuntimeChoice
-            runtimes={runtimes}
-            runtimesLoading={runtimesLoading}
-            currentUserId={currentUserId}
-            value={value}
-            onChange={setChoice}
-            disabled={bootstrapMika.isPending}
-          />
-
-          <DialogFooter>
-            <Button
-              variant="ghost"
-              onClick={() => setOpen(false)}
-              disabled={bootstrapMika.isPending}
-            >
-              {t(($) => $.mika_setup.cancel)}
-            </Button>
-            <Button
-              onClick={handleStart}
-              disabled={!runtimeId || bootstrapMika.isPending}
-            >
-              {bootstrapMika.isPending && (
-                <Loader2 aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />
-              )}
-              {t(($) => $.mika_setup.action)}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
-  );
 }
 
 function OrphanRuntimeProfiles({

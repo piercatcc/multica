@@ -13,10 +13,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentconfig"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -484,8 +482,7 @@ type UpdateAgentRuntimeRequest struct {
 	// request, which admins may also send.
 	Visibility *string `json:"visibility,omitempty"`
 	// SharedWith replaces explicit workspace user grants while visibility is private.
-	SharedWith    *[]string `json:"shared_with,omitempty"`
-	sharedWithIDs []pgtype.UUID
+	SharedWith *[]string `json:"shared_with,omitempty"`
 	// CustomName sets or clears a user-facing display override (MUL-4217).
 	// An empty / whitespace-only string clears it (revert to the
 	// daemon-proposed name). Owner / workspace admin only.
@@ -523,11 +520,7 @@ func parseRuntimeMaxConcurrentTasks(raw json.RawMessage) (pgtype.Int4, error) {
 // keeping the picker rows and machine headers from overflowing.
 const maxRuntimeCustomNameLen = 100
 
-// UpdateAgentRuntime handles PATCH /api/runtimes/:id. Currently visibility
-// is editable; the request shape is open-ended so future fields (display
-// name, description) can be added without a route change.
-// Workspace-membership-checked; write access is gated by canEditRuntime, and
-// `visibility` carries the narrower owner-only gate on top (MUL-6126).
+// UpdateAgentRuntime edits a runtime without changing ownership or access.
 func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	runtimeID := chi.URLParam(r, "runtimeId")
 	rt, member, ok := h.loadRuntimeForRequest(w, r, obsmetrics.RuntimeLookupSourceRuntimeAPI, runtimeID)
@@ -546,17 +539,8 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.SharedWith != nil {
-		req.sharedWithIDs, ok = parseRuntimeSharedWith(w, *req.SharedWith)
-		if !ok {
-			return
-		}
-	}
-
-	// Validate every field before any mutation so a bad value in one field
-	// can't leave a partially-applied PATCH.
-	if req.Visibility != nil && *req.Visibility != "private" && *req.Visibility != "public" {
-		writeError(w, http.StatusBadRequest, "visibility must be 'private' or 'public'")
+	if req.SharedWith != nil || req.Visibility != nil {
+		writeError(w, http.StatusForbidden, "sharing settings are not supported")
 		return
 	}
 	if req.CustomName != nil {
@@ -575,41 +559,6 @@ func (h *Handler) UpdateAgentRuntime(w http.ResponseWriter, r *http.Request) {
 	}
 
 	changed := false
-
-	if req.Visibility != nil || req.SharedWith != nil {
-		// Read the paid feature before the runtime row is locked; the addition
-		// itself is decided against the locked row.
-		var sharing paidFeature
-		if runtimeShareRequestMayAdd(req) {
-			sharing = h.paidFeature(r.Context(), rt.WorkspaceID, entitlement.FeatureRuntimeMemberSharing)
-		}
-		updated, plan, didChange, admission, err := h.updateRuntimeAccessIfNoDependencies(r.Context(), rt, member, h.requestIsUser(r, member.UserID), req, sharing)
-		if err != nil {
-			if writeRuntimeRevocationBusy(w, err) {
-				return
-			}
-			if errors.Is(err, errRuntimeFeatureLocked) {
-				writeFeatureLocked(w, entitlement.FeatureRuntimeMemberSharing)
-			} else if errors.Is(err, errRuntimeOwnerChanged) {
-				writeError(w, http.StatusForbidden, "only the runtime owner can change its visibility")
-			} else if errors.Is(err, errRuntimeManagedByConnection) {
-				writeJSON(w, http.StatusConflict, map[string]any{"error": "the Qoder runtime is always shared with the workspace", "code": "runtime_managed_by_connection"})
-			} else if errors.Is(err, errInvalidRuntimeShare) {
-				writeError(w, http.StatusBadRequest, err.Error())
-			} else {
-				slog.Error("update runtime access failed", "error", err, "runtime_id", runtimeID)
-				writeError(w, http.StatusInternalServerError, "failed to update runtime access")
-			}
-			return
-		}
-		if plan.hasDependencies() {
-			writeJSON(w, http.StatusConflict, h.runtimeWorkspaceAccessRevocationResponse(plan, "runtime_has_nonowner_dependents"))
-			return
-		}
-		admission.admitted(r.Context())
-		rt = updated
-		changed = didChange
-	}
 
 	if req.CustomName != nil {
 		// An empty / whitespace-only name clears the override (NULL), so the
@@ -747,147 +696,6 @@ func (h *Handler) getAgentRuntimes(ctx context.Context, source string, ids []pgt
 // shared readiness helper instead of reading the row themselves.
 func (h *Handler) runtimeLookup(source string) service.RuntimeLookup {
 	return service.RuntimeLookup{Queries: h.Queries, Metrics: h.Metrics, Source: source}
-}
-
-// runtimeWorkspaceAccessRevocationPlan is the owner-visible snapshot of work
-// that an access restriction must revoke. It intentionally excludes
-// the runtime owner's agents. Hidden Builder agents owned by teammates also
-// represent work borrowing the owner's machine and must lose access.
-type runtimeWorkspaceAccessRevocationPlan struct {
-	Agents []db.Agent
-	Tasks  []db.AgentTaskQueue
-}
-
-var errRuntimeOwnerChanged = errors.New("runtime owner changed during request")
-
-func writeRuntimeRevocationBusy(w http.ResponseWriter, err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "55P03" {
-		return false
-	}
-	writeJSON(w, http.StatusConflict, map[string]any{
-		"code":  "runtime_access_revocation_busy",
-		"error": "runtime work is changing; retry to review the current plan.",
-	})
-	return true
-}
-
-func (p runtimeWorkspaceAccessRevocationPlan) hasDependencies() bool {
-	return len(p.Agents) > 0 || len(p.Tasks) > 0
-}
-
-// updateRuntimeAccessIfNoDependencies applies grants without disrupting work.
-// Binding writers take the same runtime lock and recheck access.
-//
-// A non-empty plan is deliberately returned without committing. The caller
-// turns it into the same confirmation response used by the disruptive path;
-// the confirmed endpoint will take a fresh locked snapshot before revoking.
-//
-// sharing is runtime_member_sharing read before the lock. An addition is
-// decided against the locked row, after the owner check; an admitted one is
-// returned for the caller to record once committed. actsAsMember is whether
-// the request acts as member alone (requestIsUser); an agent run another
-// person triggered never changes its runtime owner's consent.
-func (h *Handler) updateRuntimeAccessIfNoDependencies(ctx context.Context, rt db.AgentRuntime, member db.Member, actsAsMember bool, req UpdateAgentRuntimeRequest, sharing paidFeature) (db.AgentRuntime, runtimeWorkspaceAccessRevocationPlan, bool, featureAdmission, error) {
-	tx, err := h.TxStarter.Begin(ctx)
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("begin transaction: %w", err)
-	}
-	defer tx.Rollback(ctx)
-	qtx := h.Queries.WithTx(tx)
-
-	lockedRuntime, err := qtx.LockAgentRuntimeForAccessChange(ctx, rt.ID)
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("lock runtime: %w", err)
-	}
-	next, err := resolveRuntimeAccess(ctx, qtx, lockedRuntime, req)
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, err
-	}
-	if sameRuntimeAccess(lockedRuntime, next) {
-		return lockedRuntime, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, nil
-	}
-	if !actsAsMember || !lockedRuntime.OwnerID.Valid || lockedRuntime.OwnerID != member.UserID {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, errRuntimeOwnerChanged
-	}
-	managed, err := h.qoderManagesRuntime(ctx, lockedRuntime)
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, err
-	}
-	if managed {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, errRuntimeManagedByConnection
-	}
-	var admission featureAdmission
-	if runtimeMemberSharingAdds(lockedRuntime, next) {
-		var ok bool
-		if admission, ok = sharing.addition(ctx, runtimeSharingOpAddMembers); !ok {
-			return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, errRuntimeFeatureLocked
-		}
-	}
-
-	if runtimeAccessNarrows(lockedRuntime, next) {
-		agents, err := qtx.ListNonOwnerAgentsByRuntime(ctx, db.ListNonOwnerAgentsByRuntimeParams{
-			RuntimeID:      lockedRuntime.ID,
-			RuntimeOwnerID: lockedRuntime.OwnerID,
-			SharedWith:     next.SharedWith,
-		})
-		if err != nil {
-			return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("list non-owner agents: %w", err)
-		}
-		tasks, err := qtx.ListNonOwnerActiveTasksByRuntime(ctx, db.ListNonOwnerActiveTasksByRuntimeParams{
-			RuntimeID:      lockedRuntime.ID,
-			RuntimeOwnerID: lockedRuntime.OwnerID,
-			SharedWith:     next.SharedWith,
-		})
-		if err != nil {
-			return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("list non-owner tasks: %w", err)
-		}
-		plan := runtimeWorkspaceAccessRevocationPlan{Agents: agents, Tasks: tasks}
-		if plan.hasDependencies() {
-			return lockedRuntime, plan, false, featureAdmission{}, nil
-		}
-	}
-
-	updated, err := qtx.UpdateAgentRuntimeVisibility(ctx, db.UpdateAgentRuntimeVisibilityParams{
-		ID:         lockedRuntime.ID,
-		Visibility: next.Visibility,
-		SharedWith: next.SharedWith,
-	})
-	if err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("update runtime visibility: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return db.AgentRuntime{}, runtimeWorkspaceAccessRevocationPlan{}, false, featureAdmission{}, fmt.Errorf("commit transaction: %w", err)
-	}
-	return updated, runtimeWorkspaceAccessRevocationPlan{}, true, admission, nil
-}
-
-// runtimeWorkspaceAccessRevocationResponse is returned for both the initial
-// confirmation requirement and a stale confirmation plan. Task IDs are not
-// rendered by the UI, but carrying the precise set lets the confirmed request
-// fail closed if a dispatcher adds, finishes, or claims work while the dialog
-// is open.
-func (h *Handler) runtimeWorkspaceAccessRevocationResponse(plan runtimeWorkspaceAccessRevocationPlan, code string) map[string]any {
-	// Runtime ownership does not grant access to a teammate's private agent
-	// configuration. Only expose the identity needed to review the impact.
-	type affectedAgent struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}
-	agents := make([]affectedAgent, len(plan.Agents))
-	for i, agent := range plan.Agents {
-		agents[i] = affectedAgent{ID: uuidToString(agent.ID), Name: agent.Name}
-	}
-	taskIDs := make([]string, len(plan.Tasks))
-	for i, task := range plan.Tasks {
-		taskIDs[i] = uuidToString(task.ID)
-	}
-	return map[string]any{
-		"error":           "restricting runtime access will unbind affected agents, cancel their active runs, and pause their active autopilots; review and confirm first.",
-		"code":            code,
-		"nonowner_agents": agents,
-		"active_task_ids": taskIDs,
-	}
 }
 
 // loadRuntimeForRequest parses runtimeID and delegates to
@@ -1167,175 +975,6 @@ func (h *Handler) canUseRuntimeForAgent(r *http.Request, member db.Member, rt db
 	return true
 }
 
-// canSetRuntimeVisibility reports whether a member may flip this runtime
-// between `private`, selected members, and `public`. Deliberately narrower than
-// canEditRuntime: visibility is the owner's consent to lend their machine to
-// the workspace, so an admin who could flip it would still hold the override
-// canUseRuntimeForAgent removed. Admins keep canEditRuntime for the
-// organisational actions — rename, delete — that do not hand anyone else's
-// credentials out.
-func (h *Handler) canSetRuntimeVisibility(r *http.Request, member db.Member, rt db.AgentRuntime) bool {
-	return rt.OwnerID.Valid && rt.OwnerID == member.UserID && h.requestIsUser(r, rt.OwnerID)
-}
-
-type revokeRuntimeWorkspaceAccessRequest struct {
-	ExpectedNonownerAgentIDs []string `json:"expected_nonowner_agent_ids"`
-	ExpectedTaskIDs          []string `json:"expected_task_ids"`
-	SharedWith               []string `json:"shared_with"`
-}
-
-// RevokeRuntimeWorkspaceAccess confirms a restriction to private or selected
-// members. Omitted shared_with preserves the old owner-only request contract. The normal PATCH endpoint remains a direct
-// update when no teammate is using the runtime; otherwise it returns a
-// structured 409 and this endpoint applies the reviewed plan atomically.
-//
-// Server-side cancellation is authoritative even while the daemon is offline.
-// A connected daemon observes its cancelled task through its existing polling
-// path; a disconnected machine cannot receive a stop signal until it returns,
-// but it cannot claim new work after the database transition commits.
-func (h *Handler) RevokeRuntimeWorkspaceAccess(w http.ResponseWriter, r *http.Request) {
-	runtimeID := chi.URLParam(r, "runtimeId")
-	runtimeUUID, ok := parseUUIDOrBadRequest(w, runtimeID, "runtime_id")
-	if !ok {
-		return
-	}
-
-	var req revokeRuntimeWorkspaceAccessRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
-	}
-	sharedWithIDs, ok := parseRuntimeSharedWith(w, req.SharedWith)
-	if !ok {
-		return
-	}
-
-	expectedAgents, ok := parseExpectedUUIDIDs(req.ExpectedNonownerAgentIDs)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "expected_nonowner_agent_ids must be a list of valid UUIDs")
-		return
-	}
-	expectedTasks, ok := parseExpectedUUIDIDs(req.ExpectedTaskIDs)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "expected_task_ids must be a list of valid UUIDs")
-		return
-	}
-
-	rt, member, ok := h.loadRuntimeByUUIDForRequest(w, r, obsmetrics.RuntimeLookupSourceRuntimeAPI, runtimeUUID)
-	if !ok {
-		return
-	}
-	wsID := uuidToString(rt.WorkspaceID)
-	if !h.canSetRuntimeVisibility(r, member, rt) {
-		writeError(w, http.StatusForbidden, "only the runtime owner can change its visibility")
-		return
-	}
-
-	// Read the paid feature before the runtime row is locked; the addition
-	// itself is decided against the locked row.
-	var sharing paidFeature
-	if len(sharedWithIDs) > 0 {
-		sharing = h.paidFeature(r.Context(), rt.WorkspaceID, entitlement.FeatureRuntimeMemberSharing)
-	}
-
-	tx, err := h.TxStarter.Begin(r.Context())
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to start transaction")
-		return
-	}
-	defer tx.Rollback(r.Context())
-	qtx := h.Queries.WithTx(tx)
-
-	// Bindings take the same access-change lock; claim and delivery revalidate
-	// authorization before executing work. Do not rely on FK checks for access.
-	lockedRuntime, err := qtx.LockAgentRuntimeForAccessChange(r.Context(), rt.ID)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to lock runtime")
-		return
-	}
-	if !h.canSetRuntimeVisibility(r, member, lockedRuntime) {
-		writeError(w, http.StatusForbidden, "only the runtime owner can change its visibility")
-		return
-	}
-	private := "private"
-	next, err := resolveRuntimeAccess(r.Context(), qtx, lockedRuntime, UpdateAgentRuntimeRequest{Visibility: &private, SharedWith: &req.SharedWith, sharedWithIDs: sharedWithIDs})
-	if err != nil {
-		if writeRuntimeRevocationBusy(w, err) {
-			return
-		}
-		if errors.Is(err, errInvalidRuntimeShare) {
-			writeError(w, http.StatusBadRequest, err.Error())
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to validate runtime access")
-		}
-		return
-	}
-	if h.refuseQoderManagedRuntime(w, r.Context(), lockedRuntime, "the Qoder runtime is always shared with the workspace") {
-		return
-	}
-	if sameRuntimeAccess(lockedRuntime, next) {
-		writeJSON(w, http.StatusConflict, map[string]any{
-			"error": "runtime access already matches; refresh before trying again.",
-			"code":  "runtime_access_revocation_not_required",
-		})
-		return
-	}
-	var admission featureAdmission
-	if runtimeMemberSharingAdds(lockedRuntime, next) {
-		if admission, ok = sharing.addition(r.Context(), runtimeSharingOpAddMembers); !ok {
-			writeFeatureLocked(w, entitlement.FeatureRuntimeMemberSharing)
-			return
-		}
-	}
-
-	plan, err := lockRuntimeRevocationPlan(r.Context(), qtx, next)
-	if err != nil {
-		if !writeRuntimeRevocationBusy(w, err) {
-			writeError(w, http.StatusInternalServerError, "failed to lock runtime dependencies")
-		}
-		return
-	}
-
-	if !agentSetMatches(plan.Agents, expectedAgents) || !taskSetMatches(plan.Tasks, expectedTasks) {
-		body := h.runtimeWorkspaceAccessRevocationResponse(plan, "runtime_access_revocation_plan_changed")
-		body["error"] = "the runtime access plan changed; please review and confirm again."
-		writeJSON(w, http.StatusConflict, body)
-		return
-	}
-
-	updated, result, readyChats, err := applyRuntimeAccessRevocation(r.Context(), qtx, next)
-	if err != nil {
-		slog.Error("revoke runtime access failed", "error", err, "runtime_id", runtimeID)
-		writeError(w, http.StatusInternalServerError, "failed to revoke runtime access")
-		return
-	}
-
-	if err := tx.Commit(r.Context()); err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to commit runtime privacy change")
-		return
-	}
-	admission.admitted(r.Context())
-
-	h.PublishRuntimeTeardown(r.Context(), result, wsID, "member", uuidToString(member.UserID), "update", true)
-	for _, taskID := range readyChats {
-		h.TaskService.FinalizeDeferredCancelledChat(r.Context(), taskID)
-	}
-	slog.Info("runtime made private and workspace access revoked",
-		"runtime_id", runtimeID,
-		"changed_by", uuidToString(member.UserID),
-		"agents_unbound", len(result.UnboundAgents),
-		"tasks_cancelled", len(result.CancelledTasks),
-		"autopilots_paused", len(result.PausedAutopilots),
-	)
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"runtime":           runtimeToResponse(updated),
-		"agents_unbound":    len(result.UnboundAgents),
-		"tasks_cancelled":   len(result.CancelledTasks),
-		"autopilots_paused": len(result.PausedAutopilots),
-	})
-}
-
 func (h *Handler) ListAgentRuntimes(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
 	userID, ok := requireUserID(w, r)
@@ -1451,7 +1090,8 @@ func (h *Handler) DeleteAgentRuntime(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "you can only delete your own runtimes")
 		return
 	}
-	if h.refuseQoderManagedRuntime(w, r.Context(), rt, "disconnect Qoder to remove its runtime") {
+	if rt.Provider == "qoder_cloud" {
+		writeError(w, http.StatusConflict, "retired runtime cannot be modified")
 		return
 	}
 	userID := uuidToString(member.UserID)
@@ -1733,7 +1373,8 @@ func (h *Handler) UnbindAgentsAndDeleteRuntime(w http.ResponseWriter, r *http.Re
 		writeError(w, http.StatusForbidden, "you can only delete your own runtimes")
 		return
 	}
-	if h.refuseQoderManagedRuntime(w, r.Context(), rt, "disconnect Qoder to remove its runtime") {
+	if rt.Provider == "qoder_cloud" {
+		writeError(w, http.StatusConflict, "retired runtime cannot be modified")
 		return
 	}
 	userID := uuidToString(member.UserID)
@@ -1896,18 +1537,6 @@ func agentSetMatches(current []db.Agent, expected map[string]struct{}) bool {
 	}
 	for _, a := range current {
 		if _, ok := expected[uuidToString(a.ID)]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func taskSetMatches(current []db.AgentTaskQueue, expected map[string]struct{}) bool {
-	if len(current) != len(expected) {
-		return false
-	}
-	for _, task := range current {
-		if _, ok := expected[uuidToString(task.ID)]; !ok {
 			return false
 		}
 	}

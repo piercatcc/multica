@@ -3,7 +3,7 @@
 import type { ReactNode } from "react";
 import { ChevronRight } from "@multica/ui/icons";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
-import { ComposioToolkitLogo } from "../../common/composio-toolkit-logo";
+import { AppLogo } from "../../common/app-logo";
 import { AppLink } from "../../navigation";
 
 const CARD_CLASS =
@@ -37,7 +37,7 @@ export function AppCard({
 }) {
   return (
     <li className={`${CARD_CLASS} transition-colors hover:bg-surface-hover`}>
-      <ComposioToolkitLogo slug={slug} name={name} fallbackLogo={logo} className="h-9 w-9 rounded-sm" />
+      <AppLogo slug={slug} name={name} logo={logo} className="h-9 w-9 rounded-sm" />
       <div className="min-w-0 flex-1">
         <AppLink
           href={href}

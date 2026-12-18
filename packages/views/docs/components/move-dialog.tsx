@@ -3,7 +3,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { BookOpen, Folder, Lock } from "@multica/ui/icons";
+import { BookOpen, Folder } from "@multica/ui/icons";
 import { Button } from "@multica/ui/components/ui/button";
 import {
   Dialog,
@@ -21,18 +21,12 @@ import {
   useMoveDocFolder,
 } from "@multica/core/docs";
 import { useWorkspaceId } from "@multica/core/hooks";
-import type { DocFolder, DocVisibility } from "@multica/core/types";
+import type { DocFolder } from "@multica/core/types";
 import { useT } from "../../i18n";
-import { useCanReclaimDoc } from "./use-can-delete-doc";
 
 export type MoveTarget =
   | { kind: "doc"; id: string; title: string }
   | { kind: "folder"; id: string; title: string };
-
-interface Destination {
-  folderId: string | null;
-  visibility: DocVisibility;
-}
 
 /** Folders in tree order with their depth, for a flat indented picker. */
 function flattenFolders(
@@ -59,10 +53,6 @@ function flattenFolders(
   return out;
 }
 
-function sameDestination(a: Destination, b: Destination): boolean {
-  return a.folderId === b.folderId && a.visibility === b.visibility;
-}
-
 export function MoveDialog({
   target,
   onOpenChange,
@@ -75,19 +65,9 @@ export function MoveDialog({
   const { data: tree } = useQuery(docTreeOptions(wsId));
   const moveDoc = useMoveDoc();
   const moveFolder = useMoveDocFolder();
-  const canReclaim = useCanReclaimDoc();
-  const [selected, setSelected] = useState<Destination | undefined>(undefined);
+  const [selected, setSelected] = useState<string | null>();
 
   const folders = useMemo(() => tree?.folders ?? [], [tree]);
-  const workspaceRows = useMemo(
-    () => flattenFolders(folders.filter((f) => f.visibility !== "private")),
-    [folders],
-  );
-  const privateRows = useMemo(
-    () => flattenFolders(folders.filter((f) => f.visibility === "private")),
-    [folders],
-  );
-
   const currentItem = useMemo(() => {
     if (!target || !tree) return null;
     return target.kind === "doc"
@@ -95,30 +75,21 @@ export function MoveDialog({
       : (tree.folders.find((f) => f.id === target.id) ?? null);
   }, [target, tree]);
 
-  const current: Destination = useMemo(() => {
-    if (!currentItem || !target) {
-      return { folderId: null, visibility: "workspace" };
-    }
-    const vis: DocVisibility =
-      currentItem.visibility === "private" ? "private" : "workspace";
-    const parentId =
-      target.kind === "doc"
-        ? (currentItem as { folderId: string | null }).folderId
-        : (currentItem as { parentId: string | null }).parentId;
-    return { folderId: parentId, visibility: vis };
-  }, [currentItem, target]);
+  const current = currentItem
+    ? ("folderId" in currentItem ? currentItem.folderId : currentItem.parentId)
+    : null;
+  const scope = currentItem?.visibility ?? "workspace";
+  const rows = useMemo(
+    () => flattenFolders(folders.filter((f) => (f.visibility ?? "workspace") === scope)),
+    [folders, scope],
+  );
 
-  const canMoveToPrivate =
-    current.visibility === "private" ||
-    (currentItem ? canReclaim(currentItem) : false);
-
-  const allowed = (dest: Destination) => {
+  const allowed = (dest: string | null) => {
     if (!target) return true;
-    if (dest.visibility === "private" && !canMoveToPrivate) return false;
     if (target.kind === "doc") return true;
     return (
-      dest.folderId !== target.id &&
-      canMoveFolder(folders, target.id, dest.folderId)
+      dest !== target.id &&
+      canMoveFolder(folders, target.id, dest)
     );
   };
 
@@ -127,9 +98,8 @@ export function MoveDialog({
     onOpenChange(false);
   };
 
-  const choice = selected ?? current;
-  const unchanged = selected === undefined || sameDestination(selected, current);
-  const visibilityChanges = choice.visibility !== current.visibility;
+  const choice = selected === undefined ? current : selected;
+  const unchanged = choice === current;
 
   const submit = () => {
     if (!target || unchanged) return close();
@@ -138,35 +108,32 @@ export function MoveDialog({
       toast.error(
         error instanceof Error && error.message ? error.message : moveFailedMessage,
       );
-    const visibility = visibilityChanges ? choice.visibility : undefined;
     const request =
       target.kind === "doc"
         ? moveDoc.mutateAsync({
             id: target.id,
-            folderId: choice.folderId,
-            visibility,
+            folderId: choice,
           })
         : moveFolder.mutateAsync({
             id: target.id,
-            parentId: choice.folderId,
-            visibility,
+            parentId: choice,
           });
     close();
     void request.catch(onError);
   };
 
   const option = (
-    dest: Destination,
+    dest: string | null,
     label: string,
     icon: React.ReactNode,
     depth = 0,
   ) => {
     const disabled = !allowed(dest);
-    const isCurrent = sameDestination(dest, current);
-    const isSelected = sameDestination(dest, choice);
+    const isCurrent = dest === current;
+    const isSelected = dest === choice;
     return (
       <button
-        key={`${dest.visibility}:${dest.folderId ?? "root"}`}
+        key={dest ?? "root"}
         type="button"
         role="option"
         aria-selected={isSelected}
@@ -191,12 +158,6 @@ export function MoveDialog({
     );
   };
 
-  const confirmLabel = !visibilityChanges
-    ? t(($) => $.move.confirm)
-    : choice.visibility === "workspace"
-      ? t(($) => $.move.confirm_publish)
-      : t(($) => $.move.confirm_private);
-
   return (
     <Dialog
       open={!!target}
@@ -213,52 +174,16 @@ export function MoveDialog({
           aria-label={t(($) => $.move.destination)}
           className="max-h-80 min-w-0 overflow-y-auto"
         >
-          <p className="px-2 pt-1 pb-1 text-caption font-medium text-muted-foreground">
-            {t(($) => $.tree.section_workspace)}
-          </p>
-          {option(
-            { folderId: null, visibility: "workspace" },
-            t(($) => $.move.workspace_root),
-            <BookOpen />,
-          )}
-          {workspaceRows.map(({ folder, depth }) =>
+          {option(null, t(($) => $.move.root), <BookOpen />)}
+          {rows.map(({ folder, depth }) =>
             option(
-              { folderId: folder.id, visibility: "workspace" },
+              folder.id,
               folder.title,
               <Folder />,
               depth + 1,
             ),
           )}
-
-          {canMoveToPrivate && (
-            <>
-              <p className="mt-3 flex items-center gap-1 px-2 pt-1 pb-1 text-caption font-medium text-muted-foreground">
-                <Lock className="size-3 text-faint-foreground" />
-                <span>{t(($) => $.tree.section_private)}</span>
-              </p>
-              {option(
-                { folderId: null, visibility: "private" },
-                t(($) => $.move.private_root),
-                <Lock />,
-              )}
-              {privateRows.map(({ folder, depth }) =>
-                option(
-                  { folderId: folder.id, visibility: "private" },
-                  folder.title,
-                  <Folder />,
-                  depth + 1,
-                ),
-              )}
-            </>
-          )}
         </div>
-        {visibilityChanges && (
-          <p className="text-caption text-muted-foreground">
-            {choice.visibility === "workspace"
-              ? t(($) => $.move.hint_publish)
-              : t(($) => $.move.hint_private)}
-          </p>
-        )}
         <DialogFooter>
           <Button variant="ghost" onClick={close}>
             {t(($) => $.actions.cancel)}
@@ -267,7 +192,7 @@ export function MoveDialog({
             onClick={submit}
             disabled={unchanged || moveDoc.isPending || moveFolder.isPending}
           >
-            {confirmLabel}
+            {t(($) => $.move.confirm)}
           </Button>
         </DialogFooter>
       </DialogContent>

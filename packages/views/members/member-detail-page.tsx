@@ -60,10 +60,11 @@ export function MemberDetailPage({ userId }: { userId: string }) {
   const paths = useWorkspacePaths();
   const { data: members = [], isLoading } = useQuery(memberListOptions(wsId));
   const member = members.find((m) => m.user_id === userId) ?? null;
+  const { t: tLayout } = useT("layout");
   const segments = [
     {
-      href: `${paths.settings()}?tab=members`,
-      label: t(($) => $.detail.members_breadcrumb),
+      href: paths.agents(),
+      label: tLayout(($) => $.nav.agents),
     },
   ];
 

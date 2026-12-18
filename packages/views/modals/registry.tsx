@@ -5,7 +5,6 @@ import { useModalStore } from "@multica/core/modals";
 import { CreateIssueDialog } from "./create-issue-dialog";
 import { CreateProjectModal } from "./create-project";
 import { CreateSquadModal } from "./create-squad";
-import { FeedbackModal } from "./feedback";
 import { KeyboardShortcutsModal } from "./keyboard-shortcuts";
 import { SetParentIssueModal } from "./set-parent-issue";
 import { MarkDuplicateIssueModal } from "./mark-duplicate-issue";
@@ -18,7 +17,6 @@ import { getProjectFoldersExtension } from "../extensions";
 import { DeleteIssueConfirmModal } from "./delete-issue-confirm";
 import { RunConfirmModal } from "./run-confirm";
 import { WorkflowHandoffModal } from "./workflow-handoff";
-import { LimitRecoveryDialog } from "./limit-recovery-dialog";
 
 type ActiveModalName = NonNullable<ReturnType<typeof useModalStore.getState>["modal"]>;
 
@@ -128,17 +126,6 @@ export function ModalRegistry() {
             open={isOpen}
             onClose={close}
             onOpenChangeComplete={handleOpenChangeComplete}
-          />
-        );
-        break;
-      case "feedback":
-        activeModal = (
-          <FeedbackModal
-            key={sessionKey}
-            open={isOpen}
-            onClose={close}
-            onOpenChangeComplete={handleOpenChangeComplete}
-            data={currentData}
           />
         );
         break;
@@ -272,7 +259,6 @@ export function ModalRegistry() {
   return (
     <>
       {activeModal}
-      <LimitRecoveryDialog />
       {FoldersHost && <FoldersHost />}
     </>
   );

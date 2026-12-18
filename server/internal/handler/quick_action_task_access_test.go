@@ -11,7 +11,7 @@ import (
 
 // A task token's user id is its runtime owner, whoever started the run. Private
 // quick actions belong to their creator, so a run another member started on
-// the owner's runtime must see, preview, and run only public actions.
+// the owner's runtime must not see or run the owner’s actions.
 func TestQuickActionTaskTokenPrivateAccess(t *testing.T) {
 	other := createPlainMember(t, "qa-originator-"+uuid.NewString()+"@example.test")
 	const secret = "runtime owner's private prompt"
@@ -29,7 +29,7 @@ func TestQuickActionTaskTokenPrivateAccess(t *testing.T) {
 	dbfx.Cleanup(t, `DELETE FROM comment WHERE issue_id = $1`, issueID)
 
 	serve := func(handler func(*Handler, http.ResponseWriter, *http.Request)) http.HandlerFunc {
-		return middleware.Auth(testHandler.Queries, nil,nil)(
+		return middleware.Auth(testHandler.Queries, nil, nil)(
 			middleware.RequireWorkspaceMember(testHandler.Queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				handler(testHandler, w, r)
 			})),
@@ -98,14 +98,19 @@ func TestQuickActionTaskTokenPrivateAccess(t *testing.T) {
 			token := inboxTaskCredential(t, taskID, agentID, testWorkspaceID, testUserID)
 
 			ids := listIDs(t, token)
-			if !ids[publicID] {
-				t.Fatal("public action missing from the list")
+			if ids[publicID] != tc.private {
+				t.Fatalf("legacy public action listed = %v, want %v", ids[publicID], tc.private)
 			}
 			if ids[privateID] != tc.private {
 				t.Fatalf("private action listed = %v, want %v", ids[privateID], tc.private)
 			}
 
-			render(t, token, publicID).Want(http.StatusOK)
+			if tc.private {
+				render(t, token, publicID).Want(http.StatusOK)
+			} else {
+				render(t, token, publicID).Want(http.StatusNotFound)
+				run(t, token, publicID).Want(http.StatusNotFound)
+			}
 			before := secretComments(t)
 			if !tc.private {
 				render(t, token, privateID).Want(http.StatusNotFound)

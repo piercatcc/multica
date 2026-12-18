@@ -33,7 +33,7 @@ function responseFor(path: string, rows: ReturnType<typeof sessions>): unknown {
     case "/api/config": return { feature_flags: {}, allow_signup: true };
     case "/api/me": return {
       id: userId, name: "Perf User", email: "perf@example.test", avatar_url: null,
-      language: "en", onboarded_at: at, onboarding_questionnaire: { source: "other" },
+      language: "en",
       created_at: at, updated_at: at,
     };
     case "/api/workspaces": return [workspace];
@@ -58,7 +58,7 @@ function responseFor(path: string, rows: ReturnType<typeof sessions>): unknown {
     };
     case `/api/workspaces/${wsId}/members`:
     case "/api/agents": case "/api/runtimes": case "/api/squads":
-    case "/api/agent-task-snapshot": case "/api/invitations": case "/api/inbox":
+    case "/api/agent-task-snapshot": case "/api/inbox":
     case "/api/inbox/unread-summary": case "/api/pins": case "/api/assignee-frequency":
     case "/api/skills": case "/api/autopilots":
     case "/api/agent-run-counts": case "/api/agent-activity-30d":

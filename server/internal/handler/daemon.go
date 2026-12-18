@@ -23,13 +23,12 @@ import (
 	"github.com/multica-ai/multica/server/internal/agentsecret"
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
+	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
 	"github.com/multica-ai/multica/server/internal/dbreader"
-	"github.com/multica-ai/multica/server/internal/featureflags"
-	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/lark"
-	"github.com/multica-ai/multica/server/internal/integrations/slack"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -71,16 +70,9 @@ func (h *Handler) requireDaemonWorkspaceAccess(w http.ResponseWriter, r *http.Re
 			writeError(w, http.StatusNotFound, "not found")
 			return false
 		}
-		if strings.HasPrefix(middleware.DaemonIDFromContext(r.Context()), "qoder-managed-") {
-			allowed, err := h.qoderCredentialAllowed(r, workspaceID, middleware.DaemonIDFromContext(r.Context()))
-			if err != nil {
-				writeError(w, http.StatusServiceUnavailable, "runtime authorization unavailable")
-				return false
-			}
-			if !allowed {
-				writeError(w, http.StatusForbidden, "runtime access revoked")
-				return false
-			}
+		if isQoderManagedDaemonID(middleware.DaemonIDFromContext(r.Context())) {
+			writeError(w, http.StatusForbidden, "retired runtime credential")
+			return false
 		}
 		return true
 	}
@@ -131,8 +123,7 @@ func (h *Handler) daemonHiddenProjects(w http.ResponseWriter, r *http.Request, w
 //     per task for Remote MCP, so "same workspace" is far too wide. A daemon_id
 //     can be re-registered by another member once its runtimes are deleted,
 //     so the token must also be bound to the runtime's current owner;
-//     unbound tokens are accepted only for Qoder-managed daemons, whose
-//     tokens are governed by their cloud_agent_connection instead.
+//     unbound tokens are refused.
 //   - User credential (PAT / JWT): the caller must be the runtime's
 //     owner. A NULL owner fails closed; ownerless rows are only reachable by
 //     a daemon token for their own daemon.
@@ -148,7 +139,7 @@ func daemonRuntimeBindingAllowed(r *http.Request, daemonID pgtype.Text, ownerID 
 			return false
 		}
 		if isQoderManagedDaemonID(tokenDaemonID) {
-			return true
+			return false
 		}
 		tokenOwnerID := middleware.DaemonTokenOwnerIDFromContext(ctx)
 		return tokenOwnerID != "" && ownerID.Valid && uuidToString(ownerID) == tokenOwnerID
@@ -157,8 +148,7 @@ func daemonRuntimeBindingAllowed(r *http.Request, daemonID pgtype.Text, ownerID 
 	return userID != "" && ownerID.Valid && uuidToString(ownerID) == userID
 }
 
-// isQoderManagedDaemonID reports the reserved daemon_id namespace of the
-// server-run Qoder bridge.
+// Keep the retired bridge namespace reserved for historical daemon rows.
 func isQoderManagedDaemonID(daemonID string) bool {
 	return strings.HasPrefix(daemonID, "qoder-managed-")
 }
@@ -390,13 +380,7 @@ func (h *Handler) verifyDaemonWorkspaceAccess(r *http.Request, workspaceID strin
 		if daemonWsID != workspaceID {
 			return false
 		}
-		// Same revocation rule as requireDaemonWorkspaceAccess; an
-		// unavailable check skips the item rather than allowing it.
-		if daemonID := middleware.DaemonIDFromContext(r.Context()); strings.HasPrefix(daemonID, "qoder-managed-") {
-			allowed, err := h.qoderCredentialAllowed(r, workspaceID, daemonID)
-			return err == nil && allowed
-		}
-		return true
+		return !isQoderManagedDaemonID(middleware.DaemonIDFromContext(r.Context()))
 	}
 	// Same workspace-bound PAT rule as requireDaemonWorkspaceAccess: batch
 	// claim and deregister skip another workspace's runtimes.
@@ -429,8 +413,8 @@ type DaemonRegisterRequest struct {
 	// may have registered under before switching to a persistent UUID. The
 	// handler merges any matching runtime rows into the new row so agents
 	// and tasks keep working without manual intervention.
-	LegacyDaemonIDs []string `json:"legacy_daemon_ids"`
-	DeviceName      string   `json:"device_name"`
+	LegacyDaemonIDs []string                          `json:"legacy_daemon_ids"`
+	DeviceName      string                            `json:"device_name"`
 	CLIVersion      string                            `json:"cli_version"` // multica CLI version
 	LaunchedBy      string                            `json:"launched_by"` // "desktop" when spawned by the Electron app
 	CLITools        map[string]protocol.CLIToolStatus `json:"cli_tools,omitempty"`
@@ -735,65 +719,24 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, "daemon identity mismatch")
 		return
 	}
-	// Qoder-managed daemon tokens are exempt from the owner binding below,
-	// so the exemption is granted only after the token is proven to belong to
-	// a live cloud_agent_connection — unconditionally, not just when the body
-	// declares a qoder_cloud runtime (MUL-8154 review round 4). Pre-upgrade
-	// tokens under this prefix were issued for ordinary runtimes and carry no
-	// such binding. The bridge only ever registers one built-in qoder_cloud
-	// runtime, so anything else under this namespace is refused too.
-	if tokenDaemonID := middleware.DaemonIDFromContext(r.Context()); tokenDaemonID != "" && isQoderManagedDaemonID(tokenDaemonID) {
-		allowed, err := h.qoderCredentialAllowed(r, req.WorkspaceID, req.DaemonID)
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "runtime authorization unavailable")
-			return
-		}
-		if !allowed {
-			writeError(w, http.StatusForbidden, "managed runtime credential required")
-			return
-		}
-		if len(req.FailedProfiles) > 0 {
-			writeError(w, http.StatusForbidden, "managed runtime registration must be a single qoder_cloud runtime")
-			return
-		}
-		for _, rt := range req.Runtimes {
-			if normalizeProvider(rt.Type) != "qoder_cloud" || strings.TrimSpace(rt.ProfileID) != "" {
-				writeError(w, http.StatusForbidden, "managed runtime registration must be a single qoder_cloud runtime")
-				return
-			}
-		}
+	if isQoderManagedDaemonID(req.DaemonID) {
+		writeError(w, http.StatusForbidden, "reserved daemon_id")
+		return
 	}
 	for _, rt := range req.Runtimes {
-		if normalizeProvider(rt.Type) != "qoder_cloud" {
-			continue
-		}
-		if middleware.DaemonIDFromContext(r.Context()) != "" {
-			allowed, err := h.qoderCredentialAllowed(r, req.WorkspaceID, req.DaemonID)
-			if err != nil || !allowed {
-				writeError(w, http.StatusForbidden, "managed runtime credential required")
-				return
-			}
-		} else {
-			member, ok := h.requireWorkspaceMember(w, r, req.WorkspaceID, "workspace not found")
-			if !ok {
-				return
-			}
-			if !roleAllowed(member.Role, "owner", "admin") {
-				writeError(w, http.StatusForbidden, "workspace administrator required")
-				return
-			}
+		if normalizeProvider(rt.Type) == "qoder_cloud" {
+			writeError(w, http.StatusForbidden, "retired runtime provider")
+			return
 		}
 	}
 
 	// Verify workspace access and resolve owner.
 	//   - User credential (PAT/JWT): membership check; the member is the owner.
-	//   - Non-Qoder daemon token: the owner the token is bound to (MUL-8154).
+	//   - Daemon token: the owner the token is bound to (MUL-8154).
 	//     The same pre-check and SQL fence apply, so a token issued for one
 	//     owner cannot rewrite a runtime another member re-registered under
 	//     this daemon_id. Unbound tokens (pre-588) are refused.
-	//   - Qoder-managed daemon token: ownerID stays zero (COALESCE keeps the
-	//     existing owner); the credential was checked against its
-	//     cloud_agent_connection above.
+
 	// mergeOwnerID is set only for user credentials: daemon tokens never
 	// trigger legacy merges.
 	var ownerID, mergeOwnerID pgtype.UUID
@@ -802,19 +745,19 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "workspace not found")
 			return
 		}
-		if !isQoderManagedDaemonID(req.DaemonID) {
-			tokenOwner := middleware.DaemonTokenOwnerIDFromContext(r.Context())
-			if tokenOwner == "" {
-				writeError(w, http.StatusForbidden, "daemon credential is not bound to a runtime owner")
-				return
-			}
-			ownerUUID, err := util.ParseUUID(tokenOwner)
-			if err != nil {
-				writeError(w, http.StatusForbidden, "daemon credential is not bound to a runtime owner")
-				return
-			}
-			ownerID = ownerUUID
+
+		tokenOwner := middleware.DaemonTokenOwnerIDFromContext(r.Context())
+		if tokenOwner == "" {
+			writeError(w, http.StatusForbidden, "daemon credential is not bound to a runtime owner")
+			return
 		}
+		ownerUUID, err := util.ParseUUID(tokenOwner)
+		if err != nil {
+			writeError(w, http.StatusForbidden, "daemon credential is not bound to a runtime owner")
+			return
+		}
+		ownerID = ownerUUID
+
 	} else {
 		member, ok := h.requireWorkspaceMember(w, r, req.WorkspaceID, "workspace not found")
 		if !ok {
@@ -823,13 +766,6 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		ownerID = member.UserID
 		mergeOwnerID = member.UserID
 
-		// The Qoder-managed namespace is reserved for the server's bridge
-		// and its daemon token, which is not owner-bound; a member must not
-		// be able to own a runtime that token would reach (MUL-8154).
-		if isQoderManagedDaemonID(req.DaemonID) {
-			writeError(w, http.StatusForbidden, "reserved daemon_id")
-			return
-		}
 	}
 
 	ws, err := h.Queries.GetWorkspace(r.Context(), wsUUID)
@@ -1462,7 +1398,7 @@ func (h *Handler) GetDaemonWorkspaceRepos(w http.ResponseWriter, r *http.Request
 // workspace, which a guest is not shown (MUL-9420), so the person the
 // credential acts for (a PAT or JWT user, or the owner a daemon token is bound
 // to) must hold a non-guest role now. The membership cache cannot answer this:
-// it holds no role. Qoder-managed and pre-owner daemon tokens act for no
+// it holds no role. Pre-owner daemon tokens act for no
 // person and keep their access.
 func (h *Handler) daemonCredentialSeesWorkspaceConfig(r *http.Request, workspaceID string) bool {
 	userID := requestUserID(r)
@@ -1987,9 +1923,7 @@ const daemonWSMembershipRecheckInterval = time.Minute
 
 // daemonConnectionPrincipalIsMember reports whether the human a daemon
 // connection acts for is still a non-guest member of workspaceID: the user
-// behind a user credential, or the owner an mdt_ token is bound to. A
-// Qoder-managed connection has no such human; its credential is governed by
-// its cloud_agent_connection instead.
+// behind a user credential, or the owner an mdt_ token is bound to.
 func (h *Handler) daemonConnectionPrincipalIsMember(ctx context.Context, identity daemonws.ClientIdentity, workspaceID string) (bool, error) {
 	principal := identity.UserID
 	if identity.DaemonID != "" {
@@ -3524,8 +3458,8 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	// comment input. Comment tasks replace this with the ids actually embedded
 	// in the capability-aware response built below.
 	deliveredCommentIDs = []pgtype.UUID{}
-	composioMCPEnabled := h.composioMCPAppsEnabled(r.Context())
-	if composioMCPEnabled {
+	connectedAppsEnabled := h.connectedAppsEnabled(r.Context())
+	if connectedAppsEnabled {
 		resp.ConnectedApps = parseRuntimeConnectedAppsForClaim(task.RuntimeConnectedApps, task.ID)
 	}
 	agent, err := h.Queries.GetAgent(r.Context(), task.AgentID)
@@ -3664,7 +3598,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		}
 	}
 	// Layer the per-task overlay (set at enqueue from the initiator
-	// user's active integrations — currently Composio) on top of the
+	// user's active integrations — currently connected app) on top of the
 	// agent's saved mcp_config. Overlay wins on server-name collisions
 	// because it carries the live user-scoped session URL. A malformed
 	// overlay is skipped so the agent still runs with its base config, but a
@@ -3673,7 +3607,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 	var overlay json.RawMessage
 	var mcpConfigWithoutApps json.RawMessage
 	appsOverlayMerged := false
-	if composioMCPEnabled && len(task.RuntimeMcpOverlay) > 0 {
+	if connectedAppsEnabled && len(task.RuntimeMcpOverlay) > 0 {
 		opened, err := h.taskRuntimeMcpOverlay(*task, agent.WorkspaceID)
 		if err != nil && agentsecret.IsSealedJSON(task.RuntimeMcpOverlay) {
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount, failSecretUnavailable(err)
@@ -4375,8 +4309,9 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			resp.ChatChannelType = delivery.ChannelType
 			resp.ChatType = delivery.ChatType
 			resp.ChatChannelDeliversFiles = h.channelDeliversFiles(delivery.ChannelType)
-			if delivery.ChannelType == string(slack.TypeSlack) {
-				if reader, ok := h.SlackHistory.(slackTaskSourceReader); ok {
+			// Preserve the thread context of historical deliveries.
+			if delivery.ChannelType == "slack" {
+				if reader, ok := h.ChannelHistory.(channelTaskSourceReader); ok {
 					resp.ChatSource = reader.TaskSource(r.Context(), delivery, cs.WorkspaceID)
 				}
 
@@ -4389,7 +4324,7 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			return resp, deliveredCommentIDs, issueSnapshot, agentSkillCount, builtinSkillCount,
 				h.rejectClaimSourceLoad(r.Context(), task, deliveryErr, "channel task delivery", uuidToString(task.ID))
 		}
-		resp.ChatNoticeLocale = h.qoderChatNoticeLocale(r.Context(), runtime, *task, cs, resp.ChatChannelType, resp.ChatType)
+
 		// A web chat can opt into the same durable project context as an
 		// issue-bound task.
 		chatProjectID, projectErr := h.chatRunProjectID(r.Context(), cs, *task, agent.OwnerID)
@@ -6323,7 +6258,7 @@ type TaskUsagePayload struct {
 	CostUSDTicks int64 `json:"cost_usd_ticks"`
 	// CreditsMicros is the provider's own charge in millionths of its credit
 	// unit, for providers that bill in credits instead of exposing tokens
-	// (Qoder Cloud Agents). A pointer because 0 credits is a real answer that
+	// in their own units. A pointer because 0 credits is a real answer that
 	// must stay distinct from "this provider does not report credits".
 	CreditsMicros *int64 `json:"credits_micros,omitempty"`
 	QuotaRefused  bool   `json:"quota_refused,omitempty"`

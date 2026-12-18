@@ -7,8 +7,6 @@ export const projectKeys = {
   detail: (wsId: string, id: string) =>
     [...projectKeys.all(wsId), "detail", id] as const,
   members: (wsId: string, id: string) => [...projectKeys.detail(wsId, id), "members"] as const,
-  subscription: (wsId: string, id: string) =>
-    [...projectKeys.detail(wsId, id), "subscription"] as const,
   // Under `all`, so the project events that already refresh the list refresh
   // the owner's overview too.
   privateOverview: (wsId: string) => [...projectKeys.all(wsId), "private-overview"] as const,
@@ -52,27 +50,5 @@ export function projectActivityOptions(wsId: string, id: string, pageSize = 30) 
     queryFn: ({ pageParam }) => api.listProjectActivity(id, { before: pageParam, limit: pageSize }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
-  });
-}
-
-export function projectMembersOptions(wsId: string, id: string) {
-  return queryOptions({
-    queryKey: projectKeys.members(wsId, id),
-    queryFn: () => api.getProjectMembers(id),
-  });
-}
-
-export function privateProjectOverviewOptions(wsId: string) {
-  return queryOptions({
-    queryKey: projectKeys.privateOverview(wsId),
-    queryFn: () => api.listPrivateProjectsForOwner(),
-    select: (data) => data.projects,
-  });
-}
-
-export function projectSubscriptionOptions(wsId: string, id: string) {
-  return queryOptions({
-    queryKey: projectKeys.subscription(wsId, id),
-    queryFn: () => api.getProjectSubscription(id),
   });
 }

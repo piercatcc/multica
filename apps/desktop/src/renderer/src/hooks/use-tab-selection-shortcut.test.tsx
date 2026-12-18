@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render } from "@testing-library/react";
 import type { TabSelectionShortcutKey } from "../../../shared/main-renderer-messages";
 import { useTabStore, type TabSession } from "@/stores/tab-store";
-import { useWindowOverlayStore } from "@/stores/window-overlay-store";
 import {
   selectTabByShortcut,
   useTabSelectionShortcut,
@@ -76,7 +75,6 @@ function stubDesktopAPI(kind: "main" | "issue") {
 describe("selectTabByShortcut", () => {
   beforeEach(() => {
     seedTabs(10);
-    useWindowOverlayStore.setState({ overlay: null });
   });
 
   it.each([1, 2, 3, 4, 5, 6, 7, 8] as const)(
@@ -121,17 +119,11 @@ describe("selectTabByShortcut", () => {
     expect(() => selectTabByShortcut(9)).not.toThrow();
   });
 
-  it("does not switch a hidden tab while a window overlay is active", () => {
-    useWindowOverlayStore.setState({ overlay: { type: "onboarding" } });
-    selectTabByShortcut(5);
-    expect(activeTabId()).toBe("t1");
-  });
 });
 
 describe("useTabSelectionShortcut", () => {
   beforeEach(() => {
     seedTabs(10);
-    useWindowOverlayStore.setState({ overlay: null });
   });
 
   it("selects a tab when main delivers the fixed shortcut", () => {

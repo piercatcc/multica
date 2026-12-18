@@ -13,7 +13,7 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-// The tier GET /api/issues/{id}/subscribers reports for each member is the
+// The tier GET /api/issues/{id}/subscription reports for each member is the
 // tier the fanout delivers to them. The issue page badges read that field, so
 // a mismatch here is a badge telling someone the wrong thing (MUL-9360).
 func TestSubscriberDeliveryMatchesFanout(t *testing.T) {
@@ -65,19 +65,28 @@ func TestSubscriberDeliveryMatchesFanout(t *testing.T) {
 		{"others_issues=all", optedIn, inbox.DeliveryAll},
 	}
 
-	resp := authRequest(t, http.MethodGet, "/api/issues/"+issueID+"/subscribers", nil)
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("list subscribers: status %d", resp.StatusCode)
-	}
-	var rows []handler.SubscriberResponse
-	readJSON(t, resp, &rows)
 	listed := map[string]inbox.Delivery{}
-	for _, row := range rows {
-		if row.UserType == "member" {
-			listed[row.UserID] = row.Delivery
-		}
-	}
 	for _, c := range cases {
+		token, err := generateTestJWT(c.id, "delivery@example.test", c.name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest(http.MethodGet, testServer.URL+"/api/issues/"+issueID+"/subscription", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Workspace-ID", testWorkspaceID)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rows []handler.SubscriberResponse
+		readJSON(t, resp, &rows)
+		if len(rows) != 1 || rows[0].UserID != c.id {
+			t.Fatalf("expected only caller's subscription, got %v", rows)
+		}
+		listed[c.id] = rows[0].Delivery
 		if got := listed[c.id]; got != c.want {
 			t.Errorf("%s: listed delivery %q, want %q", c.name, got, c.want)
 		}

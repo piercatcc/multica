@@ -1,14 +1,4 @@
-/**
- * A theme is a folder: `manifest.json` names it and declares its options,
- * `theme.css` overrides the public variables (./theme-variables) under
- * `.theme-light` and `.theme-dark` and may restyle the public anchors
- * (./anchors), and any fonts or images the CSS references sit next to it.
- *
- * Built-in themes (./built-in-themes) are written as token tables so the
- * contrast test can read them, and compiled to the same CSS an outside theme
- * ships. Everything a theme ships goes through `sanitizeThemeCss` (./theme-css).
- * docs/theming.md is the public reference; keep it in step with this file.
- */
+/** The built-in themes use token tables for both CSS generation and contrast tests. */
 
 /** Bumped only for changes that would break existing themes. */
 export const THEME_API_VERSION = 1;

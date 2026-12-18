@@ -86,7 +86,6 @@ it("first @ shows recent docs after the request resolves, without another keystr
     );
     if (!handled) editor!.view.dispatch(editor!.state.tr.insertText("@", from, to));
   });
-  await screen.findByRole("button", { name: "All members" });
   expect(apiMock.listDocTree).toHaveBeenCalledOnce();
   await act(async () => { resolve(tree); });
   await waitFor(() => expect(qc.getQueryData(docKeys.tree("review-ws"))).toEqual(tree));

@@ -45,8 +45,6 @@ interface ElementState {
   hover?: boolean;
   active?: boolean;
   expanded?: boolean;
-  /** Inside the light-only marketing site (`.landing-light`). */
-  landing?: boolean;
 }
 
 const repoRoot = resolve(process.cwd(), "../..");
@@ -84,14 +82,13 @@ async function compileStylesheet(entry: string): Promise<FlatRule[]> {
 }
 
 // The `dark` variant skips the marketing site; `:where()` adds no specificity.
-const LIGHT_ONLY = ":where(:not(.landing-light, .landing-light *))";
 
 /** Selector specificity's `b` column — classes, attributes, pseudo-classes.
  *  `:is()` contributes its most specific argument. Nothing here reaches for
  *  ids or elements, so the other two columns are always 0. */
 function specificity(selector: string): number {
   let count = 0;
-  const withoutIs = selector.replace(LIGHT_ONLY, "").replace(/:is\(([^()]*)\)/g, (_, inner: string) => {
+  const withoutIs = selector.replace(/:is\(([^()]*)\)/g, (_, inner: string) => {
     count += Math.max(
       ...inner.split(",").map((part) => (part.match(/\.[^.\s>+~:[]+/g) ?? []).length),
     );
@@ -117,12 +114,11 @@ function matches(selector: string, classes: string[], state: ElementState) {
   if (!classes.includes(cls)) return false;
   const rest = selector.slice(m[0].length);
   if (rest.includes(":is(.dark *)") && !state.dark) return false;
-  if (rest.includes(LIGHT_ONLY) && state.landing) return false;
   if (rest.includes(":hover") && !state.hover) return false;
   if (rest.includes(":active") && !state.active) return false;
   if (rest.includes('[aria-expanded="true"]') && !state.expanded) return false;
   // Ignore any rule whose selector we do not model, rather than guessing.
-  const unmodelled = rest.replace(LIGHT_ONLY, "").replace(
+  const unmodelled = rest.replace(
     /:is\(\.dark \*\)|:hover|:active|\[aria-expanded="true"\]/g,
     "",
   );
@@ -223,12 +219,6 @@ describe("brand Button variants resolve to brand colour in the real stylesheet",
       );
     });
 
-    it("stays on the light notches inside the light-only marketing site", () => {
-      expect(bg(brandSubtle, { dark: true, landing: true })).toBe("bg-brand/7");
-      expect(bg(brandSubtle, { dark: true, landing: true, hover: true })).toBe(
-        "hover:bg-brand/12",
-      );
-    });
   });
 
   // The two ways the brand colour has actually been lost. Both are asserted

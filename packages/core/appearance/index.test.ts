@@ -20,7 +20,6 @@ import {
   themeModeVariables,
   themeTokensCss,
   useAppearanceStore,
-  useInstalledThemesStore,
   type AppearancePreferences,
   type Theme,
 } from ".";
@@ -83,8 +82,8 @@ describe("sanitizeAppearance", () => {
     expect(sanitizeAppearance(null)).toEqual(DEFAULT_APPEARANCE);
   });
 
-  it("keeps the id of a theme that may be installed later", () => {
-    expect(sanitizeAppearance({ theme: "solarized" }).theme).toBe("solarized");
+  it("falls back to the default for a previously installed theme", () => {
+    expect(sanitizeAppearance({ theme: "solarized" }).theme).toBe("default");
   });
 
   it("accepts installed CJK families and follow-the-interface values", () => {
@@ -224,33 +223,21 @@ describe("appearanceStylesheet", () => {
 
   it("keeps stored option values of every type", () => {
     const stored = sanitizeAppearance({
-      themeOptions: { paper: { a: true, b: "sky", c: 1.5, d: { light: "#fff", dark: 3 }, e: Number.NaN, f: [] } },
+      themeOptions: { pop: { a: true, b: "sky", c: 1.5, d: { light: "#fff", dark: 3 }, e: Number.NaN, f: [] } },
     });
-    expect(stored.themeOptions).toEqual({ paper: { a: true, b: "sky", c: 1.5, d: { light: "#fff" } } });
+    expect(stored.themeOptions).toEqual({ pop: { a: true, b: "sky", c: 1.5, d: { light: "#fff" } } });
   });
 
-  it("falls back to the default theme in safe mode or when the theme is missing", () => {
-    expect(activeTheme({ ...DEFAULT_APPEARANCE, theme: "pop" }, true).id).toBe("default");
+  it("falls back to the default theme when the theme is missing", () => {
     expect(activeTheme({ ...DEFAULT_APPEARANCE, theme: "not-installed" }).id).toBe("default");
+    expect(appearanceThemeCss({ ...pop, id: "paper", css: ".unsafe {}" })).toBe("");
+    expect(appearanceThemeCss(pop)).toBe(pop.css);
   });
 
-  it("applies an installed theme and its CSS", () => {
-    const theme: Theme = {
-      apiVersion: 1,
-      id: "paper",
-      name: "Paper",
-      css: '.theme-light { --page-canvas: oklch(0.97 0.02 85); }\n[data-mc="content"] p { hyphens: auto; }',
-    };
-    useInstalledThemesStore.setState({ themes: [theme] });
-    const active = activeTheme({ ...DEFAULT_APPEARANCE, theme: "paper" });
-    expect(active).toBe(theme);
-    expect(appearanceThemeCss(active)).toContain("hyphens: auto");
-    useInstalledThemesStore.setState({ themes: [] });
-  });
 });
 
 describe("built-in themes", () => {
-  it("set only public variables, and their CSS passes the same check as installed themes", () => {
+  it("set only public variables, and their CSS passes the CSS check", () => {
     expect(new Set(BUILT_IN_THEMES.map((t) => t.id)).size).toBe(BUILT_IN_THEMES.length);
     for (const theme of BUILT_IN_THEMES) {
       for (const tokens of [theme.tokens.light, theme.tokens.dark, theme.frame?.light, theme.frame?.dark]) {
@@ -293,11 +280,11 @@ describe("built-in themes", () => {
 
   it("give Pop's options a label in every locale the app ships", () => {
     for (const option of pop.options ?? []) {
-      for (const locale of ["en", "zh-Hans", "zh-Hant", "ja", "ko", "es", "fr"]) {
+      for (const locale of ["en", "zh-Hans"]) {
         expect(localizedText(option.label, locale)).not.toBe("");
       }
     }
-    expect(localizedText(pop.options![0]!.label, "zh-Hant")).toBe("信號色");
+    expect(localizedText(pop.options![0]!.label, "zh-Hans")).toBe("信号色");
     expect(localizedText(pop.options![0]!.label, "de")).toBe("Signal color");
   });
 });

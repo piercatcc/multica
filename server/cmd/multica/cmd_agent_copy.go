@@ -32,7 +32,7 @@ Copied by default without a dedicated override flag: conversation starters.
 
 Copied by default, each overridable with the matching flag: name (suffixed
 " (copy)"), description, instructions, avatar, custom_args, max_concurrent_tasks,
-invocation permission (permission_mode + allow-list), assigned workspace skills,
+assigned workspace skills,
 and — only when the target runtime is unchanged — model, thinking_level and
 service_tier.
 
@@ -65,10 +65,6 @@ func registerAgentCopyFlags(cmd *cobra.Command) {
 	cmd.Flags().String("service-tier", "", "Override Codex service tier. Not carried across a runtime change unless set here.")
 	cmd.Flags().String("custom-args", "", "Override custom CLI arguments as a JSON array.")
 	cmd.Flags().Int32("max-concurrent-tasks", 6, "Override maximum concurrent tasks")
-	cmd.Flags().String("visibility", "", "Override visibility: private or workspace (legacy; mapped to --permission-mode)")
-	cmd.Flags().String("permission-mode", "", "Override invocation permission mode: private or public_to. Authoritative over --visibility.")
-	cmd.Flags().Bool("public-to-workspace", false, "public_to: allow every workspace member to invoke the copy.")
-	cmd.Flags().StringSlice("public-to-member", nil, "public_to: allow the given member user id(s) to invoke the copy. Repeatable.")
 	cmd.Flags().Bool("no-skills", false, "Do not copy the source agent's workspace skill assignments.")
 	// Secret / machine-local fields are never copied from the source; these
 	// flags provide fresh values for the copy, mirroring 'agent create'.
@@ -214,28 +210,6 @@ func runAgentCopy(cmd *cobra.Command, args []string) error {
 	if cmd.Flags().Changed("service-tier") {
 		v, _ := cmd.Flags().GetString("service-tier")
 		body["service_tier"] = v
-	}
-
-	// Invocation permission: copy the source's permission_mode + allow-list by
-	// default; any permission flag (or legacy --visibility) fully defines it
-	// instead, so the two never mix.
-	permOverride := cmd.Flags().Changed("permission-mode") ||
-		cmd.Flags().Changed("public-to-workspace") ||
-		cmd.Flags().Changed("public-to-member") ||
-		cmd.Flags().Changed("visibility")
-	if permOverride {
-		if cmd.Flags().Changed("visibility") {
-			v, _ := cmd.Flags().GetString("visibility")
-			body["visibility"] = v
-		}
-		applyAgentPermissionFlags(cmd, body)
-	} else {
-		if pm := strVal(src, "permission_mode"); pm != "" {
-			body["permission_mode"] = pm
-		}
-		if it, ok := src["invocation_targets"]; ok && it != nil {
-			body["invocation_targets"] = it
-		}
 	}
 
 	// Workspace skills: copy the source's bindings so they attach in the same

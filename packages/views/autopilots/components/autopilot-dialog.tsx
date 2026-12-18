@@ -16,7 +16,6 @@ import {
   Play,
   Plus,
   Rocket,
-  Users,
   Webhook,
   X as XIcon,
   Zap,
@@ -28,14 +27,6 @@ import {
   DialogTitle,
 } from "@multica/ui/components/ui/dialog";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@multica/ui/components/ui/tooltip";
-import {
-  Popover,
-  PopoverTrigger,
-  PopoverContent,
-  PopoverHeader,
-  PopoverTitle,
-  PopoverDescription,
-} from "@multica/ui/components/ui/popover";
 import { Button } from "@multica/ui/components/ui/button";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { useWorkspaceId } from "@multica/core/hooks";
@@ -51,7 +42,6 @@ import { buildAutopilotWebhookUrl } from "@multica/core/autopilots";
 import { api } from "@multica/core/api";
 import type {
   AutopilotAssigneeType,
-  AutopilotCollaborator,
   AutopilotExecutionMode,
   AutopilotTrigger,
   UpdateAutopilotRequest,
@@ -62,8 +52,6 @@ import { SegmentedToggle } from "../../common/segmented-toggle";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { ProjectIcon } from "../../projects/components/project-icon";
 import { AgentPicker, type AssigneeSelection } from "./pickers/agent-picker";
-import { SubscriberMultiSelect } from "./subscriber-multi-select";
-import { AutopilotAccessManager } from "./autopilot-access-manager";
 import { ScheduleEditor } from "./schedule-editor/schedule-editor";
 import { getDefaultScheduleConfig, type ScheduleConfig } from "./schedule-editor/model";
 import { browserTimezone } from "../../common/timezone-select";
@@ -84,7 +72,6 @@ export interface AutopilotInitial {
   assignee_type: AutopilotAssigneeType;
   assignee_id: string;
   execution_mode: AutopilotExecutionMode;
-  subscriber_user_ids?: string[];
 }
 
 export type AutopilotDialogProps =
@@ -104,8 +91,6 @@ export type AutopilotDialogProps =
       autopilotId: string;
       initial: AutopilotInitial;
       triggers: AutopilotTrigger[];
-      collaborators: AutopilotCollaborator[];
-      canManageAccess: boolean;
     };
 
 // Static schema-level data (not user-visible)
@@ -147,9 +132,6 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
   const [assigneeId, setAssigneeId] = useState<string>(initial.assignee_id ?? "");
   const [executionMode, setExecutionMode] = useState<AutopilotExecutionMode>(
     initial.execution_mode ?? "create_issue",
-  );
-  const [subscriberUserIds, setSubscriberUserIds] = useState<string[]>(
-    initial.subscriber_user_ids ?? [],
   );
 
   // The schedule panel speaks for the autopilot's SCHEDULE trigger, not for
@@ -316,10 +298,6 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
           assignee_type: assigneeType,
           assignee_id: assigneeId,
           execution_mode: executionMode,
-          subscribers: subscriberUserIds.map((user_id) => ({
-            user_type: "member" as const,
-            user_id,
-          })),
         });
         let triggerOk = true;
         let triggerErrMessage: string | null = null;
@@ -370,12 +348,6 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
           changes.assignee_id = assigneeId;
         }
         if (executionMode !== opened.execution_mode) changes.execution_mode = executionMode;
-        if (subscriberUserIds.join() !== (opened.subscriber_user_ids ?? []).join()) {
-          changes.subscribers = subscriberUserIds.map((user_id) => ({
-            user_type: "member" as const,
-            user_id,
-          }));
-        }
         await updateAutopilot.mutateAsync({ id: props.autopilotId, ...changes });
         let triggerOk = true;
         let triggerErrMessage: string | null = null;
@@ -472,29 +444,6 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
             )}
           </div>
           <div className="flex items-center gap-1">
-            {!isCreate && props.canManageAccess && (
-              <>
-                <Popover>
-                  <PopoverTrigger className="flex items-center gap-1.5 rounded-sm px-2 py-1 text-caption text-muted-foreground transition-all hover:bg-accent/60 hover:text-foreground hover:opacity-100 cursor-pointer">
-                    <Users className="size-3.5" />
-                    <span>{t(($) => $.access.title)}</span>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" sideOffset={6} keepMounted className="w-80">
-                    <PopoverHeader>
-                      <PopoverTitle>{t(($) => $.access.title)}</PopoverTitle>
-                      <PopoverDescription className="text-caption">
-                        {t(($) => $.access.description)}
-                      </PopoverDescription>
-                    </PopoverHeader>
-                    <AutopilotAccessManager
-                      autopilotId={props.autopilotId}
-                      collaborators={props.collaborators}
-                    />
-                  </PopoverContent>
-                </Popover>
-                <span className="mx-0.5 h-4 w-px bg-border" />
-              </>
-            )}
             <Tooltip>
               <TooltipTrigger
                 render={
@@ -619,12 +568,6 @@ export function AutopilotDialog(props: AutopilotDialogProps) {
               onChange={setProjectId}
             />
 
-            {executionMode === "create_issue" && (
-              <SubscribersSection
-                selectedUserIds={subscriberUserIds}
-                onChange={setSubscriberUserIds}
-              />
-            )}
 
             {isCreate && (
               <TriggerKindSection kind={triggerKind} onChange={setTriggerKind} />
@@ -920,33 +863,6 @@ function ProjectSection({
   );
 }
 
-function SubscribersSection({
-  selectedUserIds,
-  onChange,
-}: {
-  selectedUserIds: string[];
-  onChange: (next: string[]) => void;
-}) {
-  const { t } = useT("autopilots");
-  return (
-    <div>
-      <SectionLabel>{t(($) => $.dialog.section_subscribers)}</SectionLabel>
-      <p className="mb-2 text-micro text-muted-foreground">
-        {t(($) => $.dialog.subscribers_hint)}
-      </p>
-      <SubscriberMultiSelect
-        selectedIds={selectedUserIds}
-        onChange={onChange}
-      />
-    </div>
-  );
-}
-
-
-// The panel cannot speak for two schedules, and a disabled editor showing the
-// first of them is still half a truth — the one the reader would set their
-// clock by. It says what it cannot do and where the reader can: this dialog
-// only ever opens from the detail page, so the Triggers list is already on
 // screen behind it.
 function ScheduleMultipleNotice({ count }: { count: number }) {
   const { t } = useT("autopilots");

@@ -116,57 +116,6 @@ func (h *Handler) publishDocEvent(eventType, workspaceID, actorType, actorID, vi
 	h.Bus.Publish(e)
 }
 
-// canReclaimDocItem reports whether actorID (with workspace member record) may
-// reclaim a workspace doc or folder into their private space. Mirrors deletion
-// authority: workspace owners/admins, the member who created it, or the current
-// owner of the agent that created it.
-func (h *Handler) canReclaimDocItem(r *http.Request, workspaceID pgtype.UUID, actorID string, member db.Member, creatorType string, creatorID pgtype.UUID) bool {
-	if roleAllowed(member.Role, "owner", "admin") {
-		return true
-	}
-	switch creatorType {
-	case "member":
-		return uuidToString(creatorID) == actorID
-	case "agent":
-		agent, err := h.Queries.GetAgent(r.Context(), creatorID)
-		return err == nil && agent.WorkspaceID == workspaceID && uuidToString(agent.OwnerID) == actorID
-	default:
-		return false
-	}
-}
-
-// requireDocVisibilityChange guards transitions between workspace and private
-// visibility. Only human actors may flip visibility (blocking prompt-injected
-// agents from publishing private docs or reclaiming shared docs). Reclaiming a
-// workspace item to private additionally requires creator/admin authority via
-// checkReclaim.
-func (h *Handler) requireDocVisibilityChange(
-	w http.ResponseWriter,
-	r *http.Request,
-	workspaceID string,
-	toVis string,
-	noun string,
-	checkReclaim func(actorID string, member db.Member) bool,
-) (pgtype.UUID, bool) {
-	actorType, actorID := h.resolveActor(r, requestUserID(r), workspaceID)
-	if isMachineCredentialActor(r) || actorType != "member" || r.Header.Get("X-Agent-ID") != "" {
-		writeError(w, http.StatusForbidden, "only humans can change "+noun+" visibility")
-		return pgtype.UUID{}, false
-	}
-	if toVis == docVisibilityWorkspace {
-		return pgtype.UUID{}, true
-	}
-	member, ok := h.workspaceMember(w, r, workspaceID)
-	if !ok {
-		return pgtype.UUID{}, false
-	}
-	if !checkReclaim(actorID, member) {
-		writeError(w, http.StatusForbidden, "making a workspace "+noun+" private is restricted to its creator, the creating agent's owner, and workspace owners or admins")
-		return pgtype.UUID{}, false
-	}
-	return parseUUID(actorID), true
-}
-
 // redactHiddenDocTasks replaces every run tied to a private doc the viewer
 // does not own (or a deleted doc the viewer did not originate) with
 // restrictedTaskResponse, keeping agent workload counts accurate without

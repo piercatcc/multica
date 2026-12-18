@@ -79,7 +79,6 @@
     "run_blocked_target_unavailable": "未触发——该智能体不可用",
     "run_blocked_attribution": "未触发——无法确定本次运行的负责成员",
     "run_blocked_already_active": "未触发——已有运行正在进行或刚刚完成。",
-    "run_blocked_quota_exceeded": "未触发——本周期的运行额度已用尽",
     "run_blocked_generic": "未触发——本次运行已被拦截",
     "section_triggers": "触发器",
     "section_run_history": "运行历史",
@@ -90,8 +89,6 @@
     "no_project": "不关联项目",
     "project_unavailable": "项目不可用",
     "field_prompt": "运行指令",
-    "field_subscribers": "订阅者",
-    "field_subscribers_none": "无",
     "no_prompt": "还没有运行指令。",
     "copy_link": "复制链接",
     "link_copied": "链接已复制",
@@ -116,20 +113,6 @@
       "deleting": "删除中..."
     },
     "paused_project_archived": "由于所属项目已归档，自动化已暂停。恢复项目后请重新启用。"
-  },
-  "access": {
-    "title": "管理访问",
-    "description": "你添加的成员可以编辑、运行并管理这个自动化的触发器和 webhook。",
-    "current_label": "已授权",
-    "add": "添加成员",
-    "search_placeholder": "搜索成员...",
-    "no_results": "未找到成员",
-    "remove_tooltip": "移除访问权限",
-    "empty": "还没有授权任何人。",
-    "toast_granted": "已授予访问权限",
-    "toast_revoked": "已移除访问权限",
-    "toast_failed": "更新访问权限失败",
-    "owner_note": "创建者和工作区管理员始终拥有访问权限。"
   },
   "run_status": {
     "issue_created": "已创建任务",
@@ -256,7 +239,6 @@
       "trigger_disabled": "触发器已禁用",
       "autopilot_paused": "自动化已暂停",
       "autopilot_archived": "自动化已归档",
-      "quota_exceeded": "已达到运行额度",
       "actual_value": "实际值",
       "missing": "字段不存在",
       "truncated": "预览已截断，完整值见原始正文。"
@@ -326,11 +308,6 @@
     "project_hint": "同时决定运行时的执行环境 —— 该项目的仓库或本地目录",
     "no_project": "不关联项目",
     "section_output_mode": "输出模式",
-    "section_subscribers": "订阅者",
-    "subscribers_hint": "自动订阅该自动化创建的每个任务",
-    "subscribers_add": "添加订阅者",
-    "subscribers_search_placeholder": "按名称搜索成员...",
-    "subscribers_remove_tooltip": "移除",
     "section_schedule": "时间表",
     "section_trigger_kind": "触发方式",
     "trigger_kind_schedule": "时间表",

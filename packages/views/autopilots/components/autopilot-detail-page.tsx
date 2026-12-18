@@ -22,7 +22,6 @@ import { useWorkspaceId } from "@multica/core/hooks";
 import { useIssueRouteRef } from "@multica/core/issues/canonical-id";
 import { useWorkspacePaths } from "@multica/core/paths";
 import { useActorName } from "@multica/core/workspace/hooks";
-import { memberListOptions } from "@multica/core/workspace/queries";
 import { useNavigation, AppLink } from "../../navigation";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { Skeleton } from "@multica/ui/components/ui/skeleton";
@@ -85,12 +84,6 @@ import { WebhookDeliveriesSection } from "./webhook-deliveries-section";
 import { AgentPicker } from "./pickers/agent-picker";
 import { ProjectPicker } from "../../projects/components/project-picker";
 import { ProjectIcon } from "../../projects/components/project-icon";
-import {
-  PickerEmpty,
-  PickerItem,
-  PropertyPicker,
-} from "../../issues/components/pickers/property-picker";
-import { matchesPinyin } from "../../editor/extensions/pinyin-match";
 import {
   OBJECT_PAGE_BODY,
   ObjectIconMark,
@@ -768,109 +761,6 @@ function AddTriggerDialog({
   );
 }
 
-/**
- * Member subscribers as one property: the picker edits a draft while it is
- * open and saves the whole list once on close, because the server replaces
- * the list on every write.
- */
-function SubscribersProperty({ autopilot, canWrite }: { autopilot: Autopilot; canWrite: boolean }) {
-  const { t } = useT("autopilots");
-  const wsId = useWorkspaceId();
-  const { getActorName } = useActorName();
-  const updateAutopilot = useUpdateAutopilot();
-  const { data: members = [] } = useQuery({ ...memberListOptions(wsId), enabled: canWrite });
-  const [open, setOpen] = useState(false);
-  const [filter, setFilter] = useState("");
-  const [draft, setDraft] = useState<string[] | null>(null);
-
-  const savedIds = useMemo(
-    () => (autopilot.subscribers ?? []).filter((s) => s.user_type === "member").map((s) => s.user_id),
-    [autopilot.subscribers],
-  );
-  const selectedIds = draft ?? savedIds;
-
-  const value =
-    selectedIds.length === 0 ? (
-      <span className="truncate text-muted-foreground">{t(($) => $.detail.field_subscribers_none)}</span>
-    ) : selectedIds.length === 1 ? (
-      <>
-        <ActorAvatar actorType="member" actorId={selectedIds[0]!} size="xs" />
-        <span className="truncate">{getActorName("member", selectedIds[0]!)}</span>
-      </>
-    ) : (
-      <>
-        <span className="flex shrink-0 items-center -space-x-1">
-          {selectedIds.slice(0, 4).map((id) => (
-            <span key={id} className="inline-flex rounded-full ring-2 ring-background">
-              <ActorAvatar actorType="member" actorId={id} size="xs" />
-            </span>
-          ))}
-        </span>
-        <span className="truncate tabular-nums text-muted-foreground">{selectedIds.length}</span>
-      </>
-    );
-
-  if (!canWrite) return value;
-
-  const query = filter.trim().toLowerCase();
-  const filtered = members.filter(
-    (m) => !query || m.name.toLowerCase().includes(query) || matchesPinyin(m.name, query),
-  );
-
-  const handleOpenChange = (next: boolean) => {
-    setOpen(next);
-    if (next) {
-      setDraft(savedIds);
-      return;
-    }
-    setFilter("");
-    const changed =
-      draft !== null &&
-      (draft.length !== savedIds.length || draft.some((id) => !savedIds.includes(id)));
-    setDraft(null);
-    if (!changed) return;
-    updateAutopilot.mutate(
-      {
-        id: autopilot.id,
-        subscribers: draft.map((user_id) => ({ user_type: "member" as const, user_id })),
-      },
-      { onError: () => toast.error(t(($) => $.dialog.toast_update_failed)) },
-    );
-  };
-
-  const toggle = (userId: string) => {
-    setDraft((prev) => {
-      const current = prev ?? savedIds;
-      return current.includes(userId) ? current.filter((id) => id !== userId) : [...current, userId];
-    });
-  };
-
-  return (
-    <PropertyPicker
-      open={open}
-      onOpenChange={handleOpenChange}
-      width="w-64"
-      align="start"
-      searchable
-      searchPlaceholder={t(($) => $.dialog.subscribers_search_placeholder)}
-      onSearchChange={setFilter}
-      triggerRender={<button type="button" className={PROPERTY_TRIGGER} />}
-      trigger={value}
-    >
-      {filtered.length === 0 ? (
-        <PickerEmpty />
-      ) : (
-        filtered.map((m) => (
-          <PickerItem key={m.user_id} selected={selectedIds.includes(m.user_id)} onClick={() => toggle(m.user_id)}>
-            <ActorAvatar actorType="member" actorId={m.user_id} size="sm" />
-            <span className="truncate">{m.name}</span>
-          </PickerItem>
-        ))
-      )}
-    </PropertyPicker>
-  );
-}
-
 function AutopilotProperties({ autopilot, canWrite }: { autopilot: Autopilot; canWrite: boolean }) {
   const { t } = useT("autopilots");
   const wsId = useWorkspaceId();
@@ -1010,11 +900,6 @@ function AutopilotProperties({ autopilot, canWrite }: { autopilot: Autopilot; ca
           </AppLink>
         )}
       </ObjectProperty>
-      {autopilot.execution_mode === "create_issue" && (
-        <ObjectProperty label={t(($) => $.detail.field_subscribers)}>
-          <SubscribersProperty autopilot={autopilot} canWrite={canWrite} />
-        </ObjectProperty>
-      )}
       <ObjectProperty label={t(($) => $.detail.field_created_by)}>
         {/* Creator may be a member or an agent: the HTTP create path stamps
             member today, but backend logic also writes created_by_type=agent.
@@ -1137,15 +1022,10 @@ export function AutopilotDetailPage({ autopilotId }: { autopilotId: string }) {
   }
 
   const { autopilot, triggers } = data;
-  const collaborators = data.collaborators ?? [];
   // Treat an absent can_write (older server) as "allowed" — the backend is the
   // real gate, so the UI only hides controls when the server explicitly says
   // the caller cannot write.
   const canWrite = autopilot.can_write !== false;
-  // Managing the access list is narrower than write: granted collaborators can
-  // edit/run but cannot grant/revoke. Fall back to canWrite when the server
-  // doesn't send the field (older backend).
-  const canManageAccess = autopilot.can_manage_access ?? canWrite;
 
   const handleDelete = async () => {
     setDeleting(true);
@@ -1372,14 +1252,8 @@ export function AutopilotDetailPage({ autopilotId }: { autopilotId: string }) {
             assignee_type: autopilot.assignee_type,
             assignee_id: autopilot.assignee_id,
             execution_mode: autopilot.execution_mode as AutopilotExecutionMode,
-            subscriber_user_ids:
-              autopilot.subscribers
-                ?.filter((s) => s.user_type === "member")
-                .map((s) => s.user_id) ?? [],
           }}
           triggers={triggers}
-          collaborators={collaborators}
-          canManageAccess={canManageAccess}
         />
       )}
       <AlertDialog

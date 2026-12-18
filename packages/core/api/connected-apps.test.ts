@@ -37,6 +37,17 @@ const request = {
 };
 
 describe("Connected Apps API parsing", () => {
+  it("checks impact and disconnects a personal app through the same account route", async () => {
+    const impact = respondWith({ agents: [] });
+    await expect(impact.client.getPersonalAppImpact("app:1")).resolves.toEqual({ agents: [] });
+    expect(impact.fetchMock.mock.calls[0]?.[0]).toBe("https://api.example.test/api/apps/personal/connections/app%3A1/impact");
+
+    const disconnect = respondWith({});
+    await disconnect.client.deletePersonalAppConnection("app:1");
+    expect(disconnect.fetchMock.mock.calls[0]?.[0]).toBe("https://api.example.test/api/apps/personal/connections/app%3A1");
+    expect(disconnect.fetchMock.mock.calls[0]?.[1]?.method).toBe("DELETE");
+  });
+
   it("reads the overview and falls back to empty when it is malformed", async () => {
     let { client } = respondWith({
       catalog_mode: "custom",

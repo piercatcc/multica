@@ -57,7 +57,7 @@ func (h *Handler) ListDaemonWorkspaces(w http.ResponseWriter, r *http.Request) {
 		}
 		resp = make([]DaemonWorkspaceResponse, 0, len(rows))
 		for _, row := range rows {
-			if boundWorkspaceID != "" && uuidToString(row.ID) != boundWorkspaceID {
+			if !h.personalWorkspaceVisible(row.ID) || (boundWorkspaceID != "" && uuidToString(row.ID) != boundWorkspaceID) {
 				continue
 			}
 			resp = append(resp, h.daemonWorkspaceToResponse(row.ID, row.Name, row.UpdatedAt, row.RuntimeProfilesVersion))

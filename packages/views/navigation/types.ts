@@ -21,7 +21,7 @@ export interface NavigationAdapter {
    *     modifier-click on links and mentions should use).
    *   - `true` → foreground tab (explicit "Open in new tab" toolbar buttons,
    *     where the user is asking to move into the new context).
-   * Cross-workspace paths always switch workspace, regardless of `activate`.
+   * Paths outside the current workspace are ignored.
    */
   openInNewTab?: (
     path: string,
@@ -32,13 +32,6 @@ export interface NavigationAdapter {
   openIssueInNewWindow?: (path: string, title: string) => void;
   /** Web only: hand an issue path to the installed desktop app. */
   openInDesktop?: (path: string) => void;
-  /**
-   * Desktop only: show a workspace in its own window, or focus the window
-   * that already shows it.
-   */
-  openWorkspaceInNewWindow?: (slug: string) => void;
-  /** Desktop only: slugs of the workspaces other windows currently show. */
-  workspacesInOtherWindows?: () => readonly string[];
   /** Return a shareable URL for a path. Web: origin + path. Desktop: public web URL of the connected environment. */
   getShareableUrl: (path: string) => string;
   /**

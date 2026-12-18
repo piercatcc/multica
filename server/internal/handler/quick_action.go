@@ -31,17 +31,7 @@ import (
 //     the execution log, and pending-task coalescing are inherited from the
 //     comment path rather than reimplemented — the MUL-3375 lesson about four
 //     drifting copies of one trigger decision.
-//   - PERMISSION IS CHECKED IN EXACTLY ONE PLACE: RunQuickAction. The list
-//     endpoint does no permission work and hides nothing beyond `private`
-//     ownership. Filtering the sidebar by invoke permission was tried and
-//     removed: it made two people looking at one issue see different sidebars
-//     with no explanation, which is harder to debug than a button that says
-//     why it refused.
-//   - `visibility` is the author's stated intent, not an authorization
-//     decision. A `public` action may only bind a target every member can invoke,
-//     so it is runnable by construction; the run-time gate still has the final
-//     say, so a target that goes private later fails loudly at click time
-//     rather than silently granting anything.
+//   - Catalog reads and writes are scoped to the creator. RunQuickAction verifies target invocation separately.
 //   - The prompt is sent VERBATIM. There is no interpolation and no runtime
 //     input: every variable considered ({{issue.title}}, {{issue.identifier}},
 //     {{issue.url}}, {{user.name}}, {{date}}) named something the agent
@@ -73,7 +63,7 @@ var quickActionTemplateTokenRe = regexp.MustCompile(`\{\{[^}]*\}\}`)
 // normal mention pipeline, so a mention inside it acts on every click:
 //
 //   - agent / squad / all -> enqueues a SECOND target beside the configured
-//     one, breaking the invariant the permission model rests on (a public
+//     one, breaking the invariant the permission model rests on (an
 //     action runs exactly the target it was validated against). The sidebar
 //     reports only the first outcome, so the extra run is invisible.
 //   - member -> notification_listeners.go adds them to the mention recipients
@@ -103,16 +93,7 @@ type QuickActionResponse struct {
 	CreatedAt    string  `json:"created_at"`
 	UpdatedAt    string  `json:"updated_at"`
 
-	// Target identity, for display. Always populated when the target resolves:
-	// a `public` action binds a publicly-invocable agent whose name everyone
-	// can already see, and a `private` action is only ever returned to its
-	// creator — so there is nothing left to redact.
 	TargetName string `json:"target_name,omitempty"`
-	// TargetPublic reports whether the bound target is currently invocable by
-	// every workspace member. Plain metadata, not a verdict: settings renders
-	// it beside the binding so a `public` action pointing at a now-private
-	// agent is visibly wrong without a bespoke "broken" state.
-	TargetPublic bool `json:"target_public"`
 	// TargetMissing marks an archived or deleted target.
 	TargetMissing bool `json:"target_missing"`
 }
@@ -186,14 +167,10 @@ func validateQuickActionAssignee(assigneeType, assigneeID string) error {
 }
 
 func normalizeQuickActionVisibility(raw string) (string, error) {
-	v := strings.TrimSpace(raw)
-	if v == "" {
-		return "public", nil
+	if v := strings.TrimSpace(raw); v != "" && v != "private" {
+		return "", fmt.Errorf("shared quick actions are not supported")
 	}
-	if v != "public" && v != "private" {
-		return "", fmt.Errorf("visibility must be \"public\" or \"private\"")
-	}
-	return v, nil
+	return "private", nil
 }
 
 // Target resolution
@@ -250,48 +227,16 @@ func (h *Handler) resolveQuickActionTarget(ctx context.Context, qa db.QuickActio
 	}
 }
 
-// agentInvocableByEveryone reports whether every workspace member may invoke
-// this agent — `public_to` carrying a `workspace` target.
-//
-// A `public_to` agent whose allow-list names specific members does NOT count:
-// binding one to a public quick action would make the "everyone" promise false
-// for the members left out. Fails closed on a lookup error.
-func (h *Handler) agentInvocableByEveryone(ctx context.Context, agent db.Agent) bool {
-	if agent.PermissionMode != "public_to" {
-		return false
-	}
-	targets, err := h.Queries.ListAgentInvocationTargets(ctx, agent.ID)
-	if err != nil {
-		return false
-	}
-	for _, t := range targets {
-		if t.TargetType == "workspace" {
-			return true
-		}
-	}
-	return false
-}
-
-// quickActionCatalog is a batched resolver for the list endpoint.
-//
-// The single-row path issues a GetAgent (plus GetSquad) AND a
-// ListAgentInvocationTargets per action. At the 30-action cap that is 60-90
-// sequential round-trips on every sidebar and settings load. This loads the
-// workspace's agents, squads, and invocation targets in THREE queries and
-// answers from memory. Workspaces are small-team scale, so listing all agents
-// costs less than thirty point lookups.
+// Resolve catalog targets in two queries, independent of the number of actions.
 type quickActionCatalog struct {
 	agents map[string]db.Agent
 	squads map[string]db.Squad
-	// publicAgents holds agent ids every workspace member may invoke.
-	publicAgents map[string]bool
 }
 
 func (h *Handler) loadQuickActionCatalog(ctx context.Context, workspaceID pgtype.UUID) quickActionCatalog {
 	cat := quickActionCatalog{
-		agents:       map[string]db.Agent{},
-		squads:       map[string]db.Squad{},
-		publicAgents: map[string]bool{},
+		agents: map[string]db.Agent{},
+		squads: map[string]db.Squad{},
 	}
 
 	agents, err := h.Queries.ListAgents(ctx, workspaceID)
@@ -301,10 +246,8 @@ func (h *Handler) loadQuickActionCatalog(ctx context.Context, workspaceID pgtype
 		// everything that matters anyway.
 		return cat
 	}
-	agentIDs := make([]pgtype.UUID, 0, len(agents))
 	for _, a := range agents {
 		cat.agents[uuidToString(a.ID)] = a
-		agentIDs = append(agentIDs, a.ID)
 	}
 
 	if squads, err := h.Queries.ListSquads(ctx, workspaceID); err == nil {
@@ -313,55 +256,39 @@ func (h *Handler) loadQuickActionCatalog(ctx context.Context, workspaceID pgtype
 		}
 	}
 
-	if len(agentIDs) > 0 {
-		targets, err := h.Queries.ListAgentInvocationTargetsByAgentIDs(ctx, agentIDs)
-		if err == nil {
-			for _, t := range targets {
-				if t.TargetType == "workspace" {
-					cat.publicAgents[uuidToString(t.AgentID)] = true
-				}
-			}
-		}
-	}
 	return cat
 }
 
-// resolve mirrors resolveQuickActionTarget + agentInvocableByEveryone, but
-// entirely from the pre-loaded maps. The two must agree; the shared shape of
-// quickActionTarget is what keeps them honest.
-func (c quickActionCatalog) resolve(qa db.QuickAction) (quickActionTarget, bool) {
+func (c quickActionCatalog) resolve(qa db.QuickAction) quickActionTarget {
 	if qa.AssigneeType == "" {
-		return quickActionTarget{Found: true}, true
+		return quickActionTarget{Found: true}
 	}
 	if qa.AssigneeType == "squad" {
 		squad, ok := c.squads[uuidToString(qa.AssigneeID)]
 		if !ok || squad.ArchivedAt.Valid {
-			return quickActionTarget{}, false
+			return quickActionTarget{}
 		}
 		leader, ok := c.agents[uuidToString(squad.LeaderID)]
 		if !ok {
-			return quickActionTarget{}, false
+			return quickActionTarget{}
 		}
 		name := squad.Name
-		return quickActionTarget{Agent: leader, Name: name, Found: true},
-			c.publicAgents[uuidToString(leader.ID)] && leader.PermissionMode == "public_to"
+		return quickActionTarget{Agent: leader, Name: name, Found: true}
 	}
 	agent, ok := c.agents[uuidToString(qa.AssigneeID)]
 	if !ok {
-		return quickActionTarget{}, false
+		return quickActionTarget{}
 	}
-	return quickActionTarget{Agent: agent, Name: agent.Name, Found: true},
-		c.publicAgents[uuidToString(agent.ID)] && agent.PermissionMode == "public_to"
+	return quickActionTarget{Agent: agent, Name: agent.Name, Found: true}
 }
 
 // quickActionToResponseFrom builds a row's response off the batched catalog.
 func quickActionToResponseFrom(qa db.QuickAction, cat quickActionCatalog) QuickActionResponse {
 	resp := baseQuickActionResponse(qa)
-	target, targetPublic := cat.resolve(qa)
+	target := cat.resolve(qa)
 	resp.TargetMissing = !target.Found
 	if target.Found {
 		resp.TargetName = target.Name
-		resp.TargetPublic = targetPublic
 	}
 	return resp
 }
@@ -377,7 +304,7 @@ func baseQuickActionResponse(qa db.QuickAction) QuickActionResponse {
 		AssigneeType: qa.AssigneeType,
 		AssigneeID:   uuidToString(qa.AssigneeID),
 		Prompt:       qa.Prompt,
-		Visibility:   qa.Visibility,
+		Visibility:   "private",
 		Status:       qa.Status,
 		LastUsedAt:   timestampToPtr(qa.LastUsedAt),
 		UseCount:     qa.UseCount,
@@ -396,20 +323,13 @@ func (h *Handler) quickActionToResponse(ctx context.Context, qa db.QuickAction) 
 	resp.TargetMissing = !target.Found
 	if target.Found {
 		resp.TargetName = target.Name
-		resp.TargetPublic = qa.AssigneeType == "" || h.agentInvocableByEveryone(ctx, target.Agent)
 	}
 	return resp
 }
 
 // Management gate
 
-// requireQuickActionActor resolves the acting member. Agents are rejected: an
-// agent inherits its runtime owner's credentials, and without this an admin's
-// agent could mass-produce actions that then appear in everyone's sidebar.
-//
-// The role check is deliberately NOT here — it depends on the visibility being
-// written. A `public` action is workspace furniture and needs owner/admin; a
-// `private` one is personal and any member may create it.
+// Only a human can manage personal quick actions.
 func (h *Handler) requireQuickActionActor(w http.ResponseWriter, r *http.Request) (workspaceID, userID string, ok bool) {
 	workspaceID = h.resolveWorkspaceID(r)
 	userID, ok = requireUserID(w, r)
@@ -426,18 +346,7 @@ func (h *Handler) requireQuickActionActor(w http.ResponseWriter, r *http.Request
 	return workspaceID, userID, true
 }
 
-// loadReachableQuickAction fetches an action and enforces the ONE rule that
-// governs who may touch a private one: it belongs to its creator and nobody
-// else, whatever they know its id.
-//
-// This exists because the check used to be inline and only in RunQuickAction.
-// Update and Render reached rows by (id, workspace) alone, so any member who
-// learned a UUID — an action-created comment carries one — could rewrite or
-// read back another member's private prompt. Centralizing it means a new
-// endpoint cannot forget the rule by omission.
-//
-// A private action the caller does not own reports 404, not 403: whether a
-// given UUID exists is itself not the caller's business.
+// Check ownership even for actions marked public by older versions.
 func (h *Handler) loadReachableQuickAction(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -449,12 +358,10 @@ func (h *Handler) loadReachableQuickAction(
 		writeError(w, http.StatusNotFound, "quick action not found")
 		return db.QuickAction{}, false
 	}
-	if qa.Visibility == "private" {
-		viewer := h.quickActionViewer(r, userID, workspaceID)
-		if !viewer.Valid || viewer != qa.CreatedByID {
-			writeError(w, http.StatusNotFound, "quick action not found")
-			return db.QuickAction{}, false
-		}
+	viewer := h.quickActionViewer(r, userID, workspaceID)
+	if !viewer.Valid || viewer != qa.CreatedByID {
+		writeError(w, http.StatusNotFound, "quick action not found")
+		return db.QuickAction{}, false
 	}
 	return qa, true
 }
@@ -462,8 +369,7 @@ func (h *Handler) loadReachableQuickAction(
 // quickActionViewer is the member whose private quick actions this request may
 // reach. A task token's user id is the runtime owner, not whoever started the
 // run, so a run another member started gets an invalid UUID: it matches no
-// creator and leaves only public actions. Lookup failures fail closed the same
-// way.
+// creator. Lookup failures also fail closed.
 func (h *Handler) quickActionViewer(r *http.Request, userID string, workspaceID pgtype.UUID) pgtype.UUID {
 	ok, err := h.requestRepresentsUser(r, userID, workspaceID)
 	if err != nil {
@@ -479,21 +385,6 @@ func (h *Handler) quickActionViewer(r *http.Request, userID string, workspaceID 
 	return viewer
 }
 
-// requirePublicQuickActionRole gates writes that leave an action `public`.
-// Returns false having already written the error response.
-func (h *Handler) requirePublicQuickActionRole(w http.ResponseWriter, r *http.Request, workspaceID string) bool {
-	_, ok := h.requireWorkspaceRole(w, r, workspaceID, "workspace not found", "owner", "admin")
-	return ok
-}
-
-// Handlers
-
-// ListQuickActions returns the workspace catalog. It performs NO permission
-// work: `private` rows are scoped to their creator by the query (that is what
-// the field means, not a permission check), and every other row is returned to
-// everyone. Whether the caller may RUN one is answered by RunQuickAction. The
-// creator is matched against quickActionViewer, never the raw user id, because
-// a task token's user id is its runtime owner.
 func (h *Handler) ListQuickActions(w http.ResponseWriter, r *http.Request) {
 	workspaceID := h.resolveWorkspaceID(r)
 	wsUUID, ok := parseUUIDOrBadRequest(w, workspaceID, "workspace id")
@@ -548,9 +439,6 @@ func (h *Handler) CreateQuickAction(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if visibility == "public" && !h.requirePublicQuickActionRole(w, r, workspaceID) {
-		return
-	}
 	name, err := validateQuickActionName(req.Name)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -576,7 +464,7 @@ func (h *Handler) CreateQuickAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !h.validateQuickActionBinding(w, r, req.AssigneeType, assigneeUUID, wsUUID, visibility) {
+	if !h.validateQuickActionBinding(w, r, req.AssigneeType, assigneeUUID, wsUUID) {
 		return
 	}
 
@@ -629,26 +517,14 @@ func (h *Handler) UpdateQuickAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The resulting visibility decides the role needed, so resolve it first.
-	// Editing an already-public action also requires the role, otherwise a
-	// member could rewrite the prompt behind a workspace-wide button.
-	visibility := existing.Visibility
 	if req.Visibility != nil {
-		normalized, err := normalizeQuickActionVisibility(*req.Visibility)
-		if err != nil {
+		if _, err := normalizeQuickActionVisibility(*req.Visibility); err != nil {
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		visibility = normalized
 	}
-	if (visibility == "public" || existing.Visibility == "public") && !h.requirePublicQuickActionRole(w, r, workspaceID) {
-		return
-	}
-
 	params := db.UpdateQuickActionParams{ID: idUUID, WorkspaceID: wsUUID}
-	if req.Visibility != nil {
-		params.Visibility = pgtype.Text{String: visibility, Valid: true}
-	}
+	params.Visibility = pgtype.Text{String: "private", Valid: true}
 
 	if req.Name != nil {
 		name, err := validateQuickActionName(*req.Name)
@@ -667,9 +543,7 @@ func (h *Handler) UpdateQuickAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// assignee_type and assignee_id move together so a type swap can never
-	// land with a mismatched id (the same rule autopilot enforces). The
-	// binding is re-validated against the RESULTING visibility, so flipping an
-	// action to public with a private agent still bound is caught here.
+	// land with a mismatched id.
 	newType := existing.AssigneeType
 	newID := uuidToString(existing.AssigneeID)
 	if req.AssigneeType != nil {
@@ -693,7 +567,7 @@ func (h *Handler) UpdateQuickAction(w http.ResponseWriter, r *http.Request) {
 		params.AssigneeType = pgtype.Text{String: newType, Valid: true}
 		params.AssigneeID = newUUID
 	}
-	if !h.validateQuickActionBinding(w, r, newType, newUUID, wsUUID, visibility) {
+	if !h.validateQuickActionBinding(w, r, newType, newUUID, wsUUID) {
 		return
 	}
 
@@ -742,18 +616,8 @@ func (h *Handler) DeleteQuickAction(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	existing, ok := h.loadReachableQuickAction(w, r, idUUID, wsUUID, userID)
+	_, ok = h.loadReachableQuickAction(w, r, idUUID, wsUUID, userID)
 	if !ok {
-		return
-	}
-	// A public action is workspace furniture; a private one belongs to its
-	// creator and nobody else may remove it.
-	if existing.Visibility == "public" {
-		if !h.requirePublicQuickActionRole(w, r, workspaceID) {
-			return
-		}
-	} else if uuidToString(existing.CreatedByID) != userID {
-		writeError(w, http.StatusForbidden, "only the creator can delete a private quick action")
 		return
 	}
 
@@ -776,10 +640,7 @@ func trimmedWithinLimit(w http.ResponseWriter, raw string, limit int, field stri
 	return v, true
 }
 
-// validateQuickActionBinding checks that the target exists in this workspace
-// and, for a `public` action, that every member can invoke it. Writes the 400
-// itself and returns false when the binding is rejected.
-func (h *Handler) validateQuickActionBinding(w http.ResponseWriter, r *http.Request, assigneeType string, id, workspaceID pgtype.UUID, visibility string) bool {
+func (h *Handler) validateQuickActionBinding(w http.ResponseWriter, r *http.Request, assigneeType string, id, workspaceID pgtype.UUID) bool {
 	if assigneeType == "" {
 		return true
 	}
@@ -787,13 +648,6 @@ func (h *Handler) validateQuickActionBinding(w http.ResponseWriter, r *http.Requ
 	target := h.resolveQuickActionTarget(r.Context(), qa)
 	if !target.Found {
 		writeError(w, http.StatusBadRequest, "assignee not found in this workspace")
-		return false
-	}
-	// A public action promises "everyone can run this". Binding a target the
-	// team cannot invoke would make that promise false on the first click, so
-	// it is refused at write time instead.
-	if visibility == "public" && !h.agentInvocableByEveryone(r.Context(), target.Agent) {
-		writeError(w, http.StatusBadRequest, "a public quick action must use an agent every workspace member can trigger; make the agent public or set this action to private")
 		return false
 	}
 	return true

@@ -25,13 +25,7 @@
     "destination": "Destination",
     "root": "Docs (top level)",
     "current": "Current",
-    "confirm": "Move",
-    "workspace_root": "Workspace (top level)",
-    "private_root": "Only me (top level)",
-    "confirm_publish": "Move & publish",
-    "confirm_private": "Move to Only me",
-    "hint_publish": "This will make it visible and editable to all workspace members.",
-    "hint_private": "This will make it visible only to you and disconnect other live editors."
+    "confirm": "Move"
   },
   "delete": {
     "title": "Delete this doc?",
@@ -47,18 +41,14 @@
     "empty_folder": "Empty folder",
     "settings": "Display settings",
     "sort_label": "Order",
-    "sort_manual": "Team order (manual)",
+    "sort_manual": "Manual order",
     "sort_name": "Name (A–Z)",
     "sort_updated": "Recently updated",
     "sort_created": "Created date",
     "show_count": "Show doc count",
     "collapse_all": "Collapse all",
     "expand_all": "Expand all",
-    "folder_name_placeholder": "Folder name...",
-    "section_workspace": "Workspace",
-    "section_private": "Only me",
-    "private_empty": "Private docs only you can see",
-    "new_in_section": "New in {{section}}"
+    "folder_name_placeholder": "Folder name..."
   },
   "editor": {
     "placeholder": "Write, or type / for commands...",
@@ -139,12 +129,12 @@
     }
   },
   "intro": {
-    "title": "Keep team knowledge with your agents",
-    "description": "Put onboarding checklists, project decisions, and runbooks in your workspace. Members and agents can read and edit them, and every change can be restored.",
+    "title": "Keep your notes with your agents",
+    "description": "Write notes, record decisions, and restore earlier versions.",
     "slides": {
       "library": {
-        "title": "Team knowledge in one place",
-        "description": "Docs and folders belong to the whole workspace. Every member can open and edit them."
+        "title": "Organize your docs",
+        "description": "Use folders to keep related documents together."
       },
       "agents": {
         "title": "@ an agent to keep writing",
@@ -156,7 +146,7 @@
       }
     },
     "art": {
-      "folder": "Team",
+      "folder": "Projects",
       "doc_title": "Onboarding checklist",
       "doc_meta": "Mia · edited 2 hours ago",
       "heading": "Week one",
@@ -169,27 +159,5 @@
       "change": "Runbook · added 4 steps",
       "from_comment": "From a comment"
     }
-  },
-  "visibility": {
-    "workspace": "Workspace",
-    "private": "Only me",
-    "private_title": "Only visible to you",
-    "private_description": "Only you and agents you run can view, comment on, and edit this doc.",
-    "publish_to_workspace": "Publish to workspace",
-    "publish_destination": "Publish to workspace",
-    "publish_confirm_button": "Publish to workspace",
-    "publish_confirm_into": "Publish to \"{{folder}}\"",
-    "publish_note": "Everyone in the workspace can view and edit it. The link and version history stay the same.",
-    "publish_dialog_title": "Publish \"{{title}}\" to workspace?",
-    "publish_folder_dialog_title": "Publish folder \"{{title}}\" to workspace?",
-    "publish_folder_note": "This folder and every doc inside it will become visible and editable to all workspace members.",
-    "make_private": "Make private",
-    "make_private_title": "Make \"{{title}}\" private?",
-    "make_private_description": "Only you will be able to view and edit this doc. Other live editors will be disconnected immediately.",
-    "make_private_folder_title": "Make folder \"{{title}}\" private?",
-    "make_private_folder_description": "This folder and every doc inside it will become visible only to you. Other live editors will be disconnected immediately.",
-    "make_private_confirm": "Make private",
-    "published_toast": "Published to workspace",
-    "made_private_toast": "Moved to Only me"
   }
 }

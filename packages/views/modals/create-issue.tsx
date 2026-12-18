@@ -101,7 +101,6 @@ import {
 import { FileUploadButton } from "@multica/ui/components/common/file-upload-button";
 import { BorderBeam } from "@multica/ui/components/common/border-beam";
 import { ClearablePillButton, PillButton } from "../common/pill-button";
-import { useComposerVoice, VoiceDialogFooter, VoiceMicButton } from "../voice";
 import { ActorAvatar } from "../common/actor-avatar";
 import { PropertyIcon } from "../common/property-icon";
 import {
@@ -110,7 +109,6 @@ import {
 } from "../issues/components/pickers/custom-property-picker";
 import { IssuePickerModal } from "./issue-picker-modal";
 import { useT } from "../i18n";
-import { StorageLimitNotice, storageLimitRefusal, type StorageLimitRefusal } from "../billing/storage-limit-notice";
 import { SourceContextPreviewCard, useSourceContextFailureMessage } from "./source-context-preview";
 import { CopyParentFields } from "./copy-parent-fields";
 
@@ -227,11 +225,6 @@ export function ManualCreatePanel({
   const [formResetKey, setFormResetKey] = useState(0);
   const titleEditorRef = useRef<TitleEditorRef>(null);
   const descEditorRef = useRef<ContentEditorRef>(null);
-  // Dictation lands in the description. No send from the strip: creating
-  // needs a title, which voice does not fill.
-  const voice = useComposerVoice({
-    insert: (text) => descEditorRef.current?.insertText(text) ?? false,
-  });
   const { isDragOver: descDragOver, dropZoneProps: descDropZoneProps } = useFileDropZone({
     onDrop: (files) => files.forEach((f) => descEditorRef.current?.uploadFile(f)),
   });
@@ -373,10 +366,7 @@ export function ManualCreatePanel({
     attachments: draftAttachments,
     handleUpload,
     gate,
-    storageRefusal,
-    dismissStorageRefusal,
   } = useIssueCreateUploads("manual", uploadGate, descEditorRef);
-  const [storageCopyRefusal, setStorageCopyRefusal] = useState<StorageLimitRefusal | null>(null);
 
   // Sync field changes to the draft store — manual-only fields to the manual
   // slot, project / priority / due date to the shared slot.
@@ -784,11 +774,6 @@ export function ManualCreatePanel({
     } catch (err) {
       // A sub-issue copies its source attachments; a full workspace refuses
       // that before creating anything (MUL-9489).
-      const copyRefusal = anchorCommentId ? storageLimitRefusal(err, "") : null;
-      if (copyRefusal) {
-        if (mountedRef.current) setStorageCopyRefusal({ ...copyRefusal, kind: "copy" });
-        return false;
-      }
       const sourceCode = err instanceof ApiError && err.body && typeof err.body === "object"
         ? (err.body as { code?: unknown }).code
         : undefined;
@@ -1127,7 +1112,7 @@ export function ManualCreatePanel({
             </div>
 
             {/* Title */}
-            <div className="px-5 pb-2 shrink-0" onFocusCapture={voice.onFocusCapture}>
+            <div className="px-5 pb-2 shrink-0">
               <TitleEditor
                 key={formResetKey}
                 ref={titleEditorRef}
@@ -1144,8 +1129,6 @@ export function ManualCreatePanel({
             {/* Description — takes remaining space */}
             <div
               {...descDropZoneProps}
-              ref={voice.rootRef}
-              onFocusCapture={voice.onFocusCapture}
               className="relative flex flex-1 min-h-0 overflow-y-auto px-5"
             >
               <ContentEditor
@@ -1164,20 +1147,6 @@ export function ManualCreatePanel({
               {descDragOver && <FileDropOverlay />}
             </div>
 
-            {storageRefusal && (
-              <StorageLimitNotice
-                refusal={storageRefusal}
-                onDismiss={dismissStorageRefusal}
-                className="mx-5 mb-2"
-              />
-            )}
-            {storageCopyRefusal && (
-              <StorageLimitNotice
-                refusal={storageCopyRefusal}
-                onDismiss={() => setStorageCopyRefusal(null)}
-                className="mx-5 mb-2"
-              />
-            )}
 
             {anchorCommentId && (
               <SourceContextPreviewCard
@@ -1627,14 +1596,13 @@ export function ManualCreatePanel({
                 for why (MUL-6236). Tooltip renders no DOM and
                 TooltipContent is portaled, so the Create button stays a direct
                 grid child in both branches below. */}
-            <VoiceDialogFooter voice={voice}>
+            <div className="relative shrink-0">
               <div className="grid grid-cols-[auto_1fr] items-center gap-x-2 gap-y-2.5 border-t px-4 py-3 shrink-0 sm:flex sm:flex-wrap">
                 <div className="flex min-h-7 items-center gap-2 sm:mr-auto">
                   <FileUploadButton
                     multiple
                     onSelect={(file) => descEditorRef.current?.uploadFile(file)}
                   />
-                  <VoiceMicButton voice={voice} />
                 </div>
                 <TooltipHint label={t(($) => $.create_issue.switch_to_agent_tooltip)}>
                   <button
@@ -1670,7 +1638,7 @@ export function ManualCreatePanel({
                   createButton
                 )}
               </div>
-            </VoiceDialogFooter>
+            </div>
     </>
   );
 }

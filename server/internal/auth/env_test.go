@@ -1,8 +1,6 @@
 package auth
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"testing"
 )
 
@@ -68,47 +66,5 @@ func TestValidateJWTSecretForEnv(t *testing.T) {
 				t.Fatalf("ValidateJWTSecretForEnv(%q, %q) = %v, want nil", tt.secret, tt.appEnv, err)
 			}
 		})
-	}
-}
-
-func TestHashAndVerifyVerificationCode(t *testing.T) {
-	t.Setenv(VerificationCodeSecretEnv, "unit-test-hmac-secret-key-0123456789abcdef")
-
-	email := "Alice@Example.com"
-	code := "482913"
-
-	digest := HashVerificationCode(email, code)
-	if len(digest) != 64 {
-		t.Fatalf("expected 64-char hex digest, got %d (%q)", len(digest), digest)
-	}
-	if digest == code {
-		t.Fatal("digest must not equal plaintext code")
-	}
-
-	plainSHA := sha256.Sum256([]byte("alice@example.com" + code))
-	if digest == hex.EncodeToString(plainSHA[:]) {
-		t.Fatal("digest must be keyed HMAC, not unkeyed SHA-256")
-	}
-
-	if !VerifyVerificationCodeHash("  alice@example.com ", " 482913 ", digest) {
-		t.Fatal("expected normalized email and code to verify")
-	}
-	if VerifyVerificationCodeHash("bob@example.com", code, digest) {
-		t.Fatal("digest must be bound to recipient email")
-	}
-	if VerifyVerificationCodeHash(email, "000000", digest) {
-		t.Fatal("wrong code must not verify")
-	}
-	if VerifyVerificationCodeHash(email, code, "") {
-		t.Fatal("empty hash must not verify")
-	}
-	if VerifyVerificationCodeHash(email, code, "not-hex") {
-		t.Fatal("malformed hex hash must not verify")
-	}
-
-	// Rotating the dedicated server secret invalidates digests created with the previous secret.
-	t.Setenv(VerificationCodeSecretEnv, "different-hmac-secret-key-fedcba9876543210")
-	if VerifyVerificationCodeHash(email, code, digest) {
-		t.Fatal("digest created with a different server key must not verify")
 	}
 }

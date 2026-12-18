@@ -10,10 +10,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -22,32 +22,19 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
+	"github.com/multica-ai/multica/server/internal/middleware"
 	"github.com/multica-ai/multica/server/internal/realtime"
-	"github.com/multica-ai/multica/server/internal/service"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 var (
 	testServer      *httptest.Server
+	fixtureTeardown http.Handler
 	testPool        *pgxpool.Pool
 	testToken       string
 	testUserID      string
 	testWorkspaceID string
-
-	integrationSentCodesMu sync.Mutex
-	integrationSentCodes   = map[string]string{}
 )
-
-func lastIntegrationSentCode(t *testing.T, email string) string {
-	t.Helper()
-	integrationSentCodesMu.Lock()
-	code := integrationSentCodes[strings.ToLower(strings.TrimSpace(email))]
-	integrationSentCodesMu.Unlock()
-	if code == "" {
-		t.Fatalf("no verification code captured for %s", email)
-	}
-	return code
-}
 
 // jwtSecret is resolved at runtime via auth.JWTSecret() so it respects
 // the JWT_SECRET env var (set in .env) and stays in sync with the server.
@@ -91,16 +78,8 @@ func TestMain(m *testing.M) {
 	registerListeners(bus, hub)
 	// Same wiring as main.go: HTTP writes through the test server log activity.
 	registerActivityListeners(bus, db.New(pool))
-	emailSvc := service.NewEmailService()
-	emailSvc.SetVerificationCodeSender(func(to, code string) error {
-		integrationSentCodesMu.Lock()
-		integrationSentCodes[strings.ToLower(strings.TrimSpace(to))] = code
-		integrationSentCodesMu.Unlock()
-		return nil
-	})
-	router, _ := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{
-		EmailService: emailSvc,
-	})
+	router, h := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{})
+	fixtureTeardown = middleware.Auth(h.Queries, nil, nil)(http.HandlerFunc(h.DeleteWorkspace))
 	testServer = httptest.NewServer(router)
 
 	// Generate a JWT token directly for the test user
@@ -307,168 +286,6 @@ func TestConfigRouteIsPublic(t *testing.T) {
 
 // ---- Auth ----
 
-func TestSendCodeAndVerify(t *testing.T) {
-	const email = "integration-sendcode@multica.ai"
-	ctx := context.Background()
-
-	t.Cleanup(func() {
-		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
-		var userID string
-		err := testPool.QueryRow(ctx, `SELECT id FROM "user" WHERE email = $1`, email).Scan(&userID)
-		if err == nil {
-			rows, queryErr := testPool.Query(ctx, `
-				SELECT w.id FROM workspace w JOIN member m ON m.workspace_id = w.id WHERE m.user_id = $1
-			`, userID)
-			if queryErr == nil {
-				defer rows.Close()
-				for rows.Next() {
-					var wsID string
-					if rows.Scan(&wsID) == nil {
-						testPool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, wsID)
-					}
-				}
-			}
-		}
-		testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
-	})
-
-	// Step 1: Send code
-	body, _ := json.Marshal(map[string]string{"email": email})
-	resp, err := http.Post(testServer.URL+"/auth/send-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("send-code failed: %v", err)
-	}
-	if resp.StatusCode != 200 {
-		t.Fatalf("send-code: expected 200, got %d", resp.StatusCode)
-	}
-	resp.Body.Close()
-
-	// Confirm plaintext code is not stored in DB and read delivered code from email hook.
-	var storedCode, storedHash string
-	err = testPool.QueryRow(ctx, `SELECT code, code_hash FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&storedCode, &storedHash)
-	if err != nil {
-		t.Fatalf("failed to read code row from DB: %v", err)
-	}
-	if storedCode != "" {
-		t.Fatalf("expected empty plaintext code column in DB, got %q", storedCode)
-	}
-	if storedHash == "" {
-		t.Fatal("expected non-empty code_hash in DB")
-	}
-	code := lastIntegrationSentCode(t, email)
-
-	// Step 2: Verify code
-	body, _ = json.Marshal(map[string]string{"email": email, "code": code})
-	resp, err = http.Post(testServer.URL+"/auth/verify-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("verify-code failed: %v", err)
-	}
-	if resp.StatusCode != 200 {
-		respBody, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		t.Fatalf("verify-code: expected 200, got %d: %s", resp.StatusCode, respBody)
-	}
-
-	var loginResp struct {
-		Token string `json:"token"`
-		User  struct {
-			Email string `json:"email"`
-		} `json:"user"`
-	}
-	readJSON(t, resp, &loginResp)
-
-	if loginResp.Token == "" {
-		t.Fatal("expected non-empty token")
-	}
-	if loginResp.User.Email != email {
-		t.Fatalf("expected email '%s', got '%s'", email, loginResp.User.Email)
-	}
-
-	// Verify the token works with /api/me
-	req, _ := http.NewRequest("GET", testServer.URL+"/api/me", nil)
-	req.Header.Set("Authorization", "Bearer "+loginResp.Token)
-	meResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("getMe failed: %v", err)
-	}
-	if meResp.StatusCode != 200 {
-		t.Fatalf("getMe: expected 200, got %d", meResp.StatusCode)
-	}
-	meResp.Body.Close()
-}
-
-func TestVerifyCodeNewUserHasNoWorkspace(t *testing.T) {
-	const email = "new-integration-verify@multica.ai"
-	ctx := context.Background()
-
-	t.Cleanup(func() {
-		testPool.Exec(ctx, `DELETE FROM verification_code WHERE email = $1`, email)
-		testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
-	})
-
-	testPool.Exec(ctx, `DELETE FROM "user" WHERE email = $1`, email)
-
-	// Send code
-	body, _ := json.Marshal(map[string]string{"email": email})
-	resp, err := http.Post(testServer.URL+"/auth/send-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("send-code failed: %v", err)
-	}
-	resp.Body.Close()
-
-	// Confirm plaintext code is not stored in DB and read delivered code from email hook.
-	var storedCode, storedHash string
-	err = testPool.QueryRow(ctx, `SELECT code, code_hash FROM verification_code WHERE email = $1 ORDER BY created_at DESC LIMIT 1`, email).Scan(&storedCode, &storedHash)
-	if err != nil {
-		t.Fatalf("failed to read code row from DB: %v", err)
-	}
-	if storedCode != "" {
-		t.Fatalf("expected empty plaintext code column in DB, got %q", storedCode)
-	}
-	if storedHash == "" {
-		t.Fatal("expected non-empty code_hash in DB")
-	}
-	code := lastIntegrationSentCode(t, email)
-
-	// Verify code
-	body, _ = json.Marshal(map[string]string{"email": email, "code": code})
-	resp, err = http.Post(testServer.URL+"/auth/verify-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("verify-code failed: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("verify-code: expected 200, got %d", resp.StatusCode)
-	}
-
-	var loginResp struct {
-		Token string `json:"token"`
-	}
-	readJSON(t, resp, &loginResp)
-
-	// New users should have no workspaces (/workspaces/new creates one)
-	req, _ := http.NewRequest("GET", testServer.URL+"/api/workspaces", nil)
-	req.Header.Set("Authorization", "Bearer "+loginResp.Token)
-	workspacesResp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("listWorkspaces failed: %v", err)
-	}
-	defer workspacesResp.Body.Close()
-
-	if workspacesResp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", workspacesResp.StatusCode)
-	}
-
-	var workspaces []struct {
-		Name string `json:"name"`
-		Slug string `json:"slug"`
-	}
-	readJSON(t, workspacesResp, &workspaces)
-
-	if len(workspaces) != 0 {
-		t.Fatalf("expected 0 workspaces for new user, got %d", len(workspaces))
-	}
-}
-
 func TestAuthRoutesFailClosedWhenRedisUnavailable(t *testing.T) {
 	brokenRedis := redis.NewClient(&redis.Options{
 		Addr:        "127.0.0.1:1",
@@ -481,12 +298,7 @@ func TestAuthRoutesFailClosedWhenRedisUnavailable(t *testing.T) {
 	hub := realtime.NewHub()
 	go hub.Run()
 	bus := events.New()
-	emailSvc := service.NewEmailService()
-	emailSvc.SetVerificationCodeSender(func(to, code string) error { return nil })
-
-	router, _ := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, brokenRedis, RouterOptions{
-		EmailService: emailSvc,
-	})
+	router, _ := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, brokenRedis, RouterOptions{})
 	srv := httptest.NewServer(router)
 	defer srv.Close()
 
@@ -494,8 +306,7 @@ func TestAuthRoutesFailClosedWhenRedisUnavailable(t *testing.T) {
 		path    string
 		payload map[string]string
 	}{
-		{"/auth/send-code", map[string]string{"email": "redis-down@multica.ai"}},
-		{"/auth/verify-code", map[string]string{"email": "redis-down@multica.ai", "code": "123456"}},
+		{"/auth/cli-login", map[string]string{"code": "invalid"}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			body, _ := json.Marshal(tc.payload)
@@ -812,11 +623,19 @@ func TestWorkspacesThroughRouter(t *testing.T) {
 	}
 }
 
-// TestDeleteWorkspaceRequiresOwner is a defense-in-depth regression test for the
-// permission gate on DELETE /api/workspaces/{id}. It creates a separate workspace
-// in which the integration test user is only an "admin" (not "owner") and asserts
-// that DELETE returns 403, leaving the workspace intact. This guards against both
-// router misconfiguration (missing middleware) and handler regressions.
+// Run the teardown handler in memory to exercise its real authorization,
+// transaction and event delivery without exposing it in the application router.
+func deleteWorkspaceFixture(workspaceID string) int {
+	req := httptest.NewRequest(http.MethodDelete, "/api/workspaces/"+workspaceID, nil)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("X-Workspace-ID", workspaceID)
+	params := chi.NewRouteContext()
+	params.URLParams.Add("id", workspaceID)
+	rec := httptest.NewRecorder()
+	fixtureTeardown.ServeHTTP(rec, req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, params)))
+	return rec.Code
+}
+
 func TestDeleteWorkspaceRequiresOwner(t *testing.T) {
 	ctx := context.Background()
 
@@ -843,20 +662,8 @@ func TestDeleteWorkspaceRequiresOwner(t *testing.T) {
 		t.Fatalf("create admin member: %v", err)
 	}
 
-	req, err := http.NewRequest("DELETE", testServer.URL+"/api/workspaces/"+wsID, nil)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set("X-Workspace-ID", wsID)
-
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("request failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("expected 403 for non-owner DELETE, got %d", resp.StatusCode)
+	if code := deleteWorkspaceFixture(wsID); code != http.StatusForbidden {
+		t.Fatalf("non-owner teardown returned %d", code)
 	}
 
 	var exists bool
@@ -865,205 +672,6 @@ func TestDeleteWorkspaceRequiresOwner(t *testing.T) {
 	}
 	if !exists {
 		t.Fatal("workspace was deleted despite non-owner request")
-	}
-}
-
-func TestDingTalkGroupsThroughRouterSupportsFilteredWorkspaceAndAgentScopes(t *testing.T) {
-	removedRouteResp := authRequest(t, http.MethodGet, "/api/workspaces/"+testWorkspaceID+"/dingtalk/group-routes", nil)
-	removedRouteResp.Body.Close()
-	if removedRouteResp.StatusCode != http.StatusNotFound {
-		t.Fatalf("removed DingTalk group-routes status = %d, want 404", removedRouteResp.StatusCode)
-	}
-
-	resp := authRequest(t, http.MethodGet, "/api/workspaces/"+testWorkspaceID+"/dingtalk/groups", nil)
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		t.Fatalf("member DingTalk groups status = %d, want 200", resp.StatusCode)
-	}
-	var result struct {
-		Groups []any `json:"groups"`
-	}
-	readJSON(t, resp, &result)
-	if result.Groups == nil || len(result.Groups) != 0 {
-		t.Fatalf("disabled DingTalk groups = %#v, want stable empty list", result.Groups)
-	}
-
-	var agentID string
-	if err := testPool.QueryRow(context.Background(), `
-SELECT id FROM agent WHERE workspace_id = $1 ORDER BY created_at LIMIT 1
-`, testWorkspaceID).Scan(&agentID); err != nil {
-		t.Fatalf("load fixture agent: %v", err)
-	}
-	resp = authRequest(t, http.MethodGet, "/api/agents/"+agentID+"/dingtalk/groups", nil)
-	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
-		t.Fatalf("visible Agent DingTalk groups status = %d, want 200", resp.StatusCode)
-	}
-	readJSON(t, resp, &result)
-	if result.Groups == nil || len(result.Groups) != 0 {
-		t.Fatalf("disabled Agent DingTalk groups = %#v, want stable empty list", result.Groups)
-	}
-
-	var memberUserID string
-	if err := testPool.QueryRow(context.Background(), `
-INSERT INTO "user" (name, email) VALUES ('DingTalk group member', $1) RETURNING id
-`, "dingtalk-groups-member-"+time.Now().Format("150405.000000000")+"@example.test").Scan(&memberUserID); err != nil {
-		t.Fatalf("create member user: %v", err)
-	}
-	if _, err := testPool.Exec(context.Background(), `
-INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')
-`, testWorkspaceID, memberUserID); err != nil {
-		t.Fatalf("create workspace member: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM member WHERE workspace_id = $1 AND user_id = $2`, testWorkspaceID, memberUserID)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM "user" WHERE id = $1`, memberUserID)
-	})
-	memberToken, err := generateTestJWT(memberUserID, "dingtalk-groups-member@example.test", "DingTalk group member")
-	if err != nil {
-		t.Fatalf("generate member token: %v", err)
-	}
-	req, err := http.NewRequest(http.MethodGet, testServer.URL+"/api/workspaces/"+testWorkspaceID+"/dingtalk/groups", nil)
-	if err != nil {
-		t.Fatalf("build member request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+memberToken)
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("member request failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("member filtered DingTalk groups status = %d, want 200", resp.StatusCode)
-	}
-
-	// Mutation routes admit workspace members to the handler, where the target
-	// agent's ownership is checked. Temporarily make this member the agent owner;
-	// a router-level admin gate would return 403 before the disabled/validation
-	// response below.
-	var originalOwnerID string
-	if err := testPool.QueryRow(context.Background(), `
-SELECT owner_id FROM agent WHERE id = $1
-`, agentID).Scan(&originalOwnerID); err != nil {
-		t.Fatalf("load fixture Agent owner: %v", err)
-	}
-	if _, err := testPool.Exec(context.Background(), `
-UPDATE agent SET owner_id = $2 WHERE id = $1
-`, agentID, memberUserID); err != nil {
-		t.Fatalf("assign fixture Agent owner: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `UPDATE agent SET owner_id = $2 WHERE id = $1`, agentID, originalOwnerID)
-	})
-	req, err = http.NewRequest(http.MethodPost,
-		testServer.URL+"/api/workspaces/"+testWorkspaceID+"/dingtalk/install/byo?agent_id="+agentID,
-		strings.NewReader(`{}`))
-	if err != nil {
-		t.Fatalf("build member DingTalk install request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+memberToken)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("member DingTalk install request failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("agent-owner DingTalk install status = %d, want 400 or 403", resp.StatusCode)
-	}
-	if _, err := testPool.Exec(context.Background(), `
-UPDATE agent SET owner_id = $2 WHERE id = $1
-`, agentID, originalOwnerID); err != nil {
-		t.Fatalf("restore fixture Agent owner: %v", err)
-	}
-
-	var originalPermissionMode, originalVisibility string
-	if err := testPool.QueryRow(context.Background(), `
-SELECT permission_mode, visibility FROM agent WHERE id = $1
-`, agentID).Scan(&originalPermissionMode, &originalVisibility); err != nil {
-		t.Fatalf("load fixture Agent access mode: %v", err)
-	}
-	if _, err := testPool.Exec(context.Background(), `
-UPDATE agent SET permission_mode = 'public_to', visibility = 'workspace' WHERE id = $1
-`, agentID); err != nil {
-		t.Fatalf("make fixture Agent public_to: %v", err)
-	}
-	targetInsert, err := testPool.Exec(context.Background(), `
-INSERT INTO agent_invocation_target (agent_id, target_type, target_id)
-VALUES ($1, 'workspace', $2)
-ON CONFLICT (agent_id, target_type, target_id) DO NOTHING
-`, agentID, testWorkspaceID)
-	if err != nil {
-		t.Fatalf("make fixture agent workspace-visible: %v", err)
-	}
-	insertedTarget := targetInsert.RowsAffected() == 1
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `
-UPDATE agent SET permission_mode = $2, visibility = $3 WHERE id = $1
-`, agentID, originalPermissionMode, originalVisibility)
-		if !insertedTarget {
-			return
-		}
-		_, _ = testPool.Exec(context.Background(), `
-DELETE FROM agent_invocation_target WHERE agent_id = $1 AND target_type = 'workspace' AND target_id = $2
-`, agentID, testWorkspaceID)
-	})
-	req, err = http.NewRequest(http.MethodGet, testServer.URL+"/api/agents/"+agentID+"/dingtalk/groups", nil)
-	if err != nil {
-		t.Fatalf("build member Agent request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+memberToken)
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("member Agent request failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("member visible-Agent DingTalk groups status = %d, want 200", resp.StatusCode)
-	}
-
-	var runtimeID, privateAgentID string
-	if err := testPool.QueryRow(context.Background(), `
-SELECT runtime_id FROM agent WHERE id = $1
-`, agentID).Scan(&runtimeID); err != nil {
-		t.Fatalf("load fixture runtime: %v", err)
-	}
-	if err := testPool.QueryRow(context.Background(), `
-INSERT INTO agent (
-  workspace_id, name, description, runtime_mode, runtime_config, runtime_id,
-  visibility, permission_mode, max_concurrent_tasks, owner_id
-) VALUES ($1, 'DingTalk private groups fixture', '', 'cloud', '{}'::jsonb, $2,
-          'private', 'private', 1, $3)
-RETURNING id
-`, testWorkspaceID, runtimeID, testUserID).Scan(&privateAgentID); err != nil {
-		t.Fatalf("create private Agent: %v", err)
-	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM agent WHERE id = $1`, privateAgentID)
-	})
-	req, err = http.NewRequest(http.MethodGet, testServer.URL+"/api/agents/"+privateAgentID+"/dingtalk/groups", nil)
-	if err != nil {
-		t.Fatalf("build private Agent request: %v", err)
-	}
-	req.Header.Set("Authorization", "Bearer "+memberToken)
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	resp, err = http.DefaultClient.Do(req)
-	if err != nil {
-		t.Fatalf("private Agent request failed: %v", err)
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("member private-Agent DingTalk groups status = %d, want 403", resp.StatusCode)
-	}
-
-	const outsideWorkspaceID = "d1474000-0000-4000-8000-000000000001"
-	resp = authRequest(t, http.MethodGet, "/api/workspaces/"+outsideWorkspaceID+"/dingtalk/groups", nil)
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusNotFound {
-		t.Fatalf("non-member DingTalk groups status = %d, want 404", resp.StatusCode)
 	}
 }
 

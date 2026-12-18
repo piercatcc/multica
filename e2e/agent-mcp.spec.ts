@@ -6,7 +6,7 @@ import { waitForPageText } from "./helpers";
 //
 // Auth + workspace bootstrap go through the real backend (same as every other
 // spec), while the agent list and connected-apps endpoints are mocked at the
-// network boundary so the test runs without a configured COMPOSIO_API_KEY or a
+// network boundary so the test runs without an external account or a
 // live runtime. The PUT /api/agents/<id>/apps write is intercepted so we can
 // assert the exact payload the toggle produces.
 
@@ -30,18 +30,13 @@ interface SetupResult {
  *  (or not) by this exact user. */
 async function loginCapturingUser(page: Page): Promise<SetupResult> {
   const api = new TestApiClient();
-  const data = await api.login(EMAIL, NAME);
+  const data = await api.login();
   const userId: string | undefined = data?.user?.id;
   if (!userId) throw new Error("login did not return a user id");
-  const workspace = await api.ensureWorkspace(
-    `E2E MCP WS ${E2E_WORKER}`,
-    `e2e-mcp-${E2E_WORKER}-${E2E_RUN_ID}`,
-  );
-  await api.markUserOnboarded();
+  const workspace = await api.ensureWorkspace();
   const token = api.getToken();
   if (!token) throw new Error("login did not return a token");
   await page.addInitScript((t) => {
-    localStorage.setItem("multica_token", t);
     localStorage.setItem("multica:chat:isOpen", "false");
   }, token);
   return { slug: workspace.slug, userId };
@@ -69,7 +64,7 @@ function mockAgent(ownerId: string, workspaceId: string) {
     updated_at: "2026-06-30T00:00:00Z",
     archived_at: null,
     archived_by: null,
-    composio_toolkit_allowlist: [],
+    app_toolkit_allowlist: [],
   };
 }
 
@@ -92,7 +87,7 @@ async function mockApis(
       const body = await response.json();
       await route.fulfill({
         response,
-        json: { ...body, feature_flags: { ...body.feature_flags, composio_mcp_apps: true } },
+        json: { ...body, feature_flags: { ...body.feature_flags, connected_apps: true } },
       });
     },
   );
@@ -121,15 +116,15 @@ async function mockApis(
           team: [],
           personal: [
             {
-              id: "conn-notion",
-              toolkit_slug: "notion",
+              id: "conn-mobbin",
+              toolkit_slug: "mobbin",
               status: "active",
               connected_at: "2026-06-30T00:00:00Z",
               last_used_at: null,
             },
             {
-              id: "conn-slack",
-              toolkit_slug: "slack",
+              id: "conn-feishu",
+              toolkit_slug: "feishu",
               status: "active",
               connected_at: "2026-06-30T00:00:00Z",
               last_used_at: null,
@@ -147,8 +142,8 @@ async function mockApis(
         json: {
           catalog_mode: "all",
           apps: [
-            { slug: "notion", name: "Notion", curated: true, recommended_scope: "personal" },
-            { slug: "slack", name: "Slack", curated: true, recommended_scope: "personal" },
+            { slug: "mobbin", name: "Mobbin", provider: "multica_remote", curated: true, recommended_scope: "personal" },
+            { slug: "feishu", name: "Feishu", provider: "multica_cli", curated: true, recommended_scope: "personal" },
           ],
         },
       }),
@@ -211,13 +206,13 @@ test.describe("Agent Apps management (editor-only)", () => {
 
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
-    await expect(dialog.getByText("Notion")).toBeVisible();
-    await expect(dialog.getByText("Slack")).toBeVisible();
+    await expect(dialog.getByText("Mobbin")).toBeVisible();
+    await expect(dialog.getByText("Feishu")).toBeVisible();
 
-    // Enable Notion → PUT /api/agents/<id>/apps carries the new app entry.
-    await dialog.getByRole("switch", { name: "Enable Notion" }).click();
+    // Enable Mobbin → PUT /api/agents/<id>/apps carries the new app entry.
+    await dialog.getByRole("switch", { name: "Enable Mobbin" }).click();
     await expect.poll(() => getApps()).toEqual([
-      { toolkit_slug: "notion", account_scope: "personal", level: "write" },
+      { toolkit_slug: "mobbin", account_scope: "personal", level: "write" },
     ]);
   });
 

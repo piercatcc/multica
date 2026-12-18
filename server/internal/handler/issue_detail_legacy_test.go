@@ -27,7 +27,6 @@ func (h *Handler) legacyGetIssue(w http.ResponseWriter, r *http.Request) {
 	}
 	// Agents quote the description back in edits; give them what people
 	// have typed, not the last autosave.
-	issue = h.flushIssueDescriptionCollab(r, issue)
 	hidden, ok := h.requestHiddenProjects(w, r, uuidToString(issue.WorkspaceID))
 	if !ok {
 		return
@@ -50,18 +49,6 @@ func (h *Handler) legacyGetIssue(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("list issue dependents failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", err)...)
 	} else {
 		resp.Blocking = &blocking
-	}
-
-	// Fetch issue reactions.
-	reactions, err := h.Queries.ListIssueReactions(r.Context(), issue.ID)
-	if writeQueryCancellation(w, r, err) {
-		return
-	}
-	if err == nil && len(reactions) > 0 {
-		resp.Reactions = make([]IssueReactionResponse, len(reactions))
-		for i, rx := range reactions {
-			resp.Reactions[i] = issueReactionToResponse(rx)
-		}
 	}
 
 	// Fetch issue-level attachments.

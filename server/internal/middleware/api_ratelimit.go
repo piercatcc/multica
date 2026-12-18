@@ -13,11 +13,9 @@ import (
 	"time"
 
 	"github.com/go-redis/redis_rate/v10"
-	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/multica-ai/multica/server/internal/auth"
-	"github.com/multica-ai/multica/server/internal/entitlement"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -50,28 +48,27 @@ const (
 const (
 	// APIRateLimitCode is the stable error code of a 429 from this limiter.
 	APIRateLimitCode = "RATELIMITED"
-	// APIRateLimitDocsURL explains the limits and the alternatives to polling.
-	APIRateLimitDocsURL = "https://multica.ai/docs/auth-tokens#rate-limits"
 
 	// apiRateLimitTimeout bounds the Redis round trips one request spends on
 	// the limiter. Past it the request is admitted: a slow Redis must not
 	// slow every API call down with it.
 	apiRateLimitTimeout = 100 * time.Millisecond
-	// apiRateLimitGateWait bounds how long a request waits for the
-	// workspace's Cloud policy when it is not cached. The fetch keeps going
-	// and fills the cache for later requests; this one is admitted.
-	apiRateLimitGateWait = 200 * time.Millisecond
 )
 
-// APIRateLimitConfig is the deployment's own configuration. Every limit is
-// requests per hour, and 0 leaves that class unlimited. With Multica Cloud
-// connected, a PAT request in a workspace takes its limit and action from the
-// workspace's api_requests gate instead; these limits then apply only to
-// requests outside a workspace.
+// APIRateLimitAction controls locally configured request limits.
+type APIRateLimitAction string
+
+const (
+	APIRateLimitOff     APIRateLimitAction = "off"
+	APIRateLimitObserve APIRateLimitAction = "observe"
+	APIRateLimitEnforce APIRateLimitAction = "enforce"
+)
+
+// APIRateLimitConfig sets requests per hour. Zero leaves a class unlimited.
 type APIRateLimitConfig struct {
 	// Action applies to every limit here: observe admits a request past the
 	// limit and reports it, enforce refuses it. Empty or off disables them.
-	Action                 entitlement.Action
+	Action                 APIRateLimitAction
 	PATPerHour             int
 	SessionPerHour         int
 	TaskPerHour            int
@@ -80,7 +77,7 @@ type APIRateLimitConfig struct {
 }
 
 func (c APIRateLimitConfig) perHour(class APIRateLimitClass) int {
-	if c.Action != entitlement.ActionObserve && c.Action != entitlement.ActionEnforce {
+	if c.Action != APIRateLimitObserve && c.Action != APIRateLimitEnforce {
 		return 0
 	}
 	switch class {
@@ -103,12 +100,10 @@ type APIRateLimitMetrics interface {
 
 // APIRateLimitDeps are the limiter's collaborators. Redis is required: without
 // it the limiter is off. Redis should honor context deadlines
-// (ContextTimeoutEnabled) so apiRateLimitTimeout holds. Gates is nil without
-// Multica Cloud.
+// (ContextTimeoutEnabled) so apiRateLimitTimeout holds.
 type APIRateLimitDeps struct {
 	Redis   redis.UniversalClient
 	Queries *db.Queries
-	Gates   entitlement.Provider
 	Metrics APIRateLimitMetrics
 }
 
@@ -119,7 +114,6 @@ type APIRateLimiter struct {
 	limiter     *redis_rate.Limiter
 	queries     *db.Queries
 	memberships *auth.MembershipCache
-	gates       entitlement.Provider
 	metrics     APIRateLimitMetrics
 	top         *apiRateLimitTop
 }
@@ -127,7 +121,7 @@ type APIRateLimiter struct {
 // NewAPIRateLimiter returns nil, admitting everything, when there is no Redis
 // or nothing to limit.
 func NewAPIRateLimiter(cfg APIRateLimitConfig, deps APIRateLimitDeps) *APIRateLimiter {
-	configured := deps.Gates != nil
+	configured := false
 	for _, class := range []APIRateLimitClass{APIRateLimitPAT, APIRateLimitSession, APIRateLimitTask, APIRateLimitUnauthenticated} {
 		configured = configured || cfg.perHour(class) > 0
 	}
@@ -143,7 +137,6 @@ func NewAPIRateLimiter(cfg APIRateLimitConfig, deps APIRateLimitDeps) *APIRateLi
 		limiter:     redis_rate.NewLimiter(deps.Redis),
 		queries:     deps.Queries,
 		memberships: auth.NewMembershipCache(deps.Redis),
-		gates:       deps.Gates,
 		metrics:     deps.Metrics,
 		top:         &apiRateLimitTop{},
 	}
@@ -157,7 +150,7 @@ type apiBucket struct {
 	userID string
 	limit  int
 	period time.Duration
-	action entitlement.Action
+	action APIRateLimitAction
 }
 
 // Middleware counts every authenticated request. Mount it right after Auth:
@@ -186,7 +179,7 @@ func (l *APIRateLimiter) Endpoint(name string, limit int, period time.Duration) 
 			return next
 		}
 		action := l.cfg.Action
-		if action != entitlement.ActionObserve && action != entitlement.ActionEnforce {
+		if action != APIRateLimitObserve && action != APIRateLimitEnforce {
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -278,7 +271,7 @@ func (l *APIRateLimiter) admit(w http.ResponseWriter, r *http.Request, b apiBuck
 		return true
 	}
 	l.top.add(b)
-	if b.action != entitlement.ActionEnforce {
+	if b.action != APIRateLimitEnforce {
 		l.record(b, APIRateLimitWouldReject)
 		return true
 	}
@@ -347,8 +340,7 @@ func (l *APIRateLimiter) bucket(r *http.Request) (apiBucket, bool) {
 	if class == APIRateLimitTask {
 		return envBucket("run", r.Header.Get("X-Task-ID"))
 	}
-	cloud := class == APIRateLimitPAT && l.gates != nil
-	if userID == "" || (envLimit <= 0 && !cloud) {
+	if userID == "" || envLimit <= 0 {
 		return apiBucket{}, false
 	}
 
@@ -369,25 +361,7 @@ func (l *APIRateLimiter) bucket(r *http.Request) (apiBucket, bool) {
 	if workspaceID == "" {
 		return envBucket("account", userID)
 	}
-	key := userID + ":" + workspaceID
-	if !cloud {
-		return envBucket("workspace", key)
-	}
-	decision, ok := l.gate(ctx, workspaceID)
-	switch decision.Reason {
-	case entitlement.ReasonUnavailable, entitlement.ReasonInvalidPolicy, entitlement.ReasonVersionRegression:
-		// Cloud failed fast rather than slowly; admitted all the same.
-		l.record(apiBucket{class: class}, APIRateLimitFailOpen)
-		return apiBucket{}, false
-	}
-	if !ok || decision.Gate.Limit == nil ||
-		(decision.Gate.Action != entitlement.ActionObserve && decision.Gate.Action != entitlement.ActionEnforce) {
-		return apiBucket{}, false
-	}
-	return apiBucket{
-		class: class, scope: "workspace", key: "mul:api:" + string(class) + ":" + key, userID: userID,
-		limit: *decision.Gate.Limit, period: time.Hour, action: decision.Gate.Action,
-	}, true
+	return envBucket("workspace", userID+":"+workspaceID)
 }
 
 // bucketWorkspace is the workspace ID a request is counted under, before the
@@ -456,28 +430,6 @@ func (l *APIRateLimiter) memberWorkspace(ctx context.Context, userID, id string)
 	return workspaceID, true
 }
 
-// gate reads the workspace's api_requests policy, waiting at most
-// apiRateLimitGateWait for a policy that is not cached.
-func (l *APIRateLimiter) gate(ctx context.Context, workspaceID string) (entitlement.Decision, bool) {
-	id, err := uuid.Parse(workspaceID)
-	if err != nil {
-		return entitlement.Decision{}, false
-	}
-	result := make(chan entitlement.Decision, 1)
-	go func() { result <- l.gates.Gate(ctx, id, entitlement.GateAPIRequests) }()
-	timer := time.NewTimer(apiRateLimitGateWait)
-	defer timer.Stop()
-	select {
-	case decision := <-result:
-		return decision, true
-	case <-timer.C:
-		if l.metrics != nil {
-			l.metrics.RecordAPIRateLimitDecision(string(APIRateLimitPAT), APIRateLimitFailOpen)
-		}
-		return entitlement.Decision{}, false
-	}
-}
-
 type rateLimitHeaders struct{ limit, remaining, reset, name string }
 
 var requestHeaders = rateLimitHeaders{
@@ -512,8 +464,8 @@ func writeAPIRateLimited(w http.ResponseWriter, b apiBucket, retryAfter time.Dur
 	case b.class == APIRateLimitUnauthenticated:
 		msg = fmt.Sprintf("Too many failed authentication attempts from this address. Retry in %d seconds.", secs)
 	default:
-		msg = fmt.Sprintf("Rate limit exceeded: %s. Retry in %d seconds. Instead of polling, wait for changes with `multica issue wakeup` or the /ws event stream; see %s",
-			describeBucket(b), secs, APIRateLimitDocsURL)
+		msg = fmt.Sprintf("Rate limit exceeded: %s. Retry in %d seconds. Instead of polling, wait for changes with `multica issue wakeup` or the /ws event stream.",
+			describeBucket(b), secs)
 	}
 	w.Header().Set("Retry-After", strconv.Itoa(secs))
 	w.Header().Set("Content-Type", "application/json")

@@ -1,6 +1,5 @@
 /**
- * Math node schemas and Markdown codecs, without the KaTeX NodeViews, so the
- * collaboration server can parse and serialize documents in Node.
+ * Math node schemas and Markdown codecs, independent of the KaTeX NodeViews.
  */
 import { Node, mergeAttributes } from "@tiptap/core";
 

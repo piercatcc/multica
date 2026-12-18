@@ -76,7 +76,7 @@ func TestDuplicateOriginalsResolveInOneReadPerPage(t *testing.T) {
 		t.Skip("database not available")
 	}
 	spy := &issueRefSpy{inner: testPool}
-	h := New(db.New(spy), testPool, testHandler.Hub, testHandler.Bus, testHandler.EmailService,
+	h := New(db.New(spy), testPool, testHandler.Hub, testHandler.Bus,
 		nil, nil, analytics.NoopClient{}, Config{})
 
 	project := dbfx.Project(t, "dup-originals-page")
