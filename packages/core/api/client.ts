@@ -26,7 +26,7 @@ import type {
   UpdateDocRequest,
   CreateDocFolderRequest,
 } from "../types/doc";
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 import { AgentRuntimeSchema, EMPTY_RUNTIME } from "../runtimes/schema";
 import type { IssueWakeup, IssueWakeupInput, IssueWakeupSummaryRow, PausedWakeup, SystemWakeup, WakeupRun, WorkspaceSystemWakeup } from "../types/issue-wakeup";
 import type { WorkspaceWakeupPage, WorkspaceWakeupFilters } from "../types/issue-wakeup";
@@ -1306,6 +1306,39 @@ export class ApiClient {
    */
   request(path: string, init?: RequestInit): Promise<unknown> {
     return this.fetch<unknown>(path, init);
+  }
+
+  async localFolderStatus() {
+    const endpoint = "/api/me/local-folder";
+    const raw = await this.fetch<unknown>(endpoint, {
+      method: "POST", headers: { "X-Multica-Local": "1" }, readOnly: true,
+    });
+    const schema = z.object({
+      supported: z.boolean(),
+      daemon_id: z.string().optional(),
+      device_name: z.string().optional(),
+      running: z.boolean().optional(),
+    });
+    const status = parseWithFallback<z.infer<typeof schema>>(raw, schema, { supported: false }, { endpoint });
+    return {
+      webPicker: status.supported,
+      daemonId: status.daemon_id || null,
+      deviceName: status.device_name || null,
+      running: Boolean(status.running && status.daemon_id),
+    };
+  }
+
+  async pickLocalFolder(daemonId: string) {
+    const endpoint = "/api/me/local-folder";
+    const raw = await this.fetch<unknown>(
+      endpoint + "?pick=1&daemon_id=" + encodeURIComponent(daemonId),
+      { method: "POST", headers: { "X-Multica-Local": "1" } },
+    );
+    const schema = z.discriminatedUnion("ok", [
+      z.object({ ok: z.literal(true), path: z.string().startsWith("/"), basename: z.string(), is_git_repo: z.boolean() }),
+      z.object({ ok: z.literal(false), reason: z.string().catch("error") }),
+    ]);
+    return parseWithFallback<z.infer<typeof schema>>(raw, schema, { ok: false, reason: "error" }, { endpoint });
   }
 
   // Auth

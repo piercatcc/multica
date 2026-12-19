@@ -218,11 +218,11 @@ export function CreateProjectModal({
   // working directory — never both. Mode is the source of truth for what
   // gets persisted on submit; switching mode does NOT clear the other
   // side's stash, so toggling back and forth restores the user's prior
-  // selection. Only the mode-matching side is sent to the API. Local mode
-  // is hidden entirely on web (no daemon to bind the path to).
-  const desktop = isDesktopShell();
-  const daemonStatus = useLocalDaemonStatus();
+  // selection. Only the mode-matching side is sent to the API.
+  const daemonStatus = useLocalDaemonStatus(wsId);
+  const canPickFolder = isDesktopShell() || daemonStatus.webPicker;
   const [sourceMode, setSourceMode] = useState<"repos" | "local">("repos");
+  const [pickedDaemon, setPickedDaemon] = useState<string | null>(null);
   const [selectedLocalPath, setSelectedLocalPath] = useState<string | null>(null);
   const [selectedLocalLabel, setSelectedLocalLabel] = useState<string | null>(null);
   const [localPickError, setLocalPickError] = useState<string | null>(null);
@@ -299,22 +299,25 @@ export function CreateProjectModal({
     setLocalPickError(null);
     setLocalPicking(true);
     try {
-      const picked = await pickDirectory(selectedLocalPath ?? undefined);
+      const picked = await pickDirectory(selectedLocalPath ?? undefined, daemonStatus.daemonId);
       if (!picked.ok || !picked.path) {
-        if (picked.reason && picked.reason !== "cancelled") {
+        if (picked.validation) {
+          setLocalPickError(t(($) => $.create_project.local_invalid_dir));
+        } else if (picked.reason && picked.reason !== "cancelled") {
           setLocalPickError(
             picked.error ?? t(($) => $.create_project.local_pick_failed),
           );
         }
         return;
       }
-      const validation = await validateLocalDirectory(picked.path);
+      const validation = picked.validation ?? await validateLocalDirectory(picked.path);
       if (!validation.ok) {
         setLocalPickError(
           validation.error ?? t(($) => $.create_project.local_invalid_dir),
         );
         return;
       }
+      setPickedDaemon(daemonStatus.daemonId);
       setSelectedLocalPath(picked.path);
       setSelectedLocalLabel(picked.basename ?? null);
       setLocalIsGitRepo(validation.is_git_repo);
@@ -367,6 +370,9 @@ export function CreateProjectModal({
   const leadLabel =
     leadType && leadId ? getActorName(leadType, leadId) : t(($) => $.create_project.lead);
   const hasLead = !!(leadType && leadId);
+  const localBlocked = sourceMode === "local" && (
+    localPicking || (!!selectedLocalPath && (!daemonStatus.running || pickedDaemon !== daemonStatus.daemonId))
+  );
   const hasSource = sourceMode === "local" ? !!selectedLocalPath : selectedRepos.length > 0;
 
   const createProject = useCreateProject();
@@ -382,7 +388,7 @@ export function CreateProjectModal({
   const handleSubmit = async () => {
     // Checked here as well as on the button: TitleEditor's onSubmit calls this
     // directly, so a disabled button alone leaves the keyboard path open.
-    if (!titleRef.current.trim() || submitting) return;
+    if (!titleRef.current.trim() || submitting || localBlocked) return;
     if (sourceMode === "repos" && hasRejectedRepoRef) return;
     // `sourceMode` decides which side's stash gets persisted — the other
     // side is silently dropped, so repos picked then abandoned for local
@@ -816,11 +822,7 @@ export function CreateProjectModal({
               />
             )}
             <PopoverContent side="top" align="start" className="w-72 p-2 space-y-2" finalFocus={hasSource ? undefined : moreOptionsRef}>
-              {/* Source mode is binary — repo OR local directory, never both.
-                  Local option is desktop-only because a local_directory
-                  resource has to be pinned to a daemon_id, which doesn't
-                  exist on the web. */}
-              {desktop && (
+              {canPickFolder && (
                 <div className="grid grid-cols-2 gap-1 rounded-md bg-muted/60 p-0.5">
                   <button
                     type="button"
@@ -1154,9 +1156,21 @@ export function CreateProjectModal({
                   </DropdownMenuItem>
                 )}
                 {!hasSource && (
-                  <DropdownMenuItem onClick={() => setRepoPopoverOpen(true)}>
-                    {sourceMode === "local" ? <FolderOpen className="size-3.5" /> : <GithubIcon className="size-3.5" />}
-                    {sourceMode === "local" ? t(($) => $.create_project.source_pill_local) : t(($) => $.create_project.repos_pill)}
+                  <DropdownMenuItem onClick={() => {
+                    handleSourceModeChange("repos");
+                    setRepoPopoverOpen(true);
+                  }}>
+                    <GithubIcon className="size-3.5" />
+                    {t(($) => $.create_project.repos_pill)}
+                  </DropdownMenuItem>
+                )}
+                {!hasSource && canPickFolder && (
+                  <DropdownMenuItem onClick={() => {
+                    handleSourceModeChange("local");
+                    setRepoPopoverOpen(true);
+                  }}>
+                    <FolderOpen className="size-3.5" />
+                    {t(($) => $.create_project.source_pill_local)}
                   </DropdownMenuItem>
                 )}
                 {!dueDate && (
@@ -1183,7 +1197,7 @@ export function CreateProjectModal({
             size="sm"
             onClick={handleSubmit}
             disabled={
-              !hasTitle ||
+              !hasTitle || localBlocked ||
               submitting ||
               (sourceMode === "repos" && hasRejectedRepoRef)
             }

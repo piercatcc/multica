@@ -34,6 +34,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/daemon/execenv"
 	"github.com/multica-ai/multica/server/internal/daemon/localenv"
 	"github.com/multica-ai/multica/server/internal/daemon/repocache"
+	"github.com/multica-ai/multica/server/internal/localfolder"
 	"github.com/multica-ai/multica/server/internal/selfexec"
 	"github.com/multica-ai/multica/server/internal/util"
 	"github.com/multica-ai/multica/server/pkg/agent"
@@ -557,10 +558,10 @@ type repoCacheBackend interface {
 
 // Daemon is the local agent runtime that polls for and executes tasks.
 type Daemon struct {
-	cfg        Config
-	client     *Client
-	repoCache  repoCacheBackend
-	skillCache *SkillBundleCache
+	cfg              Config
+	client           *Client
+	repoCache        repoCacheBackend
+	skillCache       *SkillBundleCache
 	warmPool         *agent.WarmSessionPool
 	larkCLIInstaller *larkCLIInstaller
 	logger           *slog.Logger
@@ -7090,7 +7091,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	reportInvalidPath := func(err error) {
 		taskLog.Error("local_directory: path validation failed", "error", err)
 		failureReason := "local_directory_error"
-		if errors.Is(err, errLocalDirectoryMissing) {
+		if errors.Is(err, localfolder.ErrMissing) {
 			failureReason = taskfailure.ReasonLocalDirectoryMissing.String()
 		}
 		if failErr := d.reportTerminalTask(ctx, terminalTaskReport{
@@ -7102,7 +7103,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 			taskLog.Error("fail task after local_directory validation error", "error", failErr)
 		}
 	}
-	if err := validateLocalPath(assignment.AbsPath); err != nil {
+	if err := localfolder.Validate(assignment.AbsPath); err != nil {
 		reportInvalidPath(err)
 		return nil, true
 	}
@@ -7281,7 +7282,7 @@ func (d *Daemon) acquireLocalDirectoryLockIfNeeded(ctx context.Context, task Tas
 	// The linked directory can move while this task is queued. Check again
 	// before execution setup creates context files at the old path.
 	if waitCounted {
-		if err := validateLocalPath(assignment.AbsPath); err != nil {
+		if err := localfolder.Validate(assignment.AbsPath); err != nil {
 			release()
 			reportInvalidPath(err)
 			return nil, true

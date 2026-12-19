@@ -1,13 +1,10 @@
-// Desktop-only helpers for the project_resource local_directory flow.
-//
-// These wrap the preload `desktopAPI` surface so view components can
-// SSR-render on web (where `window.desktopAPI` is undefined) and degrade
-// gracefully to no-op promises instead of crashing.
+import { api as webApi } from "@multica/core/api";
 
 export type PickDirectoryResult = {
   ok: boolean;
   path?: string;
   basename?: string;
+  validation?: ValidateLocalDirectoryResult;
   reason?: "cancelled" | "no_window" | "error" | "unsupported";
   error?: string;
 };
@@ -55,7 +52,20 @@ export function isDesktopShell(): boolean {
 
 export async function pickDirectory(
   defaultPath?: string,
+  daemonId?: string | null,
 ): Promise<PickDirectoryResult> {
+  if (!isDesktopShell() && daemonId) {
+    try {
+      const picked = await webApi.pickLocalFolder(daemonId);
+      if (picked.ok) {
+        return { ...picked, validation: { ok: true, is_git_repo: picked.is_git_repo } };
+      }
+      if (picked.reason === "invalid") return { ok: false, validation: { ok: false } };
+      return { ok: false, reason: picked.reason === "cancelled" ? "cancelled" : "error" };
+    } catch {
+      return { ok: false, reason: "error" };
+    }
+  }
   const api = readDesktopAPI();
   if (!api?.pickDirectory) return { ok: false, reason: "unsupported" };
   return api.pickDirectory(defaultPath);

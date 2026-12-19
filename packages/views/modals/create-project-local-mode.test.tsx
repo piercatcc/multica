@@ -162,7 +162,7 @@ vi.mock("../projects/components/project-due-date-picker", () => ({
   ProjectDueDatePicker: () => <button type="button">Due date</button>,
 }));
 
-// Desktop-only surface: without these the Local folder tab never renders.
+// Expose the native picker and the machine it binds to.
 vi.mock("../platform/local-directory", () => ({
   isDesktopShell: () => true,
   pickDirectory: () =>
@@ -189,7 +189,7 @@ vi.mock("@multica/ui/components/ui/dropdown-menu", () => ({
   DropdownMenuTrigger: ({ render }: { render: React.ReactNode }) => <>{render}</>,
   DropdownMenuContent: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   DropdownMenuItem: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => (
-    <button type="button" onClick={onClick}>
+    <button type="button" role="menuitem" onClick={onClick}>
       {children}
     </button>
   ),
@@ -199,7 +199,7 @@ vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 import { CreateProjectModal, buildLocalDirectoryResourceRef } from "./create-project";
 
 async function pickLocalDirectory(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: /Local folder/i }));
+  await user.click(screen.getByRole("menuitem", { name: /Local folder/i }));
   await user.click(screen.getByRole("button", { name: /Choose folder/i }));
   await waitFor(() => expect(screen.getByText("/Users/dev/work/game-client")).toBeInTheDocument());
 }

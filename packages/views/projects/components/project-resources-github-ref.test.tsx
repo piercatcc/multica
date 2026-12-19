@@ -515,11 +515,11 @@ describe("ProjectResourcesSection — github_repo checkout ref", () => {
 
   // Picking a folder needs this machine's daemon, so web keeps the entry and
   // says where it works instead.
-  it("tells web that folders are added from the desktop app", async () => {
+  it("explains the local server requirement when no picker is available", async () => {
     renderWithI18n(<ProjectResourcesSection projectId="p1" />);
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     const item = await screen.findByRole("menuitem", { name: /^Local folder/ });
     expect(item.getAttribute("aria-disabled")).toBe("true");
-    expect(item.textContent).toContain("Only in the desktop app");
+    expect(item.textContent).toContain("Requires the local macOS server or desktop app");
   });
 });

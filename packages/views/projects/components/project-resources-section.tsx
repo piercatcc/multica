@@ -184,13 +184,8 @@ export function ProjectResourcesSection({
   const others = resources.filter(
     (r) => !isGithubRef(r) && !isLocalDirectoryRef(r),
   );
-  // Picking a folder needs the desktop's daemon_id, so web cannot add one. It
-  // still lists existing folders, and changing their mode or removing them
-  // only rewrites the resource, which works from anywhere.
-  const desktopMode = isDesktopShell();
-  const canAddFolder = desktopMode && !readOnly;
-
-  const daemonStatus = useLocalDaemonStatus();
+  const daemonStatus = useLocalDaemonStatus(wsId);
+  const canAddFolder = (isDesktopShell() || !!daemonStatus.webPicker) && !readOnly;
   const localDaemonId = daemonStatus.daemonId;
   // Runtimes only name the machines folders live on, so a project without
   // folders (and a guest who cannot add one) never asks for them.
@@ -221,7 +216,7 @@ export function ProjectResourcesSection({
     undefined;
 
   const isCurrent = (folder: LocalDirectoryResource) =>
-    desktopMode && localDaemonId !== null && folder.resource_ref.daemon_id === localDaemonId;
+    localDaemonId !== null && folder.resource_ref.daemon_id === localDaemonId;
   // This computer's folder first: it is the one that applies to runs here.
   const orderedFolders = [...folders.filter(isCurrent), ...folders.filter((f) => !isCurrent(f))];
   const hasCurrentFolder = orderedFolders.some(isCurrent);
@@ -293,6 +288,7 @@ export function ProjectResourcesSection({
 // Adding
 
 type PendingFolder = {
+  daemonId: string;
   path: string;
   label: string;
   mode: LocalDirectoryExecutionMode;
@@ -371,15 +367,17 @@ function AddResourceMenu({
     if (picking || !daemonReady) return;
     setPicking(true);
     try {
-      const picked = await pickDirectory();
+      const picked = await pickDirectory(undefined, daemonId);
       if (!picked.ok) {
-        if (picked.reason && picked.reason !== "cancelled") {
+        if (picked.validation) {
+          toast.error(t(($) => $.resources.local_invalid));
+        } else if (picked.reason && picked.reason !== "cancelled") {
           toast.error(picked.error ?? t(($) => $.resources.toast_local_pick_failed));
         }
         return;
       }
       const path = picked.path ?? "";
-      const validation = await validateLocalDirectory(path);
+      const validation = picked.validation ?? await validateLocalDirectory(path);
       if (!validation.ok) {
         toast.error(
           localValidationMessage(validation, {
@@ -396,6 +394,7 @@ function AddResourceMenu({
       }
       setError(null);
       setPending({
+        daemonId,
         path,
         label: picked.basename ?? path,
         // Same preselection rule as the create-project flow: a git repo this
@@ -417,7 +416,7 @@ function AddResourceMenu({
   };
 
   const addFolder = async () => {
-    if (!pending || !daemonId || saving) return;
+    if (!pending || !daemonReady || pending.daemonId !== daemonId || saving) return;
     setSaving(true);
     setError(null);
     try {
@@ -544,7 +543,7 @@ function AddResourceMenu({
               <Button
                 size="sm"
                 onClick={() => void addFolder()}
-                disabled={saving}
+                disabled={saving || !daemonReady || pending.daemonId !== daemonId}
                 aria-busy={saving}
               >
                 {t(($) => $.resources.mode_add)}

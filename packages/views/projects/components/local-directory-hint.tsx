@@ -25,10 +25,6 @@ import { localDirectoryLabel } from "./local-directory-label";
  *   here would be a plain factual error, and it would send the user looking
  *   for results in a directory that will not have changed (MUL-5707).
  *
- * Rendered only on desktop: web has no daemon to compare against, so the
- * "this machine" check would always fail. Web users will see local_directory
- * resources read-only in the sidebar but no Activity-section hint.
- *
  * SSR-safe: the underlying hook reads `window.daemonAPI` defensively, so
  * server renders return null. An unresolved agent runtime does not fall back
  * to the viewer's directory.
@@ -43,7 +39,7 @@ export function LocalDirectoryHint({
 }) {
   const { t } = useT("projects");
   const wsId = useWorkspaceId();
-  const daemon = useLocalDaemonStatus();
+  const daemon = useLocalDaemonStatus(wsId);
   const runtimeId = assignedAgent && isAgentRuntimeBound(assignedAgent) ? assignedAgent.runtime_id : null;
   const { data: runtimes = [] } = useQuery({
     ...runtimeListOptions(wsId),

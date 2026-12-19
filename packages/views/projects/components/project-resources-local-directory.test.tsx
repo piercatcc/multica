@@ -96,7 +96,7 @@ vi.mock("../../platform/local-directory", () => ({
   validateLocalDirectory: state.validateLocalDirectory,
 }));
 vi.mock("../../platform/use-local-daemon-status", () => ({
-  useLocalDaemonStatus: () => state.daemon,
+  useLocalDaemonStatus: () => ({ ...state.daemon, webPicker: !state.desktop && !!state.daemon.daemonId }),
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock("@multica/ui/lib/clipboard", () => ({ copyText: state.copyText }));
@@ -224,9 +224,24 @@ describe("ProjectResourcesSection — local folders", () => {
     expect(screen.getByText(strings.local_unknown_computer)).toBeInTheDocument();
   });
 
-  // Picking needs this machine's daemon, so web cannot add a folder; editing
-  // one only rewrites the resource, so that stays available.
-  it("lets web edit existing folders but not add one", async () => {
+  it("uses the server-validated selection on local web", async () => {
+    state.desktop = false;
+    state.pickDirectory.mockResolvedValueOnce({
+      ok: true, path: "/project", basename: "project", validation: { ok: true, is_git_repo: false },
+    });
+    renderWithI18n(<ProjectResourcesSection projectId="p1" />);
+    fireEvent.click(await openAddMenu());
+    const dialog = await screen.findByRole("dialog");
+    expect(state.pickDirectory).toHaveBeenCalledWith(undefined, "daemon-1");
+    expect(state.validateLocalDirectory).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: strings.mode_add }));
+    await waitFor(() => expect(state.createMock).toHaveBeenCalledWith({
+      resource_type: "local_directory",
+      resource_ref: { local_path: "/project", daemon_id: "daemon-1", label: "project", execution_mode: "in_place" },
+    }));
+  });
+
+  it("allows editing without a local picker", async () => {
     state.desktop = false;
     state.daemon = { daemonId: null, deviceName: null, running: false };
     state.runtimes = [runtime("daemon-2", "studio-pc.local", "online")];

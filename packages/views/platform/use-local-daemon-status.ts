@@ -1,5 +1,7 @@
 "use client";
 
+import { useQuery } from "@tanstack/react-query";
+import { api } from "@multica/core/api";
 import { useEffect, useState } from "react";
 
 /** Subset of the daemonAPI status shape that the local_directory UI consumes.
@@ -8,6 +10,7 @@ export interface LocalDaemonStatus {
   daemonId: string | null;
   deviceName: string | null;
   running: boolean;
+  webPicker?: boolean;
 }
 
 interface DaemonStatusLike {
@@ -42,18 +45,18 @@ function toStatus(s: DaemonStatusLike | undefined): LocalDaemonStatus {
   };
 }
 
-/**
- * Live snapshot of the desktop's local daemon: the daemon_id it registers
- * under, the OS device name, and whether the supervisor is currently running.
- *
- * On web (no `window.daemonAPI`) every field is null/false — components can
- * unconditionally call this hook and branch on `daemonId` to decide whether
- * a local_directory resource matches "this machine".
- *
- * The initial paint reads `getStatus()` once so the UI doesn't flash a
- * "no daemon" state while waiting for the first push from `onStatusChange`.
- */
-export function useLocalDaemonStatus(): LocalDaemonStatus {
+/** Desktop pushes status over IPC. Local web resolves this machine through
+ * the authenticated personal server, never by guessing from online runtimes. */
+export function useLocalDaemonStatus(wsId: string): LocalDaemonStatus {
+  const web = useQuery({
+    queryKey: ["local-folder-status", wsId],
+    enabled: !!wsId && typeof window !== "undefined" && !readDaemonAPI() &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(window.location.hostname),
+    queryFn: () => api.localFolderStatus(),
+    staleTime: 10_000,
+    refetchInterval: 30_000,
+    retry: false,
+  });
   const [status, setStatus] = useState<LocalDaemonStatus>(() => ({
     daemonId: null,
     deviceName: null,
@@ -80,5 +83,5 @@ export function useLocalDaemonStatus(): LocalDaemonStatus {
     };
   }, []);
 
-  return status;
+  return web.data ?? status;
 }

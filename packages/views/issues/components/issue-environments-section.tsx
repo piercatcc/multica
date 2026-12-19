@@ -149,7 +149,7 @@ export function IssueEnvironmentsSection({
   const { data: tasks = [] } = useQuery(issueTasksOptions(issueId));
   const { data: agents = [] } = useQuery(agentListOptions(wsId));
   const { getActorName } = useActorName();
-  const local = useLocalDaemonStatus();
+  const local = useLocalDaemonStatus(wsId);
   const currentUserId = useAuthStore((state) => state.user?.id ?? null);
   const control = useControlIssueEnvironment(issueId);
   const createComment = useCreateComment(issueId);
