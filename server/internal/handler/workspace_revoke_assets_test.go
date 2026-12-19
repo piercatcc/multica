@@ -284,7 +284,6 @@ func TestHandleDaemonWSHeartbeat_RemovedMemberRuntimeIsGone(t *testing.T) {
 	}
 
 	dbfx.Exec(t, `DELETE FROM member WHERE id = $1`, fx.MemberID)
-	testHandler.MembershipCache.Invalidate(ctx, fx.TargetUserID, fx.WorkspaceID)
 
 	ack, _ = heartbeat()
 	if ack == nil || !ack.RuntimeGone || ack.RuntimeID != fx.RuntimeID {

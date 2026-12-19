@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/multica-ai/multica/server/internal/auth"
@@ -100,16 +99,7 @@ func WithDaemonContext(ctx context.Context, workspaceID, daemonID string) contex
 // DaemonAuth validates daemon auth tokens (mdt_ prefix) or falls back to
 // JWT/PAT validation for backward compatibility with daemons that
 // authenticate via user tokens.
-//
-// Both caches are optional. When non-nil:
-//   - daemonCache short-circuits the daemon_token DB lookup on the mdt_ path
-//   - patCache short-circuits the PAT DB lookup AND the last_used_at update
-//     on the mul_ fallback path. This is the same cache shared with the
-//     regular Auth middleware, so a single hot PAT used by both human CLI
-//     and a daemon converges on one DB round-trip per AuthCacheTTL window.
-//
-// Cache misses fall back to the original DB-backed behavior.
-func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.DaemonTokenCache) func(http.Handler) http.Handler {
+func DaemonAuth(queries *db.Queries) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// X-Actor-Source is server-set only — strip any
@@ -154,23 +144,6 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 			if strings.HasPrefix(tokenString, "mdt_") {
 				hash := auth.HashToken(tokenString)
 
-				if id, ok := daemonCache.Get(r.Context(), hash); ok {
-					if strings.HasPrefix(id.DaemonID, "qoder-managed-") {
-						writeError(w, http.StatusForbidden, "retired runtime credential")
-						return
-					}
-					if rejectDeniedDaemonTokenOwner(w, r, id.OwnerID) {
-						return
-					}
-					ctx := context.WithValue(r.Context(), ctxKeyDaemonWorkspaceID, id.WorkspaceID)
-					ctx = context.WithValue(ctx, ctxKeyDaemonID, id.DaemonID)
-					ctx = context.WithValue(ctx, ctxKeyDaemonAuthPath, DaemonAuthPathDaemonToken)
-					ctx = context.WithValue(ctx, ctxKeyDaemonTokenHash, hash)
-					ctx = WithDaemonTokenOwnerID(ctx, id.OwnerID)
-					next.ServeHTTP(w, r.WithContext(ctx))
-					return
-				}
-
 				if queries == nil {
 					writeError(w, http.StatusUnauthorized, "invalid daemon token")
 					return
@@ -186,11 +159,10 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 					writeError(w, http.StatusForbidden, "retired runtime credential")
 					return
 				}
-				identity := auth.DaemonTokenIdentity{
+				identity := struct{ WorkspaceID, DaemonID, OwnerID string }{
 					WorkspaceID: uuidToString(dt.WorkspaceID),
 					DaemonID:    dt.DaemonID,
 				}
-				cacheable := true
 				if dt.OwnerID.Valid {
 					identity.OwnerID = uuidToString(dt.OwnerID)
 				} else {
@@ -200,21 +172,9 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 					// refused by the runtime binding check, as before.
 					owner, err := legacyDaemonTokenOwner(r.Context(), queries, dt)
 					if err != nil {
-						// Fail closed for this request, but don't cache the
-						// unbound identity on a transient DB error.
 						slog.Warn("daemon_auth: legacy daemon token owner lookup failed", "path", r.URL.Path, "error", err)
-						cacheable = false
 					}
 					identity.OwnerID = owner
-				}
-				// daemon_token.expires_at is NOT NULL; pgtype Valid is true
-				// in normal operation, but defend against zero just in case.
-				var expiresAt time.Time
-				if dt.ExpiresAt.Valid {
-					expiresAt = dt.ExpiresAt.Time
-				}
-				if cacheable {
-					daemonCache.Set(r.Context(), hash, identity, auth.TTLForExpiry(time.Now(), expiresAt))
 				}
 				if rejectDeniedDaemonTokenOwner(w, r, identity.OwnerID) {
 					return
@@ -232,26 +192,6 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 			// Fallback: PAT tokens ("mul_" prefix).
 			if strings.HasPrefix(tokenString, "mul_") {
 				hash := auth.HashToken(tokenString)
-
-				if entry, ok := patCache.GetEntry(r.Context(), hash); ok {
-					if rejectDeniedUser(w, r, entry.UserID, "", DaemonAuthPathPAT) {
-						return
-					}
-					if !auth.PATAllowsREST(entry.Scopes) {
-						writeError(w, http.StatusForbidden, "token scope does not allow daemon access")
-						return
-					}
-					r.Header.Set("X-User-ID", entry.UserID)
-					ctx := context.WithValue(r.Context(), ctxKeyDaemonAuthPath, DaemonAuthPathPAT)
-					ctx = WithPersonalAccessToken(ctx, PATAuth{
-						UserID:      entry.UserID,
-						TokenPrefix: entry.TokenPrefix,
-						Scopes:      entry.Scopes,
-						WorkspaceID: entry.WorkspaceID,
-					})
-					next.ServeHTTP(w, r.WithContext(ctx))
-					return
-				}
 
 				if queries == nil {
 					writeError(w, http.StatusUnauthorized, "invalid token")
@@ -276,17 +216,6 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				if pat.WorkspaceID.Valid {
 					wsID = uuidToString(pat.WorkspaceID)
 				}
-				entry := auth.CachedPAT{
-					UserID:      userID,
-					TokenPrefix: pat.TokenPrefix,
-					Scopes:      pat.Scopes,
-					WorkspaceID: wsID,
-				}
-				var expiresAt time.Time
-				if pat.ExpiresAt.Valid {
-					expiresAt = pat.ExpiresAt.Time
-				}
-				patCache.SetEntry(r.Context(), hash, entry, auth.TTLForExpiry(time.Now(), expiresAt))
 
 				if !auth.PATAllowsREST(pat.Scopes) {
 					writeError(w, http.StatusForbidden, "token scope does not allow daemon access")
@@ -294,8 +223,6 @@ func DaemonAuth(queries *db.Queries, patCache *auth.PATCache, daemonCache *auth.
 				}
 				r.Header.Set("X-User-ID", userID)
 
-				// Cache miss = first request in this TTL window. Refresh
-				// last_used_at; subsequent hits skip the write entirely.
 				go queries.UpdatePersonalAccessTokenLastUsed(context.Background(), pat.ID)
 
 				ctx := context.WithValue(r.Context(), ctxKeyDaemonAuthPath, DaemonAuthPathPAT)

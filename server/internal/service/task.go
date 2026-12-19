@@ -20,7 +20,6 @@ import (
 	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
 	"github.com/multica-ai/multica/server/internal/chattitle"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
@@ -44,16 +43,13 @@ type TaskService struct {
 	TxStarter TxStarter
 	Hub       *realtime.Hub
 	Bus       *events.Bus
-	Analytics analytics.Client
-	Metrics   *obsmetrics.BusinessMetrics
-	Wakeup    TaskWakeupNotifier
+
+	Metrics *obsmetrics.BusinessMetrics
+	Wakeup  TaskWakeupNotifier
 	// TerminalWakeup pushes daemon:task_terminal to the daemon holding a task
 	// once the server moves it to a terminal state. Nil skips the hint; the
 	// daemon's status poll remains the correctness path.
 	TerminalWakeup TaskTerminalNotifier
-	// ReadSelector routes the reads that opt into eventual consistency to the
-	// read replica when one is configured. Nil keeps them on Queries.
-	ReadSelector *dbreader.Selector
 	// PRSnapshotsEnabled reports whether the server can refresh GitHub check snapshots.
 	PRSnapshotsEnabled bool
 	// SourceContextStorage is used only by the bounded 30-day cleanup pass for
@@ -65,16 +61,6 @@ type TaskService struct {
 	// AgentSecrets seals the per-task MCP overlay before it is stored. Nil
 	// keeps it plaintext (no agent secret key configured).
 	AgentSecrets *agentsecret.Codec
-	// EmptyClaim caches "this runtime has no queued task" so the daemon
-	// poll path can skip a Postgres scan on the steady-state empty case.
-	// Optional — a nil cache disables the fast path and every claim
-	// goes through the DB. Wired in router.go from the shared Redis
-	// client.
-	EmptyClaim *EmptyClaimCache
-	// ReclaimCheck schedules the next time a runtime can plausibly contain a
-	// stale dispatched task. It removes the unconditional reclaim UPDATE from
-	// idle claim polls while missing/error states preserve the DB fallback.
-	ReclaimCheck *ReclaimCheckCache
 	// AppOverlay supplies per-task remote MCP and native app bindings.
 	AppOverlay AppOverlayBuilder
 	// QuickActions generates chat follow-up suggestions through the
@@ -199,52 +185,6 @@ const (
 	// with a visible reason (and the usual auto-retry).
 	DispatchDeliveryWindow = 10 * time.Minute
 )
-
-func (s *TaskService) trackTaskForReclaim(task db.AgentTaskQueue, checkAfter time.Time) {
-	if !task.RuntimeID.Valid || !task.ID.Valid || task.Status != "dispatched" {
-		return
-	}
-	// The Redis hint is advisory and intentionally uses an application-clock
-	// elapsed deadline captured beside the DB command. Comparing PostgreSQL's
-	// absolute dispatched_at/lease timestamps with time.Now would mix clocks;
-	// PostgreSQL remains authoritative when the reclaim query actually runs.
-	// A bounded background context lets this best-effort write outlive a request
-	// cancellation without allowing Redis to stall the hot path indefinitely.
-	s.ReclaimCheck.Track(
-		context.Background(),
-		util.UUIDToString(task.RuntimeID),
-		util.UUIDToString(task.ID),
-		checkAfter,
-	)
-}
-
-func (s *TaskService) extendTaskReclaimHint(task db.AgentTaskQueue, checkAfter time.Time) {
-	if !task.RuntimeID.Valid || !task.ID.Valid || task.Status != "dispatched" {
-		return
-	}
-	// Preserve a later initial recovery deadline; a short prepare lease should
-	// only move the hint when repeated extensions actually protect the task for
-	// longer. See trackTaskForReclaim for the clock/context rationale.
-	s.ReclaimCheck.TrackLater(
-		context.Background(),
-		util.UUIDToString(task.RuntimeID),
-		util.UUIDToString(task.ID),
-		checkAfter,
-	)
-}
-
-func (s *TaskService) forgetTaskReclaim(task db.AgentTaskQueue) {
-	if !task.RuntimeID.Valid || !task.ID.Valid {
-		return
-	}
-	// This cleanup is best-effort and uses the cache's bounded timeout; request
-	// cancellation must not make a committed task transition leave a stale hint.
-	s.ReclaimCheck.Forget(
-		context.Background(),
-		util.UUIDToString(task.RuntimeID),
-		util.UUIDToString(task.ID),
-	)
-}
 
 // buildCommentTriggerSummary fetches the comment content and truncates
 // it for storage on the task row. Returns an invalid pgtype.Text when
@@ -3955,7 +3895,6 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 	outcome := "unknown"
 	var getAgentMs, countRunningMs, claimAgentMs, reanchorMs, updateStatusMs, dispatchMs int64
 	var claimed *db.AgentTaskQueue
-	var reclaimCheckAfter time.Time
 	var decisionDetail claimDecisionDetail
 	defer func() {
 		s.maybeLogClaimSlow(agentID, outcome, start, getAgentMs, countRunningMs, claimAgentMs, reanchorMs, updateStatusMs, dispatchMs)
@@ -4042,7 +3981,6 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 		countRunningMs = time.Since(t0).Milliseconds()
 
 		t0 = time.Now()
-		reclaimCheckAfter = t0.Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		task, err := qtx.ClaimAgentTask(ctx, db.ClaimAgentTaskParams{
 			AgentID:          agentID,
 			RuntimeID:        claimRuntimeID,
@@ -4092,7 +4030,6 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 	if claimed == nil {
 		return nil, nil
 	}
-	s.trackTaskForReclaim(*claimed, reclaimCheckAfter)
 
 	slog.Info("task claimed", "task_id", util.UUIDToString(claimed.ID), "agent_id", util.UUIDToString(agentID))
 	s.captureTaskDispatched(ctx, *claimed)
@@ -4116,12 +4053,6 @@ func (s *TaskService) claimTask(ctx context.Context, agentID, runtimeID pgtype.U
 
 // ClaimTaskForRuntime claims the next runnable task for a runtime while
 // still respecting each agent's max_concurrent_tasks limit.
-//
-// Empty-claim fast path: when EmptyClaim is configured and a recent
-// check verified the runtime had no queued tasks, returns immediately
-// without touching Postgres. The cache is invalidated synchronously on
-// every enqueue (notifyTaskAvailable), so a queued task becomes
-// claimable on the next call rather than waiting for the TTL.
 func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.UUID) (*db.AgentTaskQueue, error) {
 	start := time.Now()
 	var (
@@ -4154,62 +4085,28 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 		return nil, err
 	}
 
-	// Keep stale-response recovery before EmptyClaim because the queued-only
-	// cache cannot represent dispatched work. ReclaimCheck independently skips
-	// the UPDATE until a task hint or bounded DB backstop is due.
-	checkStarted := time.Now()
-	if due := s.ReclaimCheck.DueRuntimeIDs(ctx, []string{runtimeKey}, checkStarted); len(due) > 0 {
-		reclaimCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
-		stale, err := s.Queries.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
-			RuntimeID:          runtimeID,
-			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
-			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
-			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
-		})
-		if err == nil {
-			s.ReclaimCheck.MarkChecked(
-				ctx,
-				[]string{runtimeKey},
-				checkStarted,
-				time.Now().Add(ReclaimCheckRetryInterval),
-			)
-			s.trackTaskForReclaim(stale, reclaimCheckAfter)
-			outcome = "reclaimed_dispatched"
-			s.recordClaimDecision(stale.AgentID, runtimeID, outcome, claimScope{claimPath: claimPathRuntime}, claimDecisionDetail{})
-			claimedFlag = true
-			slog.Info("stale dispatched task reclaimed",
-				"task_id", util.UUIDToString(stale.ID),
-				"runtime_id", runtimeKey,
-				"agent_id", util.UUIDToString(stale.AgentID),
-			)
-			return &stale, nil
-		}
-		if !errors.Is(err, pgx.ErrNoRows) {
-			outcome = "error_reclaim_dispatched"
-			s.recordClaimDecision(pgtype.UUID{}, runtimeID, outcome, claimScope{claimPath: claimPathRuntime}, claimDecisionDetail{})
-			return nil, fmt.Errorf("reclaim stale dispatched task: %w", err)
-		}
-		s.ReclaimCheck.MarkChecked(
-			ctx,
-			[]string{runtimeKey},
-			checkStarted,
-			time.Now().Add(ReclaimCheckRetryInterval),
+	stale, err := s.Queries.ReclaimStaleDispatchedTaskForRuntime(ctx, db.ReclaimStaleDispatchedTaskForRuntimeParams{
+		RuntimeID:          runtimeID,
+		ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
+		PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+	})
+	if err == nil {
+		outcome = "reclaimed_dispatched"
+		s.recordClaimDecision(stale.AgentID, runtimeID, outcome, claimScope{claimPath: claimPathRuntime}, claimDecisionDetail{})
+		claimedFlag = true
+		slog.Info("stale dispatched task reclaimed",
+			"task_id", util.UUIDToString(stale.ID),
+			"runtime_id", runtimeKey,
+			"agent_id", util.UUIDToString(stale.AgentID),
 		)
+		return &stale, nil
 	}
-
-	// One round trip reads the cached verdict and samples the invalidation
-	// version BEFORE the SELECT. If a concurrent enqueue Bumps between this
-	// read and the post-SELECT MarkEmpty, the next probe will see the empty
-	// key tagged with a stale version and reject it — closing the race that
-	// would otherwise stall the just-queued task until the empty key's TTL
-	// expired.
-	emptyProbe := s.EmptyClaim.Probe(ctx, []string{runtimeKey})[0]
-	if emptyProbe.Empty {
-		outcome = "empty_cache_hit"
+	if !errors.Is(err, pgx.ErrNoRows) {
+		outcome = "error_reclaim_dispatched"
 		s.recordClaimDecision(pgtype.UUID{}, runtimeID, outcome, claimScope{claimPath: claimPathRuntime}, claimDecisionDetail{})
-		return nil, nil
+		return nil, fmt.Errorf("reclaim stale dispatched task: %w", err)
 	}
-	preSelectVersion := emptyProbe.Version
 
 	t0 := time.Now()
 	tasks, err := s.Queries.ListQueuedClaimCandidatesByRuntime(ctx, runtimeID)
@@ -4222,7 +4119,6 @@ func (s *TaskService) ClaimTaskForRuntime(ctx context.Context, runtimeID pgtype.
 	}
 
 	if len(tasks) == 0 {
-		s.EmptyClaim.MarkEmpty(ctx, runtimeKey, preSelectVersion)
 		outcome = "empty_db"
 		s.recordClaimDecision(pgtype.UUID{}, runtimeID, outcome, claimScope{claimPath: claimPathRuntime}, claimDecisionDetail{})
 		return nil, nil
@@ -4452,7 +4348,6 @@ func (s *TaskService) RequeueTaskAfterClaimFailure(ctx context.Context, task db.
 	if err != nil {
 		return nil, fmt.Errorf("requeue task after claim failure: %w", err)
 	}
-	s.forgetTaskReclaim(requeued)
 	s.ReconcileAgentStatus(ctx, requeued.AgentID)
 	s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, requeued)
 	s.notifyTaskAvailable(requeued)
@@ -4482,7 +4377,6 @@ func (s *TaskService) RequeueTaskForProcessCleanup(ctx context.Context, task db.
 	if err != nil {
 		return nil, fmt.Errorf("requeue task for process cleanup: %w", err)
 	}
-	s.forgetTaskReclaim(requeued)
 	s.ReconcileAgentStatus(ctx, requeued.AgentID)
 	s.broadcastTaskEvent(ctx, protocol.EventTaskQueued, requeued)
 	if requeued.Status == "queued" {
@@ -4497,60 +4391,7 @@ func (s *TaskService) RequeueTaskForProcessCleanup(ctx context.Context, task db.
 	return &requeued, nil
 }
 
-// ClaimTasksForRuntimes is the machine-level (MUL-4257) batch counterpart of
-// ClaimTaskForRuntime: it claims up to maxTasks tasks across every runtime in
-// runtimeIDs in a single call, so a daemon can poll for all of its runtimes
-// with one HTTP request and a constant number of DB queries instead of one
-// request (and one promote/reclaim/list cycle) per runtime.
-//
-// It preserves the exact per-runtime semantics, just set-ified:
-//  1. promote due deferred tasks across the set (one UPDATE);
-//  2. reclaim up to maxTasks stale-dispatched tasks across the set (one UPDATE)
-//     — done before the empty-cache check because a lost claim response moves
-//     the task out of `queued`, which the empty-queued cache cannot represent;
-//  3. short-circuit runtimes whose empty-claim verdict is cached, sampling the
-//     invalidation version for the rest BEFORE the candidate SELECT;
-//  4. list queued candidates across the non-empty set (one SELECT);
-//  5. mark still-empty runtimes so their next idle poll skips Postgres;
-//  6. claim per distinct agent via the runtime-scoped helper, preserving
-//     per-(issue, agent) serialization, the agent concurrency cap, and every
-//     dispatch side effect until maxTasks is reached.
-//
-// The returned slice contains both reclaimed and freshly-claimed tasks, each
-// already carrying its runtime_id so the daemon routes it to the matching
-// runtime locally.
-// forceRecheckRuntimeIDs, when non-empty, names runtimes whose empty-claim
-// verdict must be ignored for THIS call: a targeted daemon `task_available`
-// wakeup carries them so a queued task becomes claimable immediately even if a
-// prior enqueue's EmptyClaim.Bump was lost to a transient Redis failure and the
-// stale "empty" verdict would otherwise survive to its TTL (GitHub #7452). The
-// forced runtimes still MarkEmpty-repair on a zero-candidate result (step 5),
-// so a genuinely-idle runtime re-arms the cache instead of polling Postgres
-// every cycle. It is an optional, additive signal: an empty set reproduces the
-// exact pre-#7452 behavior, and ids not in runtimeIDs are ignored.
-//
-// The second return value ACKNOWLEDGES the subset of forceRecheckRuntimeIDs
-// whose candidate SELECT came back with ZERO candidates this cycle, as
-// canonical uuid strings. A forced runtime is acknowledged only once it has
-// been observed genuinely idle and MarkEmpty-repaired (step 5): its cache entry
-// is then freshly authoritative, so the hint has done its job and the daemon
-// can drop it.
-//
-// Everything else is deliberately NOT acknowledged, so the daemon keeps the
-// runtime forced and re-forces it next cycle:
-//   - a forced runtime whose SELECT found candidates. The batch's
-//     one-attempt-per-agent rule can claim one of two same-agent tasks and leave
-//     the second queued, and the stale verdict that made the runtime need
-//     forcing is still cached. Acknowledging here would depend on a repair write
-//     (a Bump/invalidate) succeeding, and that write can fail in the very Redis
-//     outage that lost the enqueue-side Bump, silently restoring the stale
-//     verdict. Staying forced until a scan is empty needs no such write.
-//   - a forced runtime the server never scanned, because reclaim already filled
-//     the batch (step 2 early return) or an error cut the cycle short.
-//
-// The set is meaningful even when empty, and the handler always emits the field,
-// so a daemon can tell "this server acknowledged nothing" from "this server does
-// not know the field at all".
+// ClaimTasksForRuntimes acknowledges forced polls only when the candidate query confirms the runtime is idle.
 func (s *TaskService) ClaimTasksForRuntimes(ctx context.Context, runtimeIDs []pgtype.UUID, maxTasks int, forceRecheckRuntimeIDs ...pgtype.UUID) ([]db.AgentTaskQueue, []string, error) {
 	return s.ClaimTasksForRuntimesWithRecovery(ctx, runtimeIDs, maxTasks, nil, forceRecheckRuntimeIDs...)
 }
@@ -4581,8 +4422,6 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		forceRecheck[util.UUIDToString(rid)] = struct{}{}
 	}
 
-	// De-dup runtime IDs defensively so MarkEmpty/version bookkeeping stays
-	// unambiguous even if a daemon ever sends a duplicate.
 	seen := make(map[string]struct{}, len(runtimeIDs))
 	uniqueIDs := make([]pgtype.UUID, 0, len(runtimeIDs))
 	runtimeInSet := make(map[string]struct{}, len(runtimeIDs))
@@ -4598,15 +4437,6 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 
 	claimed := make([]db.AgentTaskQueue, 0, maxTasks)
 
-	// 1. Promote due deferred tasks across the whole set (promote-first, like
-	// the singular path). Replay the per-row side effects the singular service
-	// method PromoteDueDeferredTasksForRuntime performs — crucially
-	// EmptyClaim.Bump (via NotifyTaskEnqueued → notifyTaskAvailable) so a
-	// just-promoted deferred task invalidates its runtime's cached empty
-	// verdict BEFORE the empty-cache filter in step 3; otherwise a stale
-	// MarkEmpty from a prior idle poll would short-circuit the runtime and the
-	// promoted task would sit unclaimed until the empty key's TTL. Also emits
-	// the deferred→queued UI event and the enqueue analytics sample.
 	s.cancelSupersededDeferredRetries(ctx, uniqueIDs)
 	promoted, err := s.Queries.PromoteDueDeferredTasksForRuntimes(ctx, uniqueIDs)
 	if isDuplicatePendingTaskErr(err) {
@@ -4641,7 +4471,6 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 	// have lost, so this UPDATE runs once per such event, not per poll. Its
 	// tasks go through the same tracking as a stale reclaim below.
 	if recovery != nil && len(recovery.RuntimeIDs) > 0 {
-		recoverCheckAfter := time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
 		recovered, err := s.Queries.RecoverUndeliveredDispatchedTasks(ctx, db.RecoverUndeliveredDispatchedTasksParams{
 			RuntimeIds:         recovery.RuntimeIDs,
 			HeldTaskIds:        recovery.HeldTaskIDs,
@@ -4654,7 +4483,6 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 			return nil, nil, fmt.Errorf("recover undelivered dispatched tasks: %w", err)
 		}
 		for i := range recovered {
-			s.trackTaskForReclaim(recovered[i], recoverCheckAfter)
 			claimed = append(claimed, recovered[i])
 			s.recordClaimDecision(recovered[i].AgentID, recovered[i].RuntimeID, "reclaimed_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
 			slog.Info("undelivered dispatched task recovered (batch)",
@@ -4670,52 +4498,26 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		}
 	}
 
-	// 2. Reclaim lost-response dispatched tasks when any runtime's task schedule
-	// or bounded DB backstop is due. The query always receives the complete
-	// machine-level set so per-runtime backstops stay aligned and fixed UPDATE
-	// setup/locking cost is paid at a predictable cadence. A nil/missing/failed
-	// cache preserves the historical query path.
-	runtimeKeys := make([]string, 0, len(uniqueIDs))
-	for _, rid := range uniqueIDs {
-		runtimeKeys = append(runtimeKeys, util.UUIDToString(rid))
-	}
-	checkStarted := time.Now()
-	dueKeys := s.ReclaimCheck.DueRuntimeIDs(ctx, runtimeKeys, checkStarted)
-	var reclaimed []db.AgentTaskQueue
-	var reclaimCheckAfter time.Time
-	if len(dueKeys) > 0 {
-		reclaimCheckAfter = time.Now().Add(claimResponseRecoveryWindow + ReclaimCheckHintSafetyMargin)
-		reclaimed, err = s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
-			RuntimeIds:         uniqueIDs,
-			ExcludeTaskIds:     heldTaskIDs,
-			ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
-			PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
-			DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
-			MaxTasks:           int32(maxTasks - len(claimed)),
-		})
-		if err != nil {
-			s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_reclaim_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
-			if len(claimed) > 0 {
-				// Step 2a already committed redeliveries; dropping them here
-				// would lose the response a second time.
-				slog.Error("batch claim: stale reclaim failed after recovering undelivered tasks; returning them to avoid loss",
-					"error", err, "claimed", len(claimed))
-				return claimed, nil, nil
-			}
-			return nil, nil, fmt.Errorf("reclaim stale dispatched tasks: %w", err)
+	reclaimed, err := s.Queries.ReclaimStaleDispatchedTasksForRuntimes(ctx, db.ReclaimStaleDispatchedTasksForRuntimesParams{
+		RuntimeIds:         uniqueIDs,
+		ExcludeTaskIds:     heldTaskIDs,
+		ClaimRecoverySecs:  claimResponseRecoveryWindow.Seconds(),
+		PrepareLeaseSecs:   prepareLeaseDuration.Seconds(),
+		DeliveryWindowSecs: DispatchDeliveryWindow.Seconds(),
+		MaxTasks:           int32(maxTasks - len(claimed)),
+	})
+	if err != nil {
+		s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_reclaim_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
+		if len(claimed) > 0 {
+			// Step 2a already committed redeliveries; dropping them here
+			// would lose the response a second time.
+			slog.Error("batch claim: stale reclaim failed after recovering undelivered tasks; returning them to avoid loss",
+				"error", err, "claimed", len(claimed))
+			return claimed, nil, nil
 		}
-		// The UPDATE's fixed setup/locking cost dominates array width. Query and
-		// advance the complete machine-level set together so per-runtime backstops
-		// cannot drift into one UPDATE on almost every daemon poll.
-		s.ReclaimCheck.MarkChecked(
-			ctx,
-			runtimeKeys,
-			checkStarted,
-			time.Now().Add(ReclaimCheckRetryInterval),
-		)
+		return nil, nil, fmt.Errorf("reclaim stale dispatched tasks: %w", err)
 	}
 	for i := range reclaimed {
-		s.trackTaskForReclaim(reclaimed[i], reclaimCheckAfter)
 		claimed = append(claimed, reclaimed[i])
 		s.recordClaimDecision(reclaimed[i].AgentID, reclaimed[i].RuntimeID, "reclaimed_dispatched", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
 		slog.Info("stale dispatched task reclaimed (batch)",
@@ -4735,37 +4537,8 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		return claimed[:maxTasks], nil, nil
 	}
 
-	// 3. Empty-cache short-circuit + version sampling for the remaining runtimes.
-	// A runtime named in forceRecheck skips the IsEmpty short-circuit and always
-	// runs the real candidate SELECT (step 4), repairing a stale "empty" verdict
-	// left by a lost Bump (#7452). It still samples the version so step 5 can
-	// MarkEmpty-repair it, and acknowledge it, when the SELECT confirms it is
-	// genuinely idle.
-	nonEmpty := make([]pgtype.UUID, 0, len(uniqueIDs))
-	versions := make(map[string]int64, len(uniqueIDs))
-	// forceRechecked acknowledges the forced runtimes that step 5 confirms idle,
-	// so every other forced runtime stays forced (see the doc comment).
 	forceRechecked := make([]string, 0, len(forceRecheck))
-	// One pipelined round trip probes every runtime in the batch (runtimeKeys
-	// is index-aligned with uniqueIDs), instead of one or more per runtime.
-	emptyProbes := s.EmptyClaim.Probe(ctx, runtimeKeys)
-	for i, rid := range uniqueIDs {
-		key := runtimeKeys[i]
-		_, forced := forceRecheck[key]
-		if !forced && emptyProbes[i].Empty {
-			continue
-		}
-		versions[key] = emptyProbes[i].Version
-		nonEmpty = append(nonEmpty, rid)
-	}
-	if len(nonEmpty) == 0 {
-		s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "empty_cache_hit", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
-		slog.Debug("batch claim: all runtimes empty-cached", "runtimes", len(uniqueIDs))
-		return claimed, forceRechecked, nil
-	}
-
-	// 4. One candidate SELECT across the non-empty set.
-	candidates, err := s.Queries.ListQueuedClaimCandidatesByRuntimes(ctx, nonEmpty)
+	candidates, err := s.Queries.ListQueuedClaimCandidatesByRuntimes(ctx, uniqueIDs)
 	if err != nil {
 		s.recordClaimDecision(pgtype.UUID{}, pgtype.UUID{}, "error_list", claimScope{claimPath: claimPathBatch}, claimDecisionDetail{})
 		// Steps 2/6 commit reclaimed/claimed tasks in their own transactions,
@@ -4786,32 +4559,18 @@ func (s *TaskService) ClaimTasksForRuntimesWithRecovery(ctx context.Context, run
 		return nil, nil, fmt.Errorf("list queued claim candidates: %w", err)
 	}
 
-	// 5. Mark runtimes with zero candidates empty so their next idle poll skips
-	// Postgres. Runtimes that had at least one candidate are intentionally not
-	// marked (positive results always re-check the DB, matching the singular
-	// path).
 	withCandidates := make(map[string]struct{}, len(candidates))
 	for i := range candidates {
 		withCandidates[util.UUIDToString(candidates[i].RuntimeID)] = struct{}{}
 	}
-	idleVersions := make(map[string]int64, len(nonEmpty))
-	for _, rid := range nonEmpty {
+	for _, rid := range uniqueIDs {
 		key := util.UUIDToString(rid)
 		if _, ok := withCandidates[key]; !ok {
-			idleVersions[key] = versions[key]
-			// The runtime is confirmed idle and its cache entry is re-armed
-			// below from a real SELECT, so the force hint has done its job:
-			// acknowledge it and let the daemon drop it (#7452). A forced runtime
-			// that DID yield candidates is intentionally left unacknowledged: it
-			// stays forced until a later scan comes back empty, which is what makes
-			// the contract independent of any Redis repair write succeeding.
 			if _, forced := forceRecheck[key]; forced {
 				forceRechecked = append(forceRechecked, key)
 			}
 		}
 	}
-	// Every idle runtime's verdict goes out on one pipelined round trip.
-	s.EmptyClaim.MarkEmptyMany(ctx, idleVersions)
 	if len(candidates) == 0 {
 		// Poll-level decision: the candidate query saw nothing claimable for
 		// any runtime in the batch (it already filters wakeup validity and
@@ -5029,7 +4788,6 @@ func (s *TaskService) StartTaskForClaim(ctx context.Context, claim db.LockAgentT
 }
 
 func (s *TaskService) taskStarted(ctx context.Context, task db.AgentTaskQueue) {
-	s.forgetTaskReclaim(task)
 
 	slog.Info("task started", "task_id", util.UUIDToString(task.ID), "issue_id", util.UUIDToString(task.IssueID))
 	s.captureTaskStarted(ctx, task)
@@ -5058,15 +4816,6 @@ func (s *TaskService) ExtendTaskPrepareLease(ctx context.Context, taskID, runtim
 	if err != nil {
 		return nil, fmt.Errorf("extend task prepare lease: %w", err)
 	}
-	if task.Status == "dispatched" {
-		// Use the successful response time as a conservative application-clock
-		// approximation of the DB lease start. Scheduling slightly late by query
-		// latency is safer than an early failed check suppressing the hint until
-		// the next backstop.
-		s.extendTaskReclaimHint(task, time.Now().Add(prepareLeaseDuration))
-	} else {
-		s.forgetTaskReclaim(task)
-	}
 	return &task, nil
 }
 
@@ -5086,7 +4835,6 @@ func (s *TaskService) MarkTaskWaitingLocalDirectory(ctx context.Context, taskID 
 	if err != nil {
 		return nil, fmt.Errorf("mark task waiting_local_directory: %w", err)
 	}
-	s.forgetTaskReclaim(task)
 
 	slog.Info("task waiting_local_directory",
 		"task_id", util.UUIDToString(task.ID),
@@ -7704,13 +7452,6 @@ func (s *TaskService) RecoverPendingDelegatedFailures(ctx context.Context, maxPe
 	return result, errors.Join(errs...)
 }
 
-func (s *TaskService) readSelector() *dbreader.Selector {
-	if s.ReadSelector != nil {
-		return s.ReadSelector
-	}
-	return dbreader.NewPrimaryOnly(s.Queries)
-}
-
 // DispatchDelegatedFailureRecoveryComment is used by completion reconciliation
 // when a recovery signal arrived after a coordinator task was claimed. The
 // completed task is excluded from the coverage check because the comment was
@@ -8099,21 +7840,20 @@ func priorityToInt(p string) int32 {
 
 // NotifyTaskEnqueued is the cross-package shim for callers outside
 // TaskService (e.g. AutopilotService.dispatchRunOnly) that insert a
-// row into agent_task_queue directly. Invalidates the empty-claim
-// cache and kicks the daemon WS so the new task is claimed without
+// row into agent_task_queue directly. It wakes the
+// daemon so the new task is claimed without
 // waiting for the next poll.
 func (s *TaskService) NotifyTaskEnqueued(ctx context.Context, task db.AgentTaskQueue) {
 	s.captureTaskQueued(ctx, task)
 	s.notifyTaskAvailable(task)
 }
 
-// NotifyTaskFinished invalidates a runtime's empty-claim verdict and emits a
+// NotifyTaskFinished emits a
 // best-effort daemon wakeup after a task reaches a terminal state. The task ID
 // is deliberately omitted from the wakeup payload: the completed task itself
 // is not available; the hint only means that a queued successor may have
 // become claimable because an agent-capacity or serialization barrier cleared.
 func (s *TaskService) NotifyTaskFinished(task db.AgentTaskQueue) {
-	s.forgetTaskReclaim(task)
 	s.notifyRuntimeMayHaveWork(task.RuntimeID, "")
 }
 
@@ -8139,7 +7879,7 @@ func (s *TaskService) notifyTasksFinished(tasks []db.AgentTaskQueue) {
 		if !task.RuntimeID.Valid {
 			continue
 		}
-		s.forgetTaskReclaim(task)
+
 		runtimeKey := util.UUIDToString(task.RuntimeID)
 		if _, ok := seen[runtimeKey]; ok {
 			continue
@@ -8167,13 +7907,6 @@ func (s *TaskService) notifyRuntimeMayHaveWork(runtimeID pgtype.UUID, taskID str
 		return
 	}
 	runtimeKey := util.UUIDToString(runtimeID)
-	// Use a background context: the cache bump / wakeup must outlive
-	// the request that created the task, otherwise an early client
-	// disconnect could leave the empty verdict in place and stall the
-	// just-queued task until the TTL expires. The cache itself bounds
-	// every Redis call with a short timeout so a wedged Redis cannot
-	// block enqueue.
-	s.EmptyClaim.Bump(context.Background(), runtimeKey)
 	if s.Wakeup == nil {
 		return
 	}

@@ -54,11 +54,6 @@ func TestTaskTerminalRequiresTaskID(t *testing.T) {
 
 	hub := NewHub()
 	client := attachDaemonTestClient(hub, "runtime-1")
-	relay := &recordingRelayPublisher{}
-	NewRelayNotifier(hub, relay).NotifyTaskTerminal("runtime-1", "")
-	if relay.frame != nil {
-		t.Fatal("relay publish invoked for a terminal hint without task_id")
-	}
 
 	frame, err := taskWakeupFrame(protocol.EventDaemonTaskTerminal, "runtime-1", "")
 	if err != nil {

@@ -22,7 +22,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/channelmedia"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/dispatch"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/issueguard"
@@ -1373,7 +1372,7 @@ func (h *Handler) searchIssueByIdentifier(ctx context.Context, workspaceID pgtyp
 }
 
 func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withListBlockerViewer(r)
+	r = h.withBlockerViewer(r)
 	ctx := r.Context()
 	workspaceID := h.resolveWorkspaceID(r)
 
@@ -1449,10 +1448,7 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 
 		// Matches may briefly lag a commit. Access was resolved on primary above and
 		// is bound into the query.
-		results, err = dbreader.ReadTx(ctx, h.ReadSelector, dbreader.BusinessIssueSearch, dbreader.EventualConsistency, h.TxStarter,
-			func(ctx context.Context, starter dbreader.TxStarter) ([]searchResult, error) {
-				return readIssueSearchResults(ctx, starter, sqlQuery, args)
-			})
+		results, err = readIssueSearchResults(ctx, h.TxStarter, sqlQuery, args)
 	}
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {
@@ -1527,7 +1523,7 @@ func (h *Handler) SearchIssues(w http.ResponseWriter, r *http.Request) {
 // as ListIssues' query parameters; the handler rebuilds the query string and
 // delegates, so the two transports cannot drift.
 func (h *Handler) QueryIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withListBlockerViewer(r)
+	r = h.withBlockerViewer(r)
 	var params map[string]string
 	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&params); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -1542,7 +1538,7 @@ func (h *Handler) QueryIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ListIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withListBlockerViewer(r)
+	r = h.withBlockerViewer(r)
 	ctx := r.Context()
 
 	workspaceID := h.resolveWorkspaceID(r)
@@ -2022,10 +2018,7 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 	countArgs := args[:filterArgCount]
 	// The page and its count may briefly lag a commit. Access was resolved on
 	// primary above and is bound into the WHERE clause.
-	page, err := dbreader.ReadRaw(ctx, h.ReadSelector, dbreader.BusinessIssueList, dbreader.EventualConsistency, h.DB,
-		func(ctx context.Context, q db.DBTX) (issueListPage, error) {
-			return readIssueListPage(ctx, q, query, args, countQuery, countArgs)
-		})
+	page, err := readIssueListPage(ctx, h.DB, query, args, countQuery, countArgs)
 	if err != nil {
 		slog.Warn("ListIssues failed", "error", err)
 		if errors.Is(err, errIssueListCount) {
@@ -2274,7 +2267,7 @@ func parseActorFilterList(w http.ResponseWriter, raw, fieldName string) ([]issue
 }
 
 func (h *Handler) ListGroupedIssues(w http.ResponseWriter, r *http.Request) {
-	r = h.withListBlockerViewer(r)
+	r = h.withBlockerViewer(r)
 	ctx := r.Context()
 	if h.DB == nil {
 		writeError(w, http.StatusInternalServerError, "database is unavailable")
@@ -2774,10 +2767,9 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if detail.attachmentsErr == nil && len(detail.attachments) > 0 {
-		mode := attachmentURLModeFromRequest(r)
 		resp.Attachments = make([]AttachmentResponse, len(detail.attachments))
 		for i, a := range detail.attachments {
-			resp.Attachments[i] = h.attachmentToResponse(a, mode)
+			resp.Attachments[i] = h.attachmentToResponse(a)
 		}
 	}
 
@@ -3783,25 +3775,13 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 	// request rather than once per payload. (MUL-6243)
 	fillCreated := h.newStatusCategoryFiller(r.Context(), wsUUID, projectaccess.Hidden{}, nil)
 
-	// Analytics agent ID: assignee agent when the issue is being assigned
-	// to an agent, otherwise the creator agent for agent-authored issues.
-	// Resolved here (not in the service) because creator identity is HTTP-side.
-	analyticsAgentID := ""
-	if assigneeType.Valid && assigneeType.String == "agent" {
-		analyticsAgentID = uuidToString(assigneeID)
-	}
-	if creatorType == "agent" && analyticsAgentID == "" {
-		analyticsAgentID = actualCreatorID
-	}
-
-	attachmentMode := attachmentURLModeFromRequest(r)
 	buildAttachmentResponses := func(atts []db.Attachment) []AttachmentResponse {
 		if len(atts) == 0 {
 			return nil
 		}
 		out := make([]AttachmentResponse, len(atts))
 		for i, a := range atts {
-			out[i] = h.attachmentToResponse(a, attachmentMode)
+			out[i] = h.attachmentToResponse(a)
 		}
 		return out
 	}
@@ -3837,10 +3817,9 @@ func (h *Handler) CreateIssue(w http.ResponseWriter, r *http.Request) {
 		AllowDuplicate:         req.AllowDuplicate,
 		PRAutoCompleteDisabled: req.PRAutoCompleteDisabled,
 	}, service.IssueCreateOpts{
-		ActorID:          actualCreatorID,
-		AnalyticsAgentID: analyticsAgentID,
-		Platform:         func() string { p, _, _ := middleware.ClientMetadataFromContext(r.Context()); return p }(),
-		SuppressRun:      req.SuppressRun,
+		ActorID:     actualCreatorID,
+		Platform:    func() string { p, _, _ := middleware.ClientMetadataFromContext(r.Context()); return p }(),
+		SuppressRun: req.SuppressRun,
 		BroadcastPayload: func(issue db.Issue, atts []db.Attachment, labels []db.IssueLabel) map[string]any {
 			payload := issueToResponse(issue, prefix)
 			// The event other tabs receive must carry the category too — filling
@@ -4991,7 +4970,7 @@ func (h *Handler) DeleteIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.processChildEvents(r.Context(), issue.ParentIssueID)
-	h.deleteS3Objects(r.Context(), deleteResult.AttachmentURLs)
+	h.deleteStoredObjects(r.Context(), deleteResult.AttachmentURLs)
 	userID := requestUserID(r)
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(issue.WorkspaceID))
 	// Always emit the resolved UUID — frontend caches key by UUID, so an
@@ -5842,7 +5821,7 @@ func (h *Handler) BatchDeleteIssues(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete issues")
 		return
 	}
-	h.deleteS3Objects(r.Context(), deleteResult.AttachmentURLs)
+	h.deleteStoredObjects(r.Context(), deleteResult.AttachmentURLs)
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
 	for _, issue := range issues {
 		h.publish(protocol.EventIssueDeleted, workspaceID, actorType, actorID, map[string]any{"issue_id": uuidToString(issue.ID), "project_id": uuidToPtr(issue.ProjectID)})

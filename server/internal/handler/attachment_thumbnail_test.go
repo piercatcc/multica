@@ -154,7 +154,7 @@ func TestAttachmentThumbnail_OnlyLargeRasterImagesGetOne(t *testing.T) {
 			resp := testHandler.attachmentToResponse(db.Attachment{
 				ID: parseUUID(id), Url: "https://s3.example.com/test-bucket/" + tc.key,
 				ContentType: tc.contentType, SizeBytes: tc.size,
-			}, attachmentURLModeSigned)
+			})
 			if got := resp.ThumbnailURL != ""; got != tc.want {
 				t.Fatalf("thumbnail_url = %q, want present=%v", resp.ThumbnailURL, tc.want)
 			}
@@ -246,10 +246,7 @@ func TestAttachmentOriginal_StreamsThroughTheAPI(t *testing.T) {
 		t.Skip("test database not available")
 	}
 	store := useThumbnailTestStorage(t)
-	origMode := testHandler.cfg.AttachmentDownloadMode
 	// /download redirects to storage in this mode; /original never does.
-	testHandler.cfg.AttachmentDownloadMode = "presign"
-	t.Cleanup(func() { testHandler.cfg.AttachmentDownloadMode = origMode })
 
 	key := "thumbs/original.jpg"
 	original := testJPEG(t, 2000, 1500)
@@ -280,16 +277,16 @@ func TestAttachmentOriginal_StreamsThroughTheAPI(t *testing.T) {
 	}
 }
 
-func TestDeleteS3ObjectsRemovesThumbnails(t *testing.T) {
+func TestDeleteStoredObjectsRemovesThumbnails(t *testing.T) {
 	store := useThumbnailTestStorage(t)
 	for _, key := range []string{"a.png", "a.png.thumb", "b.pdf", "c.JPG", "c.JPG.thumb"} {
 		store.put(key, []byte("x"))
 	}
-	testHandler.deleteS3Objects(context.Background(), []string{
+	testHandler.deleteStoredObjects(context.Background(), []string{
 		"https://cdn.example.com/a.png",
 		"https://cdn.example.com/b.pdf",
 	})
-	testHandler.deleteS3Object(context.Background(), "https://cdn.example.com/c.JPG")
+	testHandler.deleteStoredObject(context.Background(), "https://cdn.example.com/c.JPG")
 	if len(store.files) != 0 {
 		t.Fatalf("left behind: %v", store.files)
 	}

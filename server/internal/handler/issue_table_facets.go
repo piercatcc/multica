@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -524,10 +523,7 @@ func (h *Handler) ListIssueTableFacets(w http.ResponseWriter, r *http.Request) {
 	// Access, hidden projects, and property definitions were resolved on the
 	// primary snapshot above and are bound into each statement. The counts may
 	// briefly lag a commit.
-	counts, err := dbreader.ReadTx(r.Context(), h.ReadSelector, dbreader.BusinessIssueTableFacets, dbreader.EventualConsistency, h.TxStarter,
-		func(ctx context.Context, starter dbreader.TxStarter) (issueTableFacetCounts, error) {
-			return runIssueTableFacetCounts(ctx, starter, plan)
-		})
+	counts, err := runIssueTableFacetCounts(r.Context(), h.TxStarter, plan)
 	if err != nil {
 		slog.Warn("ListIssueTableFacets count failed", append(logger.RequestAttrs(r), "error", err)...)
 		writeIssueTableQueryFailure(w, r, "failed to list table facets")

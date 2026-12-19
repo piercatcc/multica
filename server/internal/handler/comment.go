@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentquestion"
 	"github.com/multica-ai/multica/server/internal/attribution"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -1146,23 +1145,18 @@ func (h *Handler) fetchCommentsForList(ctx context.Context, args fetchCommentsAr
 			}, nil
 		}
 
-		// A display read, so it may lag primary: the caller has already loaded
-		// and access-checked the issue on primary.
 		limit := commentHardCap
 		if args.RootLimit > 0 {
 			limit = min(limit, args.RootLimit)
 		}
-		rows, err := dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessIssueCommentRoots, dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) ([]db.ListRootCommentsForIssueRow, error) {
-				return q.ListRootCommentsForIssue(ctx, db.ListRootCommentsForIssueParams{
-					IssueID:     issue.ID,
-					WorkspaceID: issue.WorkspaceID,
-					HasCursor:   args.HasCursor,
-					BeforeAt:    args.BeforeAt,
-					BeforeID:    args.BeforeID,
-					RowLimit:    int32(limit) + 1,
-				})
-			})
+		rows, err := h.Queries.ListRootCommentsForIssue(ctx, db.ListRootCommentsForIssueParams{
+			IssueID:     issue.ID,
+			WorkspaceID: issue.WorkspaceID,
+			HasCursor:   args.HasCursor,
+			BeforeAt:    args.BeforeAt,
+			BeforeID:    args.BeforeID,
+			RowLimit:    int32(limit) + 1,
+		})
 		if err != nil {
 			return fetchCommentsResult{}, err
 		}
@@ -1220,38 +1214,32 @@ func (h *Handler) fetchCommentsForList(ctx context.Context, args fetchCommentsAr
 		}
 		return fetchCommentsResult{Comments: comments, CommentsTruncated: truncated}, nil
 	}
-	// A display read, so it may lag primary: the caller has already loaded and
-	// access-checked the issue on primary. The window and its thread completion
-	// read the same database, so a capped response is never stitched together
-	// from two.
-	return dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessIssueCommentList, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) (fetchCommentsResult, error) {
-			comments, err := q.ListCommentsForIssue(ctx, db.ListCommentsForIssueParams{
-				IssueID:     issue.ID,
-				WorkspaceID: issue.WorkspaceID,
-				Limit:       commentProbeLimit(),
-			})
-			if err != nil {
-				return fetchCommentsResult{}, err
-			}
-			// Probe read: an issue holding exactly commentHardCap comments is
-			// complete, and calling that truncated would needlessly suppress the
-			// thread fold below.
-			truncated := len(comments) > commentHardCap
-			if truncated {
-				comments = comments[len(comments)-commentHardCap:]
-				// The cap keeps the NEWEST comments (MUL-5492), so a thread can
-				// be cut in half: an old root or sibling outside the window, a
-				// fresh reply inside it. Complete every affected thread within
-				// the shared context budget. If a thread cannot be completed, it
-				// is dropped as one unit.
-				comments, err = completeCommentThreads(ctx, q, issue.ID, issue.WorkspaceID, comments)
-				if err != nil {
-					return fetchCommentsResult{}, err
-				}
-			}
-			return fetchCommentsResult{Comments: comments, CommentsTruncated: truncated}, nil
-		})
+	q := h.Queries
+	comments, err := q.ListCommentsForIssue(ctx, db.ListCommentsForIssueParams{
+		IssueID:     issue.ID,
+		WorkspaceID: issue.WorkspaceID,
+		Limit:       commentProbeLimit(),
+	})
+	if err != nil {
+		return fetchCommentsResult{}, err
+	}
+	// Probe read: an issue holding exactly commentHardCap comments is
+	// complete, and calling that truncated would needlessly suppress the
+	// thread fold below.
+	truncated := len(comments) > commentHardCap
+	if truncated {
+		comments = comments[len(comments)-commentHardCap:]
+		// The cap keeps the NEWEST comments (MUL-5492), so a thread can
+		// be cut in half: an old root or sibling outside the window, a
+		// fresh reply inside it. Complete every affected thread within
+		// the shared context budget. If a thread cannot be completed, it
+		// is dropped as one unit.
+		comments, err = completeCommentThreads(ctx, q, issue.ID, issue.WorkspaceID, comments)
+		if err != nil {
+			return fetchCommentsResult{}, err
+		}
+	}
+	return fetchCommentsResult{Comments: comments, CommentsTruncated: truncated}, nil
 }
 
 // completeCommentThreads restores complete renderable threads around a newest-N
@@ -4303,7 +4291,7 @@ func (h *Handler) DeleteComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.deleteS3Objects(r.Context(), deleted.AttachmentURLs)
+	h.deleteStoredObjects(r.Context(), deleted.AttachmentURLs)
 	slog.Info("comment deleted", append(logger.RequestAttrs(r),
 		"comment_id", commentId,
 		"issue_id", uuidToString(comment.IssueID),

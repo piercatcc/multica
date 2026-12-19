@@ -225,9 +225,6 @@ func ignoreWithdrawn(err error) error {
 	return err
 }
 
-// InMemoryUpdateStore is the single-node implementation. Multi-node deploys
-// must use RedisUpdateStore so Web POST, daemon heartbeat, daemon report, and
-// UI polling agree on the same request lifecycle.
 type InMemoryUpdateStore struct {
 	mu       sync.Mutex
 	requests map[string]*UpdateRequest // keyed by update ID
@@ -406,13 +403,6 @@ func (h *Handler) InitiateUpdate(w http.ResponseWriter, r *http.Request) {
 		req.QueueWhenBusy,
 	)
 	if err != nil {
-		// Only the in-progress rejection is a conflict the caller can act on.
-		// Every other Create failure is infrastructure — the Redis store wraps
-		// connection failures as "reserve active update: ..." / "persist update
-		// request: ..." — and echoing it back would both leak internals and
-		// label an outage as a user-fixable conflict. That was survivable while
-		// the CLI hid 409 bodies; it no longer is, now that they are shown by
-		// default.
 		if errors.Is(err, errUpdateInProgress) {
 			writeError(w, http.StatusConflict, err.Error())
 			return

@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -78,7 +77,9 @@ func withIssueNotifyLock(ctx context.Context, pool *pgxpool.Pool, queries *db.Qu
 // returns the runtimes whose status still decides the answer; a cheap
 // primary-key lookup checks them (MUL-11289). REPEATABLE READ gives both
 // statements one snapshot, so the answer matches a single combined query.
-func issueHasActiveWork(ctx context.Context, starter dbreader.TxStarter, params db.IssueHasActiveWorkParams) (bool, error) {
+func issueHasActiveWork(ctx context.Context, starter interface {
+	Begin(context.Context) (pgx.Tx, error)
+}, params db.IssueHasActiveWorkParams) (bool, error) {
 	tx, err := starter.Begin(ctx)
 	if err != nil {
 		return false, err

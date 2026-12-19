@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/metrics"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -55,43 +54,6 @@ func enabledClient(t *testing.T) *Client {
 		t.Fatal(err)
 	}
 	return &Client{appID: "1", privateKey: key, tokens: map[int64]cachedToken{}, now: time.Now}
-}
-
-func TestListGitHubPRRowsByAddressUsesConfiguredReplica(t *testing.T) {
-	primaryDB := &queryCountingDB{}
-	replicaDB := &queryCountingDB{}
-	primaryQueries := db.New(primaryDB)
-	m := NewManager(nil, primaryQueries, nil, nil)
-	m.SetReadSelector(dbreader.New(primaryQueries, replicaDB, nil))
-
-	rows, err := m.listGitHubPRRowsByAddress(context.Background(), db.ListGitHubPRRowsByAddressParams{
-		InstallationID: 1,
-		RepoOwner:      "owner",
-		RepoName:       "repo",
-		PrNumber:       2,
-	})
-	if err != nil {
-		t.Fatalf("list rows: %v", err)
-	}
-	if len(rows) != 0 {
-		t.Fatalf("rows = %#v, want empty result", rows)
-	}
-	if primaryDB.queries != 0 || replicaDB.queries != 1 {
-		t.Fatalf("query calls: primary=%d replica=%d, want primary=0 replica=1", primaryDB.queries, replicaDB.queries)
-	}
-}
-
-func TestChecksWatchSweepUsesConfiguredReplica(t *testing.T) {
-	primaryDB := &queryCountingDB{}
-	replicaDB := &queryCountingDB{}
-	primaryQueries := db.New(primaryDB)
-	m := NewManager(nil, primaryQueries, nil, nil)
-	m.SetReadSelector(dbreader.New(primaryQueries, replicaDB, nil))
-
-	m.sweepChecksWatched(context.Background())
-	if primaryDB.queries != 0 || replicaDB.queries != 1 {
-		t.Fatalf("query calls: primary=%d replica=%d, want primary=0 replica=1", primaryDB.queries, replicaDB.queries)
-	}
 }
 
 // TestManagerDisabledNoOps is the clean-degradation guarantee (acceptance

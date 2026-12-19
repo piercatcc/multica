@@ -22,11 +22,6 @@ These have sensible defaults and only need to be set when tuning a large or cons
 |----------|-------------|---------|
 | `DATABASE_MAX_CONNS` | pgxpool max connections per pod. `pod_count × DATABASE_MAX_CONNS` should stay well below the Postgres `max_connections` ceiling. With a connection pooler (PgBouncer / RDS Proxy / Supavisor) in front, this can be raised significantly. | `25` |
 | `DATABASE_MIN_CONNS` | pgxpool warm baseline connections per pod. Auto-clamped to `DATABASE_MAX_CONNS`. | `5` |
-| `DATABASE_REPLICA_URL` | Optional PostgreSQL read-only replica connection string. New connections are validated as read-only. Eligible eventual-consistency read paths (issue lists/search/comments/blockers, inbox reads, agent/run history and presence, chat session lists, and selected background scans) route to the replica; consistency-sensitive reads and writes stay on primary. | - |
-| `DATABASE_REPLICA_MAX_CONNS` | Maximum replica connections per pod. This budget is independent of `DATABASE_MAX_CONNS`. | `10` |
-| `DATABASE_REPLICA_MIN_CONNS` | Warm replica connections per pod. | `0` |
-
-Budget the sum of primary and replica pool limits across every API pod against the PostgreSQL cluster connection ceiling. The replica pool defaults to a five-minute connection lifetime (overridable with the `pool_max_conn_lifetime` URL parameter) so read-only validation is refreshed after promotion. Replica configuration is non-critical: invalid configuration or runtime connection failure makes replica-routed reads fall back to primary, with a short passive circuit preventing every request from paying the connection timeout. Only read paths that explicitly opt into eventual-consistency routing use the replica; all other reads stay on primary. Replica reads have no application-enforced staleness bound; monitor replication lag in the database layer and keep consistency-sensitive reads on primary.
 
 ### Personal session
 
@@ -34,16 +29,15 @@ Use the exact local frontend origin in `FRONTEND_ORIGIN`. Read the [local trust 
 
 ### File Storage (Optional)
 
-Uploads and attachments are written to local disk by default. Set `S3_BUCKET` to
-use S3-compatible object storage instead.
+Uploads and attachments are written to local disk.
 
 `MULTICA_MAX_PREVIEW_SIZE` limits the stored file size for text and HTML
-previews (default `2MiB`, maximum `16MiB`) with either storage backend.
+previews (default `2MiB`, maximum `16MiB`).
 Word (`.docx`), Excel (`.xls`, `.xlsx`), and supported archives have a
 `16MiB` preview limit. A value below `2MiB` lowers both limits to that
 value. Restart the API to apply changes.
 
-#### Local disk (default)
+#### Local disk
 
 | Variable | Description |
 |----------|-------------|
@@ -57,44 +51,6 @@ Next Proxy's body-buffer limit does not truncate uploads, including requests
 without `Content-Length`. If you deploy your own reverse proxy or ingress,
 allow request bodies of at least **101 MiB** there too. The upload limit is fixed;
 no upload-size environment variable is supported.
-
-#### S3 / CloudFront
-
-| Variable | Description |
-|----------|-------------|
-| `S3_BUCKET` | Bucket name only (e.g. `my-bucket`). Do **not** include the `.s3.<region>.amazonaws.com` suffix — the server constructs the public URL from `S3_BUCKET` + `S3_REGION` |
-| `S3_REGION` | AWS region (default: `us-west-2`). Must match the bucket's actual region — used for both SDK signing and public URLs |
-| `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Static credentials. When both are unset, the AWS SDK default credential chain is used |
-| `AWS_ENDPOINT_URL` | Custom S3-compatible endpoint (e.g. MinIO, R2, B2). Setting this defaults to path-style URLs for backward compatibility |
-| `S3_USE_PATH_STYLE` | Optional S3 addressing mode. Leave empty for the default (`true` when `AWS_ENDPOINT_URL` is set, `false` for AWS S3). Set `false` for S3-compatible providers that require virtual-hosted-style URLs |
-| `ATTACHMENT_DOWNLOAD_MODE` | Attachment download behavior: `auto` (default), `cloudfront`, `presign`, or `proxy`. Use `proxy` for private buckets behind Docker/VPC-only endpoints such as `http://rustfs:9000`. Avatars follow the same policy — see below |
-| `ATTACHMENT_DOWNLOAD_URL_TTL` | TTL for CloudFront signed URLs and S3 presigned download URLs (default: `30m`) |
-| `CLOUDFRONT_DOMAIN` | CloudFront distribution domain — when set, public URLs use this host instead of the S3 host |
-| `CLOUDFRONT_KEY_PAIR_ID` | CloudFront key pair ID for signed URLs |
-| `CLOUDFRONT_PRIVATE_KEY` | CloudFront private key (PEM format) |
-
-#### Avatars on a private bucket
-
-User / agent / squad / workspace avatars are stored as the raw storage object
-URL. When the bucket is public — a public `CLOUDFRONT_DOMAIN`, or the default
-local-disk backend — that URL is served to clients unchanged.
-
-When the bucket is private and no public CDN domain is configured (S3 with
-Block Public Access, R2, MinIO), the API instead serves avatars from
-`/api/avatars/<signature>/<key>` and resolves each request through
-`ATTACHMENT_DOWNLOAD_MODE` — a presigned redirect, a CloudFront-signed
-redirect, or a proxied body. The signature in the path is what authorizes the
-read: an auth-gated URL cannot be used as an `<img src>` from the Desktop app
-or a split-origin frontend, because the session cookie is `SameSite=Strict`.
-
-Only image objects resolve through this route, and only ones that are
-*avatar-class*: a standalone upload not attached to an issue, comment, chat, or
-task. Pointing an `avatar_url` at a file someone attached to an issue is
-rejected when it is set and 404s if it was already stored, so a private image
-cannot be turned into a public link by way of the avatar field.
-
-No configuration is required, and avatars uploaded before this behavior
-existed are fixed without a backfill.
 
 ### Cookies
 
@@ -364,7 +320,7 @@ The Usage and Runtime dashboards read from `task_usage_hourly`, a derived table 
 
 ### How the in-process scheduler works
 
-Every backend replica ticks every 30 seconds and tries to claim the current 5-minute UTC plan in `sys_cron_executions`. The unique key `(job_name, scope_kind, scope_id, plan_time)` makes the claim a single-winner contest across all replicas, so multi-instance deployments do not double-write. The handler then calls `SELECT rollup_task_usage_hourly()`; the SQL function holds advisory lock `4246` internally, so a stray `pg_cron` job or manual call can run alongside the scheduler without ever colliding on the rollup itself. Inspect the audit table for steady-state operation:
+The backend ticks every 30 seconds and tries to claim the current 5-minute UTC plan in `sys_cron_executions`. The unique key `(job_name, scope_kind, scope_id, plan_time)` makes the claim a single-winner contest across all replicas, so multi-instance deployments do not double-write. The handler then calls `SELECT rollup_task_usage_hourly()`; the SQL function holds advisory lock `4246` internally, so a stray `pg_cron` job or manual call can run alongside the scheduler without ever colliding on the rollup itself. Inspect the audit table for steady-state operation:
 
 ```sql
 SELECT plan_time, status, attempt, runner_id,

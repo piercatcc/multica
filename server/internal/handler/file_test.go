@@ -5,11 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
-	"crypto/x509"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +23,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
-	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/storage"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -59,12 +55,10 @@ func createHandlerTestChatSession(t *testing.T, agentID string) string {
 // strips the synthetic CDN host so consumers can pass either the URL or the
 // raw key.
 type mockStorage struct {
-	mu                  sync.Mutex
-	files               map[string][]byte
-	presignCalls        []string
-	presignDispositions []string
-	getReaderCalls      int
-	uploadStreamCalls   int
+	mu                sync.Mutex
+	files             map[string][]byte
+	getReaderCalls    int
+	uploadStreamCalls int
 }
 
 func (m *mockStorage) Upload(_ context.Context, key string, data []byte, _ string, _ string) (string, error) {
@@ -141,30 +135,7 @@ func (m *mockStorage) streamCopyCalls() (getReader, uploadStream int) {
 	defer m.mu.Unlock()
 	return m.getReaderCalls, m.uploadStreamCalls
 }
-func (m *mockStorage) PresignGet(_ context.Context, key string, _ time.Duration) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.presignCalls = append(m.presignCalls, key)
-	return "https://signed.example.com/" + key + "?X-Amz-Signature=mock", nil
-}
-func (m *mockStorage) PresignGetWithContentDisposition(_ context.Context, key string, _ time.Duration, contentDisposition string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.presignCalls = append(m.presignCalls, key)
-	m.presignDispositions = append(m.presignDispositions, contentDisposition)
-	u := url.URL{
-		Scheme: "https",
-		Host:   "signed.example.com",
-		Path:   "/" + key,
-	}
-	q := u.Query()
-	q.Set("X-Amz-Signature", "mock")
-	if contentDisposition != "" {
-		q.Set("response-content-disposition", contentDisposition)
-	}
-	u.RawQuery = q.Encode()
-	return u.String(), nil
-}
+
 func (m *mockStorage) put(key string, data []byte) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -653,29 +624,7 @@ func sharedTestRSAKey(t *testing.T) *rsa.PrivateKey {
 	return sharedTestRSAKeyVal
 }
 
-func testCloudFrontSigner(t *testing.T) *auth.CloudFrontSigner {
-	t.Helper()
-	key := sharedTestRSAKey(t)
-	pemBytes := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(key),
-	})
-	t.Setenv("CLOUDFRONT_KEY_PAIR_ID", "KTEST")
-	t.Setenv("CLOUDFRONT_DOMAIN", "static.example.test")
-	t.Setenv("COOKIE_DOMAIN", ".example.test")
-	t.Setenv("CLOUDFRONT_PRIVATE_KEY", base64.StdEncoding.EncodeToString(pemBytes))
-	t.Setenv("CLOUDFRONT_PRIVATE_KEY_SECRET", "")
-	signer := auth.NewCloudFrontSignerFromEnv()
-	if signer == nil {
-		t.Fatal("expected CloudFront signer")
-	}
-	return signer
-}
-
 func TestAttachmentToResponse_NonCloudFrontUsesDownloadEndpoint(t *testing.T) {
-	origSigner := testHandler.CFSigner
-	testHandler.CFSigner = nil
-	t.Cleanup(func() { testHandler.CFSigner = origSigner })
 
 	id := seedAttachmentURL(t, "http://rustfs:9000/test-bucket/private.txt", "private.txt", "text/plain", 5)
 	att, err := testHandler.Queries.GetAttachment(context.Background(), db.GetAttachmentParams{
@@ -686,7 +635,7 @@ func TestAttachmentToResponse_NonCloudFrontUsesDownloadEndpoint(t *testing.T) {
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	if resp.URL != "http://rustfs:9000/test-bucket/private.txt" {
 		t.Fatalf("stored url changed: %q", resp.URL)
 	}
@@ -695,89 +644,14 @@ func TestAttachmentToResponse_NonCloudFrontUsesDownloadEndpoint(t *testing.T) {
 	}
 }
 
-func TestGetAttachmentByID_AutoPublicEndpointReturnsPresignedDownloadURL(t *testing.T) {
-	store := &mockStorageNoCdn{}
-	origStorage := testHandler.Storage
-	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
-	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "auto"
-	testHandler.CFSigner = nil
-	t.Cleanup(func() {
-		testHandler.Storage = origStorage
-		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
-	})
-
-	key := "downloads/desktop-inline.png"
-	id := seedAttachmentURL(
-		t,
-		"https://s3.example.com/test-bucket/"+key,
-		"desktop-inline.png",
-		"image/png",
-		10,
-	)
-
-	req := httptest.NewRequest("GET", "/api/attachments/"+id, nil)
-	req.Header.Set("X-User-ID", testUserID)
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("id", id)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	testHandler.GetAttachmentByID(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-	var resp AttachmentResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v; body=%s", err, w.Body.String())
-	}
-	parsed, err := url.Parse(resp.DownloadURL)
-	if err != nil {
-		t.Fatalf("parse download_url: %v", err)
-	}
-	if got := parsed.Query().Get("X-Amz-Signature"); got != "mock" {
-		t.Fatalf("download_url = %q, want S3 presigned URL", resp.DownloadURL)
-	}
-	if got := parsed.Query().Get("response-content-disposition"); got != "" {
-		t.Fatalf("response-content-disposition = %q, want inline-loadable URL", got)
-	}
-	if want := "/api/attachments/" + id + "/download"; resp.MarkdownURL != want {
-		t.Fatalf("markdown_url = %q, want stable URL %q", resp.MarkdownURL, want)
-	}
-	// The single-attachment endpoint presigns the object twice: once inline for
-	// download_url (asserted above) and once with a forced attachment disposition
-	// for attachment_download_url.
-	if len(store.presignCalls) != 2 || store.presignCalls[0] != key || store.presignCalls[1] != key {
-		t.Fatalf("presign calls = %v, want [%s %s]", store.presignCalls, key, key)
-	}
-	dl, err := url.Parse(resp.AttachmentDownloadURL)
-	if err != nil {
-		t.Fatalf("parse attachment_download_url: %v", err)
-	}
-	if got := dl.Query().Get("X-Amz-Signature"); got != "mock" {
-		t.Fatalf("attachment_download_url = %q, want an S3 presigned URL", resp.AttachmentDownloadURL)
-	}
-	if got := dl.Query().Get("response-content-disposition"); !strings.HasPrefix(got, "attachment") {
-		t.Fatalf("attachment_download_url response-content-disposition = %q, want a forced attachment disposition", got)
-	}
-}
-
 func TestGetAttachmentForDownload_UsesAttachmentWorkspaceMembership(t *testing.T) {
 	if testPool == nil {
 		t.Skip("test database not available")
 	}
 	store := &mockStorageNoCdn{}
-	origStorage, origCfg, origSigner := testHandler.Storage, testHandler.cfg, testHandler.CFSigner
+	origStorage := testHandler.Storage
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
-	t.Cleanup(func() {
-		testHandler.Storage, testHandler.cfg, testHandler.CFSigner = origStorage, origCfg, origSigner
-	})
+	t.Cleanup(func() { testHandler.Storage = origStorage })
 
 	slug := fmt.Sprintf("download-metadata-%d", time.Now().UnixNano())
 	otherWorkspaceID := dbfx.Insert(t, "workspace", testutil.Cols{
@@ -812,133 +686,14 @@ func TestGetAttachmentForDownload_UsesAttachmentWorkspaceMembership(t *testing.T
 	}
 }
 
-// TestGetAttachmentByID_CloudFrontModeSignsForcedAttachmentDownloadURL pins the
-// CloudFront arm of GetAttachmentByID's download-URL switch — the one storage
-// mode still unexercised at this layer. It asserts attachment_download_url is a
-// CloudFront-signed URL carrying response-content-disposition=attachment, which
-// SignedURLWithContentDisposition sets on the URL BEFORE signing, so the
-// disposition is folded into the signed Resource (a client cannot strip or alter
-// it without invalidating the Signature — that property is unit-tested in
-// cloudfront_test.go). It also asserts the load-intent download_url sibling does
-// NOT force an attachment, so the two intents stay distinct.
-func TestGetAttachmentByID_CloudFrontModeSignsForcedAttachmentDownloadURL(t *testing.T) {
-	origStorage := testHandler.Storage
-	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
-	testHandler.Storage = &mockStorage{}
-	testHandler.cfg.AttachmentDownloadMode = "cloudfront"
-	testHandler.CFSigner = testCloudFrontSigner(t)
-	t.Cleanup(func() {
-		testHandler.Storage = origStorage
-		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
-	})
-
-	id := seedAttachmentURL(
-		t,
-		"https://static.example.test/downloads/cf-report.md",
-		"cf report.md",
-		"text/markdown",
-		12,
-	)
-
-	req := httptest.NewRequest("GET", "/api/attachments/"+id, nil)
-	req.Header.Set("X-User-ID", testUserID)
-	req.Header.Set("X-Workspace-ID", testWorkspaceID)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("id", id)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	w := httptest.NewRecorder()
-
-	testHandler.GetAttachmentByID(w, req)
-
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
-	}
-	var resp AttachmentResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v; body=%s", err, w.Body.String())
-	}
-
-	dl, err := url.Parse(resp.AttachmentDownloadURL)
-	if err != nil {
-		t.Fatalf("parse attachment_download_url: %v", err)
-	}
-	if dl.Host != "static.example.test" {
-		t.Fatalf("attachment_download_url host = %q, want the CloudFront domain", dl.Host)
-	}
-	if got := dl.Query().Get("response-content-disposition"); got != `attachment; filename="cf report.md"` {
-		t.Fatalf("attachment_download_url response-content-disposition = %q, want a forced attachment disposition", got)
-	}
-	// Signed as a whole: Key-Pair-Id + Signature present. Because the disposition
-	// was set before signing, it is inside the signed Resource, so a client cannot
-	// strip or alter it without invalidating this Signature.
-	if got := dl.Query().Get("Key-Pair-Id"); got != "KTEST" {
-		t.Fatalf("attachment_download_url Key-Pair-Id = %q, want KTEST (CloudFront-signed)", got)
-	}
-	if dl.Query().Get("Signature") == "" {
-		t.Fatalf("attachment_download_url missing CloudFront Signature: %q", resp.AttachmentDownloadURL)
-	}
-
-	// The load-intent sibling must NOT force an attachment, or inline preview breaks.
-	inline, err := url.Parse(resp.DownloadURL)
-	if err != nil {
-		t.Fatalf("parse download_url: %v", err)
-	}
-	if got := inline.Query().Get("response-content-disposition"); strings.HasPrefix(got, "attachment") {
-		t.Fatalf("download_url must stay load-intent, got forced attachment disposition %q", got)
-	}
-}
-
-func TestDownloadAttachment_CloudFrontRedirectSignsAttachmentDisposition(t *testing.T) {
-	origStorage := testHandler.Storage
-	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
-	testHandler.Storage = &mockStorage{}
-	testHandler.cfg.AttachmentDownloadMode = "cloudfront"
-	testHandler.cfg.AttachmentFrameAncestors = []string{"https://app.example.test"}
-	testHandler.CFSigner = testCloudFrontSigner(t)
-	t.Cleanup(func() {
-		testHandler.Storage = origStorage
-		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
-	})
-
-	id := seedAttachmentURL(t, "https://static.example.test/downloads/cloudfront.md", "cloud front.md", "text/markdown", 10)
-
-	req, w := newDownloadRequest(t, id, testWorkspaceID)
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-	testHandler.DownloadAttachment(w, req)
-
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-	}
-	loc := w.Header().Get("Location")
-	parsed, err := url.Parse(loc)
-	if err != nil {
-		t.Fatalf("parse Location: %v", err)
-	}
-	if got := parsed.Query().Get("response-content-disposition"); got != `attachment; filename="cloud front.md"` {
-		t.Fatalf("response-content-disposition = %q", got)
-	}
-	if got := parsed.Query().Get("Key-Pair-Id"); got != "KTEST" {
-		t.Fatalf("Key-Pair-Id = %q", got)
-	}
-	requireAttachmentPreviewCSP(t, w.Header(), "https://app.example.test")
-}
-
 func TestDownloadAttachment_BareNavigationWithWorkspaceSlugQueryPassesMiddleware(t *testing.T) {
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	key := "downloads/bare-nav.txt"
@@ -973,14 +728,10 @@ func TestDownloadAttachment_BareNavigationServesMemberWithoutWorkspaceHeaders(t 
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	key := "downloads/bare-nav.txt"
@@ -1020,14 +771,10 @@ func TestDownloadAttachment_BareNavigationDeniesNonMemberWith404(t *testing.T) {
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	// Seed an attachment that lives in a workspace testUserID is NOT
@@ -1075,15 +822,11 @@ func TestDownloadAttachment_AutoInternalEndpointProxies(t *testing.T) {
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "auto"
 	testHandler.cfg.AttachmentFrameAncestors = []string{"https://app.example.test"}
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	key := "downloads/proxy-private.txt"
@@ -1114,68 +857,17 @@ func TestDownloadAttachment_AutoInternalEndpointProxies(t *testing.T) {
 		t.Fatalf("X-Content-Type-Options = %q, want nosniff", got)
 	}
 	requireAttachmentPreviewCSP(t, w.Header(), "https://app.example.test")
-	if len(store.presignCalls) != 0 {
-		t.Fatalf("internal endpoint should not presign, calls=%v", store.presignCalls)
-	}
-}
 
-func TestDownloadAttachment_AutoPublicEndpointPresigns(t *testing.T) {
-	store := &mockStorage{}
-	origStorage := testHandler.Storage
-	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
-	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "auto"
-	testHandler.cfg.AttachmentFrameAncestors = []string{"https://app.example.test"}
-	testHandler.CFSigner = nil
-	t.Cleanup(func() {
-		testHandler.Storage = origStorage
-		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
-	})
-
-	key := "downloads/public-private.txt"
-	id := seedAttachmentURL(t, "https://s3.example.com/test-bucket/"+key, "public.txt", "text/plain", 10)
-
-	req, w := newDownloadRequest(t, id, testWorkspaceID)
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
-	testHandler.DownloadAttachment(w, req)
-
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-	}
-	loc := w.Header().Get("Location")
-	if !strings.Contains(loc, "X-Amz-Signature=mock") {
-		t.Fatalf("Location = %q, want fake S3 signature", loc)
-	}
-	parsed, err := url.Parse(loc)
-	if err != nil {
-		t.Fatalf("parse Location: %v", err)
-	}
-	if got := parsed.Query().Get("response-content-disposition"); got != `attachment; filename="public.txt"` {
-		t.Fatalf("response-content-disposition = %q", got)
-	}
-	if len(store.presignCalls) != 1 || store.presignCalls[0] != key {
-		t.Fatalf("presign calls = %v, want [%s]", store.presignCalls, key)
-	}
-	if len(store.presignDispositions) != 1 || store.presignDispositions[0] != `attachment; filename="public.txt"` {
-		t.Fatalf("presign dispositions = %v", store.presignDispositions)
-	}
-	requireAttachmentPreviewCSP(t, w.Header(), "https://app.example.test")
 }
 
 func TestDownloadAttachment_ExplicitProxyStreamsPublicEndpoint(t *testing.T) {
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	key := "downloads/forced-proxy.png"
@@ -1196,9 +888,7 @@ func TestDownloadAttachment_ExplicitProxyStreamsPublicEndpoint(t *testing.T) {
 		t.Fatalf("Content-Disposition = %q", got)
 	}
 	requireAttachmentPreviewCSP(t, w.Header())
-	if len(store.presignCalls) != 0 {
-		t.Fatalf("forced proxy should not presign, calls=%v", store.presignCalls)
-	}
+
 }
 
 // setProxyDownloadHandler swaps the handler into forced-proxy mode with the
@@ -1208,14 +898,10 @@ func setProxyDownloadHandler(t *testing.T, store storage.Storage, body []byte) s
 	t.Helper()
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 
 	key := "downloads/range-sample.bin"
@@ -1550,29 +1236,6 @@ func TestParseSingleByteRange(t *testing.T) {
 			}
 			if start != tc.wantStart || length != tc.wantLength {
 				t.Fatalf("got (start=%d, length=%d), want (start=%d, length=%d)", start, length, tc.wantStart, tc.wantLength)
-			}
-		})
-	}
-}
-
-func TestShouldProxyAttachmentURL(t *testing.T) {
-	cases := []struct {
-		raw  string
-		want bool
-	}{
-		{"http://rustfs:9000/test-bucket/file.txt", true},
-		{"http://localhost:9000/test-bucket/file.txt", true},
-		{"http://127.0.0.1:9000/test-bucket/file.txt", true},
-		{"http://10.0.2.15/test-bucket/file.txt", true},
-		{"https://minio.internal/test-bucket/file.txt", true},
-		{"/uploads/workspaces/abc/file.txt", true},
-		{"https://s3.example.com/test-bucket/file.txt", false},
-		{"https://bucket.s3.us-east-1.amazonaws.com/file.txt", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.raw, func(t *testing.T) {
-			if got := shouldProxyAttachmentURL(tc.raw); got != tc.want {
-				t.Fatalf("shouldProxyAttachmentURL(%q) = %v, want %v", tc.raw, got, tc.want)
 			}
 		})
 	}
@@ -1989,15 +1652,12 @@ func TestIsTextPreviewable(t *testing.T) {
 
 func TestBuildMarkdownURL_PublicCdnAbsoluteURLReusedVerbatim(t *testing.T) {
 	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
 	origStorage := testHandler.Storage
 	t.Cleanup(func() {
 		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
 		testHandler.Storage = origStorage
 	})
 	testHandler.cfg.PublicURL = "https://api.multica.test"
-	testHandler.CFSigner = nil
 	// mockStorage.CdnDomain() returns "cdn.example.com" — that's the
 	// operator-set signal that the URL host serves content publicly
 	// without per-request auth. Without this, the new gate routes
@@ -2013,7 +1673,7 @@ func TestBuildMarkdownURL_PublicCdnAbsoluteURLReusedVerbatim(t *testing.T) {
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	if resp.MarkdownURL != "https://cdn.multica.test/uploads/abc.png" {
 		t.Fatalf("markdown_url = %q, want raw a.Url passthrough", resp.MarkdownURL)
 	}
@@ -2027,15 +1687,12 @@ func TestBuildMarkdownURL_PublicCdnAbsoluteURLReusedVerbatim(t *testing.T) {
 // load directly".
 func TestBuildMarkdownURL_PrivateBucketWithoutCdnDomainRoutesThroughAPIEndpoint(t *testing.T) {
 	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
 	origStorage := testHandler.Storage
 	t.Cleanup(func() {
 		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
 		testHandler.Storage = origStorage
 	})
 	testHandler.cfg.PublicURL = "https://api.multica.test"
-	testHandler.CFSigner = nil
 	testHandler.Storage = &mockStorageNoCdn{}
 
 	id := seedAttachmentURL(t, "https://prod.s3.amazonaws.com/key.png", "key.png", "image/png", 1)
@@ -2047,55 +1704,19 @@ func TestBuildMarkdownURL_PrivateBucketWithoutCdnDomainRoutesThroughAPIEndpoint(
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	want := "https://api.multica.test/api/attachments/" + id + "/download"
 	if resp.MarkdownURL != want {
 		t.Fatalf("markdown_url = %q, want absolute API endpoint %q (private bucket without explicit CDN must not persist raw S3 URL)", resp.MarkdownURL, want)
 	}
 }
 
-func TestBuildMarkdownURL_CloudFrontSignedModeNeverPersistsRawStorageURL(t *testing.T) {
-	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
-	t.Cleanup(func() {
-		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
-	})
-	testHandler.cfg.PublicURL = "https://api.multica.test"
-	testHandler.CFSigner = testCloudFrontSigner(t)
-
-	// Raw S3 URL — private bucket, not loadable directly by clients.
-	id := seedAttachmentURL(t, "https://prod.s3.amazonaws.com/key.png", "key.png", "image/png", 1)
-	att, err := testHandler.Queries.GetAttachment(context.Background(), db.GetAttachmentParams{
-		ID:          parseUUID(id),
-		WorkspaceID: parseUUID(testWorkspaceID),
-	})
-	if err != nil {
-		t.Fatalf("GetAttachment: %v", err)
-	}
-
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
-	want := "https://api.multica.test/api/attachments/" + id + "/download"
-	if resp.MarkdownURL != want {
-		t.Fatalf("markdown_url = %q, want absolute API endpoint %q", resp.MarkdownURL, want)
-	}
-	// download_url is allowed to carry a TTL (CloudFront-signed); it's NOT
-	// what the client persists, but it IS what the renderer uses for this
-	// response. The two are intentionally distinct.
-	if resp.DownloadURL == resp.MarkdownURL {
-		t.Fatalf("download_url and markdown_url must differ in CloudFront-signed mode (got identical %q)", resp.DownloadURL)
-	}
-}
-
 func TestBuildMarkdownURL_RelativeStorageURLPrefixedWithPublicURL(t *testing.T) {
 	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
 	t.Cleanup(func() {
 		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
 	})
 	testHandler.cfg.PublicURL = "https://api.multica.test"
-	testHandler.CFSigner = nil
 
 	// LocalStorage without LOCAL_UPLOAD_BASE_URL stores a site-relative URL.
 	id := seedAttachmentURL(t, "/uploads/abc.png", "abc.png", "image/png", 1)
@@ -2107,7 +1728,7 @@ func TestBuildMarkdownURL_RelativeStorageURLPrefixedWithPublicURL(t *testing.T) 
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	want := "https://api.multica.test/api/attachments/" + id + "/download"
 	if resp.MarkdownURL != want {
 		t.Fatalf("markdown_url = %q, want absolute API endpoint %q", resp.MarkdownURL, want)
@@ -2116,13 +1737,10 @@ func TestBuildMarkdownURL_RelativeStorageURLPrefixedWithPublicURL(t *testing.T) 
 
 func TestBuildMarkdownURL_PublicURLUnsetFallsBackToSiteRelative(t *testing.T) {
 	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
 	t.Cleanup(func() {
 		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
 	})
 	testHandler.cfg.PublicURL = ""
-	testHandler.CFSigner = nil
 
 	id := seedAttachmentURL(t, "/uploads/abc.png", "abc.png", "image/png", 1)
 	att, err := testHandler.Queries.GetAttachment(context.Background(), db.GetAttachmentParams{
@@ -2133,7 +1751,7 @@ func TestBuildMarkdownURL_PublicURLUnsetFallsBackToSiteRelative(t *testing.T) {
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	want := "/api/attachments/" + id + "/download"
 	if resp.MarkdownURL != want {
 		t.Fatalf("markdown_url = %q, want site-relative fallback %q", resp.MarkdownURL, want)
@@ -2142,13 +1760,10 @@ func TestBuildMarkdownURL_PublicURLUnsetFallsBackToSiteRelative(t *testing.T) {
 
 func TestBuildMarkdownURL_StripsTrailingSlashOnPublicURL(t *testing.T) {
 	origPublic := testHandler.cfg.PublicURL
-	origSigner := testHandler.CFSigner
 	t.Cleanup(func() {
 		testHandler.cfg.PublicURL = origPublic
-		testHandler.CFSigner = origSigner
 	})
 	testHandler.cfg.PublicURL = "https://api.multica.test/"
-	testHandler.CFSigner = nil
 
 	id := seedAttachmentURL(t, "/uploads/abc.png", "abc.png", "image/png", 1)
 	att, err := testHandler.Queries.GetAttachment(context.Background(), db.GetAttachmentParams{
@@ -2159,7 +1774,7 @@ func TestBuildMarkdownURL_StripsTrailingSlashOnPublicURL(t *testing.T) {
 		t.Fatalf("GetAttachment: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	want := "https://api.multica.test/api/attachments/" + id + "/download"
 	if resp.MarkdownURL != want {
 		t.Fatalf("markdown_url = %q, want exactly one separator %q", resp.MarkdownURL, want)

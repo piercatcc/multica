@@ -5,14 +5,6 @@ import (
 	"testing"
 )
 
-// The order teardown runs in is a contract, and one link in it is the kind that
-// a comment can claim while the code does the opposite: the WeCom cross-replica
-// dispatcher delivers over sockets the channel supervisor owns, each supervised
-// connection clears its sender as it exits, and the supervisor starts exiting
-// the moment its context is cancelled — not when it is joined.
-//
-// So "relay before supervisor" has to mean "relay before the CANCEL", and this
-// pins it against the same type main() runs.
 func TestShutdownSequence_RunsInTheDocumentedOrder(t *testing.T) {
 	var ran []string
 	record := func(name string) func() {
@@ -22,7 +14,6 @@ func TestShutdownSequence_RunsInTheDocumentedOrder(t *testing.T) {
 		StopAutopilot:         record("autopilot"),
 		DrainMaintenance:      record("maintenance"),
 		DrainHTTP:             record("http"),
-		StopOutboundRelay:     record("relay"),
 		CancelWorkers:         record("cancel"),
 		StopHeartbeats:        record("heartbeats"),
 		JoinWebhookWorker:     record("webhooks"),
@@ -34,7 +25,7 @@ func TestShutdownSequence_RunsInTheDocumentedOrder(t *testing.T) {
 	}.run()
 
 	want := []string{
-		"autopilot", "maintenance", "http", "relay", "cancel", "heartbeats",
+		"autopilot", "maintenance", "http", "cancel", "heartbeats",
 		"webhooks", "weixin", "supervisor", "router", "metrics", "pprof",
 	}
 	if !slices.Equal(ran, want) {
@@ -42,30 +33,6 @@ func TestShutdownSequence_RunsInTheDocumentedOrder(t *testing.T) {
 	}
 }
 
-// The one ordering with a user-visible consequence, asserted on its own so a
-// future reshuffle fails with the reason attached rather than as a diff of two
-// long lists.
-func TestShutdownSequence_DrainsTheOutboundRelayBeforeCancellingTheWorkers(t *testing.T) {
-	var ran []string
-	shutdownSequence{
-		StopOutboundRelay: func() { ran = append(ran, "relay") },
-		CancelWorkers:     func() { ran = append(ran, "cancel") },
-	}.run()
-
-	relay := slices.Index(ran, "relay")
-	cancel := slices.Index(ran, "cancel")
-	if relay < 0 || cancel < 0 {
-		t.Fatalf("both steps must run, got %v", ran)
-	}
-	if relay > cancel {
-		t.Fatal("the relay drain runs after the worker cancel — by then every supervised " +
-			"connection has cleared its sender, so the drain finds no socket for any " +
-			"installation and discards the replies it exists to save")
-	}
-}
-
-// A deployment without channels, without a metrics server, or without a
-// Telegram worker leaves those steps nil. Skipping them must not skip the rest.
 func TestShutdownSequence_SkipsTheStepsADeploymentDoesNotHave(t *testing.T) {
 	var ran []string
 	shutdownSequence{

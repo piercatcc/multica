@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -75,7 +74,7 @@ func TestPublicMCPListMembersAssignmentAndVisibility(t *testing.T) {
 		}
 	})
 
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), bus, analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), bus, RouterOptions{})
 	ownerRead := mintScopedPATDirect(t, fx.UserID, []string{auth.PATScopeMCPRead}, fx.WorkspaceID)
 	ownerWrite := mintScopedPATDirect(t, fx.UserID, []string{auth.PATScopeMCPRead, auth.PATScopeMCPWrite}, fx.WorkspaceID)
 	guestRead := mintScopedPATDirect(t, guestCaller, []string{auth.PATScopeMCPRead}, fx.WorkspaceID)

@@ -115,7 +115,7 @@ func TestAuth_TaskTokenLookupFailure(t *testing.T) {
 		{"client closed request", fmt.Errorf("lookup: %w", context.Canceled), true, StatusClientClosedRequest, ``},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := Auth(db.New(&fakeTaskTokenDB{t: t, lookupErr: tc.lookupErr}), nil, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := Auth(db.New(&fakeTaskTokenDB{t: t, lookupErr: tc.lookupErr}))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("failed lookup reached the protected handler")
 			}))
 			req := httptest.NewRequest(http.MethodGet, "/api/issues", nil)
@@ -223,7 +223,7 @@ func TestAuth_TaskTokenWorkspaceSelectors(t *testing.T) {
 			queries := db.New(&fakeTaskTokenDB{t: t})
 			var called bool
 			var gotWorkspace, gotSource string
-			handler := Auth(queries, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := Auth(queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				called = true
 				gotWorkspace = r.Header.Get("X-Workspace-ID")
 				gotSource = r.Header.Get("X-Actor-Source")
@@ -272,7 +272,7 @@ func TestAuth_TaskTokenWorkspaceSelectors(t *testing.T) {
 // and Auth must neither validate nor rewrite that choice.
 func TestAuth_JWTWorkspaceSelectorUntouched(t *testing.T) {
 	var gotWorkspace string
-	handler := Auth(nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := Auth(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotWorkspace = r.Header.Get("X-Workspace-ID")
 		w.WriteHeader(http.StatusOK)
 	}))

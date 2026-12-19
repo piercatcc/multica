@@ -6,7 +6,7 @@ const apiBase = process.env.NEXT_PUBLIC_API_URL || `http://localhost:${process.e
 test("native local audio survives capability renewal", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(120000);
   const local = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-  test.skip(!local(baseURL!) || !local(apiBase) || !!process.env.S3_BUCKET, "Isolated LocalStorage fixtures only");
+  test.skip(!local(baseURL!) || !local(apiBase), "Isolated LocalStorage fixtures only");
   const api = await createTestApi();
   try {
     const slug = await loginAsDefault(page);

@@ -9,7 +9,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/pkg/taskfailure"
 )
 
@@ -163,21 +162,21 @@ func TestBusinessMetricsRegistryExposesAllFamilies(t *testing.T) {
 
 	// PR3 funnel / community / commercial events. Drive every counter
 	// with one synthetic value so the gather loop below sees the family.
-	exerciseEvent(m, analytics.EventSignup, map[string]any{"signup_source": "test"})
-	exerciseEvent(m, analytics.EventWorkspaceCreated, map[string]any{"source": "manual"})
-	exerciseEvent(m, analytics.EventIssueCreated, map[string]any{"source": "manual", "platform": "web"})
-	exerciseEvent(m, analytics.EventChatMessageSent, map[string]any{"platform": "web"})
-	exerciseEvent(m, analytics.EventAgentCreated, map[string]any{"runtime_mode": "local", "source": "manual"})
-	exerciseEvent(m, analytics.EventSquadCreated, nil)
-	exerciseEvent(m, analytics.EventAutopilotCreated, map[string]any{"cadence": "manual"})
-	exerciseEvent(m, analytics.EventIssueExecuted, map[string]any{"source": "manual"})
-	exerciseEvent(m, analytics.EventRuntimeRegistered, map[string]any{"runtime_mode": "local", "provider": "claude"})
-	exerciseEvent(m, analytics.EventRuntimeReady, map[string]any{"runtime_mode": "local", "provider": "claude", "ready_duration_ms": int64(1000)})
-	exerciseEvent(m, analytics.EventRuntimeFailed, map[string]any{"runtime_mode": "local", "provider": "claude", "failure_reason": "timeout", "recoverable": true})
-	exerciseEvent(m, analytics.EventRuntimeOffline, map[string]any{"runtime_mode": "local", "provider": "claude"})
-	exerciseEvent(m, analytics.EventAutopilotRunStarted, map[string]any{"cadence": "manual", "trigger_kind": "manual"})
-	exerciseEvent(m, analytics.EventAutopilotRunCompleted, map[string]any{"cadence": "manual", "trigger_kind": "manual"})
-	exerciseEvent(m, analytics.EventAutopilotRunFailed, map[string]any{"cadence": "manual", "trigger_kind": "manual"})
+	m.RecordSignup("test")
+	m.RecordWorkspaceCreated("manual")
+	m.RecordIssueCreated("manual", "web")
+	m.RecordChatMessageSent("web")
+	m.RecordAgentCreated("local", "manual")
+	m.RecordSquadCreated()
+	m.RecordAutopilotCreated("manual")
+	m.RecordIssueExecuted("manual")
+	m.RecordRuntimeRegistered("local", "claude")
+	m.RecordRuntimeReady("local", "claude", int64(1000))
+	m.RecordRuntimeFailed("local", "claude", "timeout", true)
+	m.RecordRuntimeOffline("local", "claude")
+	m.RecordAutopilotRunStarted("manual", "manual")
+	m.RecordAutopilotRunCompleted("manual", "manual")
+	m.RecordAutopilotRunFailed("manual", "manual")
 
 	// Direct Record* helpers (no PostHog event source).
 	m.RecordAutopilotRunSkipped("manual", "throttled")
@@ -241,13 +240,6 @@ func TestBusinessMetricsRuntimeSweepStage(t *testing.T) {
 	if got := testutil.CollectAndCount(m.runtimeSweepStageDuration); got != 2 {
 		t.Fatalf("runtime sweep duration series = %d, want 2", got)
 	}
-}
-
-func exerciseEvent(m *BusinessMetrics, name string, props map[string]any) {
-	if props == nil {
-		props = map[string]any{}
-	}
-	m.IncForEvent(analytics.Event{Name: name, Properties: props})
 }
 
 // TestBusinessMetricsPrefersProviderReportedCost pins the rule that a

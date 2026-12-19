@@ -76,17 +76,14 @@ func TestCommentSourceContextLifecycle(t *testing.T) {
 		cleanupLockConn.Release()
 	})
 	originalStorage := testHandler.Storage
-	originalDownloadMode := testHandler.cfg.AttachmentDownloadMode
 	originalBus := testHandler.Bus
 	store := &mockStorage{}
 	eventBus := events.New()
 	testHandler.Storage = store
 	testHandler.Bus = eventBus
-	testHandler.cfg.AttachmentDownloadMode = string(attachmentDownloadModeProxy)
 	t.Cleanup(func() {
 		testHandler.Storage = originalStorage
 		testHandler.Bus = originalBus
-		testHandler.cfg.AttachmentDownloadMode = originalDownloadMode
 	})
 	var updatedEvents []events.Event
 	eventBus.Subscribe(protocol.EventIssueUpdated, func(event events.Event) {

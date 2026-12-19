@@ -107,7 +107,7 @@ func TestGetIssueMatchesLegacyReads(t *testing.T) {
 		req = testutil.WithURLParams(req, "id", ref)
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
-			return testutil.Call(t, middleware.Auth(testHandler.Queries, nil, nil)(chain).ServeHTTP, req)
+			return testutil.Call(t, middleware.Auth(testHandler.Queries)(chain).ServeHTTP, req)
 		}
 		req.Header.Set("X-User-ID", viewerID)
 		return testutil.Call(t, chain.ServeHTTP, req)

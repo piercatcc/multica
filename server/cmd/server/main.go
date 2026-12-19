@@ -9,16 +9,11 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemonws"
-	"github.com/multica-ai/multica/server/internal/database"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/dbstartup"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
@@ -34,102 +29,12 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/featureflag"
 	"github.com/multica-ai/multica/server/pkg/llm"
-	"github.com/redis/go-redis/v9"
 )
 
 var (
 	version = "dev"
 	commit  = "unknown"
 )
-
-func newNamedRedisClient(base *redis.UniversalOptions, suffix string) redis.UniversalClient {
-	opts := *base
-	if envBool("REDIS_DISABLE_CLIENT_NAME", false) {
-		opts.ClientName = ""
-	} else {
-		opts.ClientName = redisClientName(opts.ClientName, suffix)
-	}
-	return redis.NewUniversalClient(&opts)
-}
-
-// newClaimRedisClient is a named client that honours its callers' context
-// deadlines.
-//
-// go-redis discards them by default (Options.ContextTimeoutEnabled): a command
-// is bounded by the socket timeout instead, so a caller's deadline reaches the
-// wire only as a suggestion. That is the right default for the relay's own
-// publish traffic, where nobody is holding a stopwatch, and the wrong one for
-// the WeCom claim store, whose callers spend budgets they have promised to
-// keep — DedupeStore.ClaimBudget is what sizes the dispatcher's outcome grace,
-// and a shutdown drain gives its whole sequence of round trips one DrainBudget.
-//
-// Hence a dedicated client rather than the flag on the shared relay client:
-// setting it there would change the timeout behaviour of every publish that
-// runs through it, which is a far wider blast radius than this store needs.
-func newClaimRedisClient(base *redis.UniversalOptions, suffix string) redis.UniversalClient {
-	opts := *base
-	opts.ContextTimeoutEnabled = true
-	return newNamedRedisClient(&opts, suffix)
-}
-
-func redisClientName(existing, suffix string) string {
-	if suffix == "" {
-		return existing
-	}
-	if existing != "" {
-		return existing + ":" + suffix
-	}
-	return "multica-api:" + suffix
-}
-
-func closeRedisClient(label string, client redis.UniversalClient) {
-	if client == nil {
-		return
-	}
-	if err := client.Close(); err != nil {
-		slog.Warn("redis client close failed", "client", label, "error", err)
-	}
-}
-
-func shardedRelayConfigFromEnv() realtime.ShardedStreamRelayConfig {
-	cfg := realtime.DefaultShardedStreamRelayConfig()
-	cfg.Shards = envPositiveInt("REALTIME_RELAY_SHARDS", cfg.Shards)
-	cfg.StreamMaxLen = envPositiveInt64("REALTIME_RELAY_STREAM_MAXLEN", cfg.StreamMaxLen)
-	cfg.ReadCount = envPositiveInt64("REALTIME_RELAY_XREAD_COUNT", cfg.ReadCount)
-	cfg.ReadBlock = envDuration("REALTIME_RELAY_XREAD_BLOCK", cfg.ReadBlock)
-	cfg.ReplayGrace = envDuration("REALTIME_RELAY_REPLAY_GRACE", cfg.ReplayGrace)
-	cfg.TrimHorizon = envDuration("REALTIME_RELAY_TRIM_HORIZON", 2*cfg.ReplayGrace)
-	cfg.StreamTTL = envDuration("REALTIME_RELAY_STREAM_TTL", cfg.TrimHorizon+cfg.ReplayGrace)
-	cfg.TTLRefreshInterval = envDuration("REALTIME_RELAY_TTL_REFRESH_INTERVAL", cfg.TTLRefreshInterval)
-	cfg.MaintenanceInterval = envDuration("REALTIME_RELAY_MAINTENANCE_INTERVAL", cfg.MaintenanceInterval)
-	cfg.StreamTTLEnabled = envBool("REALTIME_RELAY_STREAM_TTL_ENABLED", false)
-	if err := cfg.Validate(); err != nil {
-		slog.Warn("invalid realtime relay retention config; normalizing to safe values", "error", err)
-	}
-	return cfg.Normalized()
-}
-
-func realtimeRelayModeFromEnv() string {
-	const defaultMode = "sharded"
-	raw := strings.ToLower(strings.TrimSpace(os.Getenv("REALTIME_RELAY_MODE")))
-	if raw == "" {
-		return defaultMode
-	}
-	switch raw {
-	case "sharded", "dual", "legacy":
-		return raw
-	default:
-		slog.Warn("invalid env var, using default", "name", "REALTIME_RELAY_MODE", "value", raw, "default", defaultMode)
-		return defaultMode
-	}
-}
-
-func validateRealtimeRelayMode(mode string, clusterMode bool) error {
-	if clusterMode && mode != "sharded" {
-		return fmt.Errorf("REALTIME_RELAY_MODE=%s is incompatible with REDIS_CLUSTER_MODE=true; use sharded mode", mode)
-	}
-	return nil
-}
 
 func envPositiveInt(name string, def int) int {
 	raw := os.Getenv(name)
@@ -395,23 +300,6 @@ func main() {
 	slog.Info("connected to database")
 	logPoolConfig("primary", pool)
 
-	// The replica is an optional capacity optimization, never a startup
-	// dependency. Invalid configuration preserves primary-only behavior. New
-	// replica connections are validated as read-only by the pool configuration,
-	// while request-driven fallback and a passive circuit breaker handle runtime
-	// failures without background SQL.
-	var replicaPool *pgxpool.Pool
-	if replicaURL := strings.TrimSpace(os.Getenv("DATABASE_REPLICA_URL")); replicaURL != "" {
-		replicaPool, err = newReplicaDBPool(context.Background(), replicaURL, startupSettings.ConnectTimeout)
-		if err != nil {
-			slog.Warn("database replica configuration is invalid; using primary for reads", "error", err)
-			replicaPool = nil
-		} else {
-			defer replicaPool.Close()
-			logPoolConfig("replica", replicaPool)
-		}
-	}
-
 	bus := events.New()
 	hub := realtime.NewHub()
 	go hub.Run()
@@ -421,142 +309,7 @@ func main() {
 		handler.RuntimeGoneNotifier
 	} = daemonHub
 
-	// MUL-1138: when REDIS_URL is set, route fanout through a Redis relay so
-	// multiple API nodes can deliver each other's events. Without it the hub
-	// is the sole broadcaster and the server stays single-node (legacy).
-	// Runtime local-skill stores and realtime relay traffic use separate Redis
-	// clients so blocking stream consumers cannot starve request-path Redis
-	// operations. Channel leases are initialized separately below from the same
-	// global Redis configuration.
-	relayCtx, relayCancel := context.WithCancel(context.Background())
-	var broadcaster realtime.Broadcaster = hub
-	var storeRedis redis.UniversalClient
-	var storeRedisPoolSize int
-	var apiRateLimitRedis redis.UniversalClient
-	var channelLeaseRedis redis.UniversalClient
-	var relayWriteRedis redis.UniversalClient
-	var relayReadRedis redis.UniversalClient
-	var shardedReadRedis redis.UniversalClient
-	var legacyReadRedis redis.UniversalClient
-	var relay realtime.ManagedRelay
-	// stopRelay halts the relay readers and drains the WeCom dispatcher. It is
-	// called from the shutdown BODY, before the channel supervisor is torn
-	// down — the dispatcher's drain sends over the sockets the supervisor
-	// owns, and each supervised connection clears its sender on exit, so a
-	// drain that runs after that teardown finds ownsSocket false for every
-	// installation and discards everything it was built to save. The defer
-	// keeps a second call (idempotent via the Once) for the early-return
-	// paths that never reach the body's shutdown sequence.
-	var stopRelayOnce sync.Once
-	stopRelay := func() {
-		stopRelayOnce.Do(func() {
-			if relay != nil {
-				relay.Stop()
-			}
-			relayCancel()
-			if relay != nil {
-				relay.Wait()
-			}
-		})
-	}
-	defer func() {
-		stopRelay()
-		closeRedisClient("realtime-read-legacy", legacyReadRedis)
-		closeRedisClient("realtime-read-sharded", shardedReadRedis)
-		closeRedisClient("realtime-read", relayReadRedis)
-		closeRedisClient("realtime-write", relayWriteRedis)
-		closeRedisClient("channel-lease", channelLeaseRedis)
-		closeRedisClient("store", storeRedis)
-		closeRedisClient("api-ratelimit", apiRateLimitRedis)
-	}()
-	sharedRedisURL := strings.TrimSpace(os.Getenv("REDIS_URL"))
-	redisClusterMode := envBool("REDIS_CLUSTER_MODE", false)
-	// Main parses shared options instead of using database.NewRedisClient so it
-	// can create separate role-specific pools. Request-path clients must also
-	// survive a transient startup outage; relay and lease components own their
-	// existing bounded readiness probes and failure policies.
-	if sharedRedisURL != "" && envBool("REDIS_DISABLE_CLIENT_NAME", false) {
-		slog.Info("redis: CLIENT SETNAME disabled (REDIS_DISABLE_CLIENT_NAME=true) for managed Redis compatibility")
-	}
-	if sharedRedisURL != "" {
-		if opts, err := database.NewRedisOptions(database.RedisConfig{URL: sharedRedisURL, ClusterMode: redisClusterMode}); err != nil {
-			slog.Error("invalid REDIS_URL — request-path Redis features disabled", "error", err)
-		} else {
-			storeRedis = newNamedRedisClient(opts, "store")
-			storeRedisPoolSize = opts.PoolSize
-			// Every authenticated request passes the API rate limiter, which
-			// admits a request rather than wait on a slow Redis.
-			apiRateLimitRedis = newClaimRedisClient(opts, "api-ratelimit")
-		}
-	}
-	if sharedRedisURL != "" {
-		opts, err := database.NewRedisOptions(database.RedisConfig{URL: sharedRedisURL, ClusterMode: redisClusterMode})
-		if err != nil {
-			slog.Error("invalid REDIS_URL — realtime relay falling back to in-memory hub", "error", err)
-		} else {
-			relayMode := realtimeRelayModeFromEnv()
-			if err := validateRealtimeRelayMode(relayMode, redisClusterMode); err != nil {
-				slog.Error("invalid realtime relay configuration", "error", err)
-				os.Exit(1)
-			}
-			relayWriteRedis = newNamedRedisClient(opts, "realtime-write")
-
-			relayConfig := shardedRelayConfigFromEnv()
-			switch relayMode {
-			case "legacy":
-				relayReadRedis = newNamedRedisClient(opts, "realtime-read")
-				relay = realtime.NewRedisRelayWithClientsAndConfig(hub, relayWriteRedis, relayReadRedis, relayConfig.RetentionConfig())
-				slog.Info("daemon websocket wakeup: Redis fanout disabled in legacy realtime relay mode")
-			case "dual":
-				shardedReadRedis = newNamedRedisClient(opts, "realtime-read-sharded")
-				legacyReadRedis = newNamedRedisClient(opts, "realtime-read-legacy")
-				sharded := realtime.NewShardedStreamRelay(hub, relayWriteRedis, shardedReadRedis, relayConfig)
-				sharded.SetDaemonRuntimeDeliverer(daemonHub)
-				legacy := realtime.NewRedisRelayWithClientsAndConfig(hub, relayWriteRedis, legacyReadRedis, relayConfig.RetentionConfig())
-				relay = realtime.NewMirroredRelay(sharded, legacy)
-				daemonWakeup = daemonws.NewRelayNotifier(daemonHub, sharded)
-			default:
-				relayReadRedis = newNamedRedisClient(opts, "realtime-read")
-				sharded := realtime.NewShardedStreamRelay(hub, relayWriteRedis, relayReadRedis, relayConfig)
-				sharded.SetDaemonRuntimeDeliverer(daemonHub)
-				relay = sharded
-				daemonWakeup = daemonws.NewRelayNotifier(daemonHub, sharded)
-			}
-			// Every deliverer is registered by this point. The shard readers
-			// open on a replay window, so anything registered after Start
-			// silently misses it.
-			relay.Start(relayCtx)
-			broadcaster = realtime.NewDualWriteBroadcaster(hub, relay)
-			slog.Info(
-				"realtime: Redis relay enabled",
-				"node_id", relay.NodeID(),
-				"mode", relayMode,
-				"shards", relayConfig.Shards,
-				"stream_max_len", relayConfig.StreamMaxLen,
-				"replay_grace", relayConfig.ReplayGrace.String(),
-				"trim_horizon", relayConfig.TrimHorizon.String(),
-				"stream_ttl", relayConfig.StreamTTL.String(),
-				"stream_ttl_enabled", relayConfig.StreamTTLEnabled,
-				"xread_count", relayConfig.ReadCount,
-				"xread_block", relayConfig.ReadBlock.String(),
-				"store_pool_size", storeRedisPoolSize,
-				"realtime_write_pool_size", opts.PoolSize,
-				"realtime_read_pool_size", opts.PoolSize,
-			)
-		}
-	} else {
-		slog.Info("realtime: REDIS_URL is unset — using in-memory hub (single-node mode)")
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("CHANNEL_WS_LEASE_BACKEND")), "redis") {
-		if sharedRedisURL == "" {
-			slog.Error("channel leases: REDIS_URL is unset")
-		} else if opts, err := database.NewRedisOptions(database.RedisConfig{URL: sharedRedisURL, ClusterMode: redisClusterMode}); err != nil {
-			slog.Error("channel leases: invalid Redis URL; supervisor will fail closed", "error", err)
-		} else {
-			channelLeaseRedis = newNamedRedisClient(opts, "channel-lease")
-		}
-	}
-	registerListeners(bus, broadcaster, newPrivateProjectAudience(db.New(pool)))
+	registerListeners(bus, hub, newPrivateProjectAudience(db.New(pool)))
 
 	queries := db.New(pool)
 	hub.SetAuthorizer(newScopeAuthorizer(queries))
@@ -566,7 +319,7 @@ func main() {
 	registerSubscriberListeners(bus, pool)
 	registerActivityListeners(bus, queries)
 	registerNotificationListeners(bus, pool)
-	registerChatReplyNotifications(bus, broadcaster, &membershipChecker{queries: queries})
+	registerChatReplyNotifications(bus, hub, &membershipChecker{queries: queries})
 	registerIssueUnreadListeners(bus, queries)
 	inboxTrimmer := inbox.NewTrimmer(queries, bus)
 	inboxTrimmer.Subscribe(bus)
@@ -578,22 +331,19 @@ func main() {
 	var businessMetrics *obsmetrics.BusinessMetrics
 	var channelMediaMetrics *obsmetrics.ChannelMediaReconcilerMetrics
 	var channelLeaseMetrics *obsmetrics.ChannelLeaseMetrics
-	var dbRoutingMetrics *obsmetrics.DBRoutingMetrics
 	if metricsConfig.Enabled() {
 		metricsRegistry := obsmetrics.NewRegistry(obsmetrics.RegistryOptions{
-			Pool:        pool,
-			ReplicaPool: replicaPool,
-			Realtime:    realtime.M,
-			DaemonWS:    daemonws.M,
-			Version:     version,
-			Commit:      commit,
+			Pool:     pool,
+			Realtime: realtime.M,
+			DaemonWS: daemonws.M,
+			Version:  version,
+			Commit:   commit,
 		})
 		inboxReadMetrics = metricsRegistry.InboxRead
 		httpMetrics = metricsRegistry.HTTP
 		businessMetrics = metricsRegistry.Business
 		channelMediaMetrics = metricsRegistry.ChannelMedia
 		channelLeaseMetrics = metricsRegistry.ChannelLease
-		dbRoutingMetrics = metricsRegistry.DBRouting
 		// Forward inbound daemon WS frames into the per-kind counter so
 		// dashboards can split heartbeat / unknown / invalid traffic.
 		if daemonHub != nil {
@@ -621,10 +371,6 @@ func main() {
 		slog.Error("invalid MULTICA_LLM_MAX_RETRIES", "error", err)
 		os.Exit(1)
 	}
-	var readRecorder dbreader.Recorder
-	if dbRoutingMetrics != nil {
-		readRecorder = dbRoutingMetrics
-	}
 
 	// Same contract for the thinking-off hint: an unparseable value must stop
 	// the boot rather than read as "disabled" and look configured.
@@ -649,35 +395,22 @@ func main() {
 
 	// Every credential check refuses a deleted account (MUL-10578). Set
 	// before the router starts serving, like the access allowlist above.
-	auth.SetAccountStates(auth.NewAccountStates(storeRedis, accountDeletedLookup(queries)))
+	auth.SetAccountStates(auth.NewAccountStates(accountDeletedLookup(queries)))
 
-	r, h := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, storeRedis, RouterOptions{
+	r, h := NewRouterWithOptions(pool, hub, bus, RouterOptions{
 		AgentSecrets:        agentSecrets,
 		InboxReadMetrics:    inboxReadMetrics,
 		HTTPMetrics:         httpMetrics,
 		BusinessMetrics:     businessMetrics,
 		ChannelLeaseMetrics: channelLeaseMetrics,
-		ChannelLeaseRedis:   channelLeaseRedis,
 		DaemonHub:           daemonHub,
 		DaemonWakeup:        daemonWakeup,
 		FeatureFlags:        flags,
 		HeartbeatScheduler:  heartbeatScheduler,
 		LLMMaxRetries:       llmMaxRetries,
 		LLMDisableThinking:  llmDisableThinking,
-		APIRateLimitRedis:   apiRateLimitRedis,
 	})
 	h.InboxTrimmer = inboxTrimmer
-	// A nil *pgxpool.Pool must reach the selector as an untyped nil, which is
-	// how it knows no replica is configured.
-	var replica dbreader.ReplicaPool
-	if replicaPool != nil {
-		replica = replicaPool
-	}
-	// Reuse the handler's primary Queries handle so replica routing does not
-	// create a second wrapper around the same primary pool.
-	h.ReadSelector = dbreader.New(h.Queries, replica, readRecorder)
-	h.PRRefresh.SetReadSelector(h.ReadSelector)
-	h.TaskService.ReadSelector = h.ReadSelector
 
 	// Reconciled race recoveries in the batched scheduler reuse the same
 	// daemon:register refresh the sync transition path publishes. Wired before
@@ -706,15 +439,6 @@ func main() {
 	taskSvc, autopilotSvc := backgroundServices(h)
 	registerAutopilotListeners(bus, autopilotSvc)
 
-	// Construct a LivenessStore that mirrors the one wired into the HTTP
-	// handler. Both the heartbeat write path (handler) and the sweeper read
-	// path (here) must agree on the same Redis-or-Noop choice; if they
-	// disagree, online runtimes get falsely marked offline.
-	var liveness handler.LivenessStore = handler.NewNoopLivenessStore()
-	if storeRedis != nil {
-		liveness = handler.NewRedisLivenessStore(storeRedis)
-	}
-
 	// Start background sweeper to mark stale runtimes as offline.
 	runtimeReconnectGrace := envDuration("MULTICA_RUNTIME_RECONNECT_GRACE", defaultRuntimeReconnectGrace)
 	if runtimeReconnectGrace < minimumRuntimeReconnectGrace {
@@ -727,7 +451,7 @@ func main() {
 	// Queued work now expires on the same runtime-liveness signal as in-flight
 	// work, so there is no separate queue TTL to tune: a busy runtime keeps its
 	// backlog, and a departed one retires everything it owned at once.
-	go runRuntimeSweeper(sweepCtx, queries, liveness, taskSvc, bus, runtimeReconnectGrace)
+	go runRuntimeSweeper(sweepCtx, queries, taskSvc, bus, runtimeReconnectGrace)
 	// Seven-day runtime retention does not share the 30-second liveness tick:
 	// its bounded transactions run independently once per hour, so a slow GC
 	// round cannot delay offline detection or task recovery.
@@ -738,16 +462,12 @@ func main() {
 	go inboxTrimmer.Run(sweepCtx)
 	go runEnvironmentLogSweeper(sweepCtx, queries)
 	go runCommentIdempotencySweeper(sweepCtx, queries)
-	go runTaskTranscriptWatchRefresher(sweepCtx, hub, h, handler.TaskTranscriptWatchRefreshInterval)
 	if h.ConnectedApps != nil {
 		go h.ConnectedApps.RunSweeper(sweepCtx)
 	}
 	go heartbeatScheduler.Run(sweepCtx)
 	go runAutopilotFailureMonitor(autopilotCtx, queries, bus, envFailureMonitorConfig())
 	go runDBStatsLogger(sweepCtx, "primary", pool)
-	if replicaPool != nil {
-		go runDBStatsLogger(sweepCtx, "replica", replicaPool)
-	}
 	if h.WebhookDeliveryWorker != nil {
 		go h.WebhookDeliveryWorker.Run(sweepCtx)
 	}
@@ -764,7 +484,7 @@ func main() {
 	// Channel inbound supervisor (MUL-3620): holds the §4.4 WS lease per
 	// installation and drives each channel.Channel. It is channel-agnostic,
 	// not Lark-specific, but remains nil when lease startup validation fails
-	// (notably Redis fail-closed readiness). With no platform registered or no
+	// . With no platform registered or no
 	// installation rows it simply idles. Lifecycle is bound to sweepCtx so it winds down
 	// alongside the other long-running workers, AFTER the HTTP server has
 	// drained.
@@ -846,7 +566,7 @@ func main() {
 	// MUL-10967: settles agent turns that ended without a completion event or
 	// passed the max-silence window; one replica per bucket.
 	if err := schedulerMgr.Register(scheduler.IssueNotifySweepJob(func(ctx context.Context) (int, error) {
-		return sweepPendingIssueNotifications(ctx, pool, queries, h.ReadSelector, bus, time.Now())
+		return sweepPendingIssueNotifications(ctx, pool, queries, bus, time.Now())
 	})); err != nil {
 		slog.Error("scheduler: register issue notify sweep", "error", err)
 	}
@@ -919,12 +639,7 @@ func main() {
 
 	slog.Info("shutting down server")
 
-	// The order below is the contract, and shutdown.go is where it is stated
-	// and pinned. The one that is not self-evident: the WeCom dispatcher must
-	// be drained BEFORE sweepCancel, not merely before the supervisor is
-	// joined — cancelling the sweeper context is already what makes every
-	// supervised connection clear its sender, and a drain past that point
-	// finds no socket to deliver over.
+	// The order below is defined in shutdown.go.
 	shutdownSequence{
 		StopAutopilot: autopilotCancel,
 		DrainMaintenance: func() {
@@ -947,9 +662,8 @@ func main() {
 			}
 			apiShutdownCancel()
 		},
-		StopOutboundRelay: stopRelay,
-		CancelWorkers:     sweepCancel,
-		StopHeartbeats:    heartbeatScheduler.Stop,
+		CancelWorkers:  sweepCancel,
+		StopHeartbeats: heartbeatScheduler.Stop,
 		JoinWebhookWorker: func() {
 			if h.WebhookDeliveryWorker != nil && !h.WebhookDeliveryWorker.WaitWithTimeout(5*time.Second) {
 				slog.Warn("webhook delivery worker did not exit within shutdown timeout")

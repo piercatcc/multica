@@ -7,7 +7,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -23,7 +22,7 @@ const (
 // or disabled wakeup) or whose turn has stayed quiet past turnSilenceMaxAge
 // (60m max-silence guarantee, MUL-10815). It runs as the issue_notify_sweep
 // scheduler job (MUL-10967).
-func sweepPendingIssueNotifications(ctx context.Context, pool *pgxpool.Pool, queries *db.Queries, reads *dbreader.Selector, bus *events.Bus, now time.Time) (int, error) {
+func sweepPendingIssueNotifications(ctx context.Context, pool *pgxpool.Pool, queries *db.Queries, bus *events.Bus, now time.Time) (int, error) {
 	cutoff := now.Add(-turnSilenceMaxAge)
 	settledCount := 0
 	scanned := 0
@@ -51,7 +50,7 @@ func sweepPendingIssueNotifications(ctx context.Context, pool *pgxpool.Pool, que
 			afterIssueID = row.IssueID
 
 			overdue := row.PendingSince.Valid && !row.PendingSince.Time.After(cutoff)
-			if !overdue && issueMayHaveActiveWork(ctx, pool, reads, row.IssueID) {
+			if !overdue && issueMayHaveActiveWork(ctx, pool, row.IssueID) {
 				continue
 			}
 
@@ -80,15 +79,10 @@ func sweepPendingIssueNotifications(ctx context.Context, pool *pgxpool.Pool, que
 // work queued moments ago and a settled report cannot be taken back. A failed
 // check also keeps the turn waiting: the next sweep retries it, and the
 // max-silence fallback still delivers it.
-func issueMayHaveActiveWork(ctx context.Context, primary *pgxpool.Pool, reads *dbreader.Selector, issueID pgtype.UUID) bool {
+func issueMayHaveActiveWork(ctx context.Context, primary *pgxpool.Pool, issueID pgtype.UUID) bool {
 	params := db.IssueHasActiveWorkParams{IssueID: issueID}
-	active, err := dbreader.ReadTx(ctx, reads, dbreader.BusinessIssueNotifySweep, dbreader.EventualConsistency, primary,
-		func(ctx context.Context, starter dbreader.TxStarter) (bool, error) {
-			return issueHasActiveWork(ctx, starter, params)
-		})
-	if err == nil && !active {
-		active, err = issueHasActiveWork(ctx, primary, params)
-	}
+	active, err := issueHasActiveWork(ctx, primary, params)
+
 	if err != nil {
 		slog.Warn("issue notify sweep: active-work check failed; retrying next sweep",
 			"issue_id", util.UUIDToString(issueID), "error", err)

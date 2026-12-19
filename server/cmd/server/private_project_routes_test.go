@@ -15,7 +15,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -485,11 +484,10 @@ func TestEveryRouteByProjectObjectIDHidesPrivateProjects(t *testing.T) {
 
 	// The insider's control calls read and delete stored files: keep them in
 	// a directory of this test's own, never the runner's configured storage.
-	t.Setenv("S3_BUCKET", "")
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	shared.uploadDir = t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", shared.uploadDir)
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 	call := func(token, method, path, body string) routeAnswer {
 		var req *http.Request
 		switch method {

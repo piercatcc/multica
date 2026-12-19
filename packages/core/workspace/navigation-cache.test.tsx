@@ -18,14 +18,14 @@ afterEach(() => {
 describe("workspace slug lookup binding", () => {
   it("reads hydration and cache changes, and forgets membership on account cleanup", () => {
     const source = new QueryClient();
-    source.setQueryData(workspaceKeys.list(), [{ slug: "dingtalk" }]);
+    source.setQueryData(workspaceKeys.list(), [{ slug: "lark" }]);
     const client = createQueryClient();
     unbind = bindWorkspaceSlugLookup(client);
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBeNull();
+    expect(workspaceSlugForPath("/lark/issues")).toBeNull();
     hydrate(client, dehydrate(source));
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBe("dingtalk");
+    expect(workspaceSlugForPath("/lark/issues")).toBe("lark");
     client.setQueryData(workspaceKeys.list(), [{ slug: "issues" }]);
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBeNull();
+    expect(workspaceSlugForPath("/lark/issues")).toBeNull();
     expect(workspaceSlugForPath("/issues/issues")).toBe("issues");
     client.clear();
     expect(workspaceSlugForPath("/issues/issues")).toBeNull();
@@ -34,18 +34,18 @@ describe("workspace slug lookup binding", () => {
 
   it("does not bind a client just by constructing it", () => {
     const client = createQueryClient();
-    client.setQueryData(workspaceKeys.list(), [{ slug: "dingtalk" }]);
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBeNull();
+    client.setQueryData(workspaceKeys.list(), [{ slug: "lark" }]);
+    expect(workspaceSlugForPath("/lark/issues")).toBeNull();
   });
 
   it("a stale unbind does not clear a newer binding", () => {
     const first = createQueryClient();
     const second = createQueryClient();
-    second.setQueryData(workspaceKeys.list(), [{ slug: "dingtalk" }]);
+    second.setQueryData(workspaceKeys.list(), [{ slug: "lark" }]);
     const unbindFirst = bindWorkspaceSlugLookup(first);
     unbind = bindWorkspaceSlugLookup(second);
     unbindFirst();
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBe("dingtalk");
+    expect(workspaceSlugForPath("/lark/issues")).toBe("lark");
   });
 
   it.each([false, true])("binds the mounted provider's client (StrictMode=%s)", (strict) => {
@@ -54,7 +54,7 @@ describe("workspace slug lookup binding", () => {
       const client = useQueryClient();
       useEffect(() => {
         mounted = client;
-        client.setQueryData(workspaceKeys.list(), [{ slug: "dingtalk" }]);
+        client.setQueryData(workspaceKeys.list(), [{ slug: "lark" }]);
       }, [client]);
       return null;
     }
@@ -64,9 +64,9 @@ describe("workspace slug lookup binding", () => {
       </QueryProvider>
     );
     const { unmount } = render(strict ? <StrictMode>{tree}</StrictMode> : tree);
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBe("dingtalk");
+    expect(workspaceSlugForPath("/lark/issues")).toBe("lark");
     unmount();
-    expect(workspaceSlugForPath("/dingtalk/issues")).toBeNull();
+    expect(workspaceSlugForPath("/lark/issues")).toBeNull();
     mounted?.clear();
   });
 });

@@ -35,7 +35,7 @@ function twoPagePDF(): Buffer {
 test("cross-origin local PDF keeps its reading position past capability TTL", async ({ page, baseURL }, testInfo) => {
   test.setTimeout(120000);
   const local = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-  test.skip(!local(baseURL!) || !local(apiBase) || !!process.env.S3_BUCKET, "Isolated LocalStorage fixtures only");
+  test.skip(!local(baseURL!) || !local(apiBase), "Isolated LocalStorage fixtures only");
   test.skip(new URL(baseURL!).origin === new URL(apiBase).origin, "Cross-origin PDF path only");
   const api = await createTestApi();
   try {
@@ -84,7 +84,7 @@ for (const [mode, inlineURL] of [
 ] as const) {
   test(`same-origin ${mode} PDF opens inline instead of downloading`, async ({ page, baseURL }, testInfo) => {
     const local = (url: string) => ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname);
-    test.skip(!local(baseURL!) || !local(apiBase) || !!process.env.S3_BUCKET, "Isolated LocalStorage fixtures only");
+    test.skip(!local(baseURL!) || !local(apiBase), "Isolated LocalStorage fixtures only");
     test.skip(new URL(baseURL!).origin !== new URL(apiBase).origin, "Run with a same-origin Web API base");
     const api = await createTestApi();
     try {

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/dbid"
@@ -148,8 +147,8 @@ func TestWakeupTickReadsDueLaneOncePerPass(t *testing.T) {
 	f.Exec(t, `INSERT INTO issue_wakeup_receipt(id,wakeup_id,revision,event_key,event_type,payload)
 		SELECT gen_random_uuid(),id,revision,'k','issue.status_changed','{}' FROM issue_wakeup
 		WHERE workspace_id=$1 AND instruction='never' ORDER BY updated_at DESC,id DESC LIMIT 60`, f.WorkspaceID)
-	replica := &queryCountingPool{Pool: f.Pool}
-	s.Tasks.ReadSelector = dbreader.New(s.Tasks.Queries, replica, nil)
+	counted := &queryCountingPool{Pool: f.Pool}
+	s.Tasks.Queries = db.New(counted)
 
 	visits := map[pgtype.UUID]int{}
 	err := s.tickWith(context.Background(), []pgtype.UUID{ws}, tickLimits{budget: 5 * time.Minute, inputBudget: 5 * time.Minute,
@@ -161,7 +160,7 @@ func TestWakeupTickReadsDueLaneOncePerPass(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := replica.queries.Load(); n != 1 {
+	if n := counted.queries.Load(); n != 1 {
 		t.Fatalf("due scans in one pass = %d, want 1", n)
 	}
 	if len(visits) != dueRules {

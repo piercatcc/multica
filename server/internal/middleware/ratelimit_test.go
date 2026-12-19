@@ -2,37 +2,19 @@ package middleware
 
 import (
 	"encoding/json"
-	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
-
-	"github.com/go-redis/redismock/v9"
 )
 
 var okHandler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 })
 
-func TestRateLimit_NilRedis(t *testing.T) {
-	mw := RateLimit(nil, 5, time.Minute, nil)
-	handler := mw(okHandler)
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/send-code", nil)
-	req.RemoteAddr = "1.2.3.4:12345"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("nil redis should pass through; got status %d", rec.Code)
-	}
-}
-
 func TestRateLimit_AllowsUnderLimit(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	mw := RateLimit(rdb, 3, time.Minute, nil)
+	mw := MemoryRateLimit(3, time.Minute, nil)
 	handler := mw(okHandler)
 
 	for i := 0; i < 3; i++ {
@@ -47,8 +29,7 @@ func TestRateLimit_AllowsUnderLimit(t *testing.T) {
 }
 
 func TestRateLimit_BlocksOverLimit(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	mw := RateLimit(rdb, 2, time.Minute, nil)
+	mw := MemoryRateLimit(2, time.Minute, nil)
 	handler := mw(okHandler)
 
 	for i := 0; i < 2; i++ {
@@ -80,8 +61,7 @@ func TestRateLimit_BlocksOverLimit(t *testing.T) {
 }
 
 func TestRateLimit_RetryAfterHeader(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	mw := RateLimit(rdb, 1, 2*time.Minute, nil)
+	mw := MemoryRateLimit(1, 2*time.Minute, nil)
 	handler := mw(okHandler)
 
 	req := httptest.NewRequest(http.MethodPost, "/auth/send-code", nil)
@@ -104,8 +84,7 @@ func TestRateLimit_RetryAfterHeader(t *testing.T) {
 }
 
 func TestRateLimit_DifferentIPs(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	mw := RateLimit(rdb, 1, time.Minute, nil)
+	mw := MemoryRateLimit(1, time.Minute, nil)
 	handler := mw(okHandler)
 
 	ips := []string{"10.0.1.1:9000", "10.0.1.2:9000", "10.0.1.3:9000"}
@@ -200,30 +179,6 @@ func TestExtractIP_IPv6Normalization(t *testing.T) {
 	}
 }
 
-func TestRateLimit_LuaScript_SetsTTL(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	mw := RateLimit(rdb, 10, 30*time.Second, nil)
-	handler := mw(okHandler)
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/send-code", nil)
-	req.RemoteAddr = "10.0.99.1:9000"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d", rec.Code)
-	}
-
-	key := rateLimitKey("/auth/send-code", "10.0.99.1")
-	ttl, err := rdb.TTL(req.Context(), key).Result()
-	if err != nil {
-		t.Fatalf("TTL: %v", err)
-	}
-	if ttl <= 0 || ttl > 31*time.Second {
-		t.Fatalf("expected TTL ~30s, got %v", ttl)
-	}
-}
-
 func TestParseTrustedProxies_Empty(t *testing.T) {
 	if nets := ParseTrustedProxies(""); nets != nil {
 		t.Fatalf("empty string should return nil, got %v", nets)
@@ -244,54 +199,6 @@ func TestParseTrustedProxies_InvalidSkipped(t *testing.T) {
 	nets := ParseTrustedProxies("10.0.0.0/8, not-a-cidr, 172.16.0.0/12")
 	if len(nets) != 2 {
 		t.Fatalf("expected 2 valid CIDRs (invalid skipped), got %d", len(nets))
-	}
-}
-
-func TestRateLimitFailClosed_NilRedisReturns503(t *testing.T) {
-	called := false
-	mw := RateLimitFailClosed(nil, 5, time.Minute, nil)
-	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/send-code", nil)
-	req.RemoteAddr = "1.2.3.4:12345"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if called {
-		t.Fatal("fail-closed limiter must not call next handler when redis is nil")
-	}
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestRateLimitFailClosed_RedisErrorReturns503(t *testing.T) {
-	db, mock := redismock.NewClientMock()
-	defer db.Close()
-
-	key := rateLimitKey("/auth/verify-code", "203.0.113.10")
-	mock.ExpectEvalSha(rateLimitScript.Hash(), []string{key}, 60).SetErr(errors.New("dial tcp: connection refused"))
-
-	called := false
-	mw := RateLimitFailClosed(db, 20, time.Minute, nil)
-	handler := mw(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called = true
-		w.WriteHeader(http.StatusOK)
-	}))
-
-	req := httptest.NewRequest(http.MethodPost, "/auth/verify-code", nil)
-	req.RemoteAddr = "203.0.113.10:4444"
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-
-	if called {
-		t.Fatal("fail-closed limiter must not call next handler when redis returns an error")
-	}
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503, got %d: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -364,5 +271,21 @@ func TestMemoryRateLimit_EnforcesLimitAndIPv6Slash64(t *testing.T) {
 	handler.ServeHTTP(otherRec, other)
 	if otherRec.Code != http.StatusOK {
 		t.Fatalf("different /64: expected 200, got %d", otherRec.Code)
+	}
+}
+
+func TestMCPRateLimitIsolatesCredentials(t *testing.T) {
+	handler := MCPRateLimit(1, time.Minute)(okHandler)
+	for _, tc := range []struct {
+		token  string
+		status int
+	}{{"first", 200}, {"first", 429}, {"second", 200}} {
+		r := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != tc.status {
+			t.Fatalf("got status %d, want %d", w.Code, tc.status)
+		}
 	}
 }

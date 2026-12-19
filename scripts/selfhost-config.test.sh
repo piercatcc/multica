@@ -42,7 +42,7 @@ trap 'rm -f "$tmp_env"; rm -rf "$tmp_dir"' EXIT
 sed 's/^FRONTEND_PORT=.*/FRONTEND_PORT=3100/' .env.example >"$tmp_env"
 printf '\nBACKEND_PORT=9100\n' >>"$tmp_env"
 printf 'MULTICA_LLM_API_KEY=llm-key-from-env\nMULTICA_LLM_BASE_URL=http://gateway.example/v1\nMULTICA_LLM_DEFAULT_MODEL=model-from-env\nMULTICA_LLM_MAX_RETRIES=3\n' >>"$tmp_env"
-printf 'DATABASE_REPLICA_URL=postgres://reader:secret@replica.example.com:5432/multica?sslmode=require\nDATABASE_REPLICA_MAX_CONNS=12\nDATABASE_REPLICA_MIN_CONNS=1\nDATABASE_MAX_CONNS=50\n' >>"$tmp_env"
+printf 'DATABASE_MAX_CONNS=50\n' >>"$tmp_env"
 
 config="$(
   docker compose \
@@ -64,9 +64,6 @@ if grep -Eq '(published|target):.*6061' <<<"$maintenance_config"; then
   echo "Maintenance loopback port must not be published"
   exit 1
 fi
-require_config "$config" 'DATABASE_REPLICA_URL: postgres://reader:secret@replica.example.com:5432/multica?sslmode=require'
-require_config "$config" 'DATABASE_REPLICA_MAX_CONNS: "12"'
-require_config "$config" 'DATABASE_REPLICA_MIN_CONNS: "1"'
 
 if grep -Eq '^  collab:|COLLAB_INTERNAL_URL' <<<"$config"; then
   echo "The standalone API handles document saves."
@@ -121,29 +118,19 @@ require_config "$config" 'DATABASE_MIN_CONNS: ""'
 # into the backend environment is the whole change once that is settled.
 not_passed_to_backend="$(
   cat <<'EOF'
-CLOUDFRONT_PRIVATE_KEY_SECRET        Cloud reads the key from AWS Secrets Manager; it outranks CLOUDFRONT_PRIVATE_KEY and .env.example ships a default name, so passing it would break the key self-host does pass
 MULTICA_FEATURE_FLAGS_FILE           a path inside the container: set it in a compose override together with the mount; FF_ variables cover single flags
 LOCAL_UPLOAD_DIR                     uploads must stay on the backend_uploads volume mounted at /app/data/uploads
 MULTICA_SERVER_URL                   the server only writes this name into agent setup commands; the daemon sets it
 MULTICA_WORKSPACE_ID                 the server only writes this name into agent setup commands; the daemon sets it
-CHANNEL_WS_LEASE_BACKEND             Redis channel leases are for multi-replica deployments; compose runs one backend on the PostgreSQL lease backend
-CHANNEL_WS_LEASE_ERROR_RETRY_INTERVAL  Redis channel lease timing; see CHANNEL_WS_LEASE_BACKEND
-CHANNEL_WS_LEASE_EXPIRY_SAFETY_MARGIN  Redis channel lease timing; see CHANNEL_WS_LEASE_BACKEND
-CHANNEL_WS_LEASE_NAMESPACE           Redis channel lease namespace; see CHANNEL_WS_LEASE_BACKEND
-CHANNEL_WS_LEASE_POLL_INTERVAL       Redis channel lease timing; see CHANNEL_WS_LEASE_BACKEND
-CHANNEL_WS_LEASE_RENEW_INTERVAL      Redis channel lease timing; see CHANNEL_WS_LEASE_BACKEND
-CHANNEL_WS_LEASE_TTL                 Redis channel lease timing; see CHANNEL_WS_LEASE_BACKEND
+CHANNEL_WS_LEASE_ERROR_RETRY_INTERVAL  PostgreSQL channel lease timing configured by the server
+CHANNEL_WS_LEASE_EXPIRY_SAFETY_MARGIN  PostgreSQL channel lease timing configured by the server
+CHANNEL_WS_LEASE_POLL_INTERVAL       PostgreSQL channel lease timing configured by the server
+CHANNEL_WS_LEASE_RENEW_INTERVAL      PostgreSQL channel lease timing configured by the server
+CHANNEL_WS_LEASE_TTL                 PostgreSQL channel lease timing configured by the server
 INBOX_READ_CONCURRENCY               undecided: inbox read budget
 INBOX_READ_STATEMENT_TIMEOUT_MS      undecided: inbox read budget
 INBOX_READ_TIMEOUT_MS                undecided: inbox read budget
 RATE_LIMIT_AUTH_VERIFY               undecided: auth rate limit
-REALTIME_RELAY_MAINTENANCE_INTERVAL  undecided: realtime relay retention
-REALTIME_RELAY_REPLAY_GRACE          undecided: realtime relay retention
-REALTIME_RELAY_STREAM_MAXLEN         undecided: realtime relay retention
-REALTIME_RELAY_STREAM_TTL            undecided: realtime relay retention
-REALTIME_RELAY_STREAM_TTL_ENABLED    undecided: realtime relay retention
-REALTIME_RELAY_TRIM_HORIZON          undecided: realtime relay retention
-REALTIME_RELAY_TTL_REFRESH_INTERVAL  undecided: realtime relay retention
 EOF
 )"
 

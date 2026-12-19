@@ -13,7 +13,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -805,10 +804,7 @@ func (s *IssueWakeupService) tickWith(ctx context.Context, workspaceIDs []pgtype
 				// longer due and does not fire again. A rule created, changed
 				// or newly due after the scan waits for the next pass, so it is
 				// late by the replication lag or by at most one pass.
-				rows, err := dbreader.Read(ctx, s.Tasks.readSelector(), dbreader.BusinessWakeupDueScan, dbreader.EventualConsistency,
-					func(ctx context.Context, q *db.Queries) ([]db.IssueWakeup, error) {
-						return q.ListDueWakeups(ctx, db.ListDueWakeupsParams{WorkspaceIds: workspaceIDs, RowLimit: wakeupTickMaxRules})
-					})
+				rows, err := s.Tasks.Queries.ListDueWakeups(ctx, db.ListDueWakeupsParams{WorkspaceIds: workspaceIDs, RowLimit: wakeupTickMaxRules})
 				if err != nil {
 					return errors.Join(append(errs, err)...)
 				}

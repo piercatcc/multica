@@ -37,7 +37,7 @@ function splitWorkspacePath(path: string): { slug: string; route?: string } | nu
 
 /**
  * Reservation governs creation, not existing workspace membership. For a
- * reserved slug, require a workspace route too so /dingtalk/bind and other
+ * reserved slug, require a workspace route too so /lark/bind and other
  * global endpoints remain global. Saved groups may supply their own slug
  * until the shell validates them against the loaded membership list.
  */

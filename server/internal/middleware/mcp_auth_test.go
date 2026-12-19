@@ -6,21 +6,20 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/go-redis/redismock/v9"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 
 	"github.com/multica-ai/multica/server/internal/auth"
 )
 
 func TestAuth_RejectsMCPScopedPATOnRESTAPI(t *testing.T) {
 	rawToken := "mul_mcp_only_token_123456"
-	hash := auth.HashToken(rawToken)
-
-	rdb, mock := redismock.NewClientMock()
-	cache := auth.NewPATCache(rdb)
-	mock.ExpectGet("mul:auth:pat:v4:" + hash).SetVal(`{"u":"user-1","p":"mul_mcp_only","s":["mcp:read"]}`)
+	queries := db.New(patTestDB{scopes: []string{"mcp:read"}})
 
 	called := false
-	h := Auth(nil, cache, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := Auth(queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -40,14 +39,10 @@ func TestAuth_RejectsMCPScopedPATOnRESTAPI(t *testing.T) {
 
 func TestDaemonAuth_RejectsMCPScopedPAT(t *testing.T) {
 	rawToken := "mul_mcp_only_daemon_123456"
-	hash := auth.HashToken(rawToken)
-
-	rdb, mock := redismock.NewClientMock()
-	cache := auth.NewPATCache(rdb)
-	mock.ExpectGet("mul:auth:pat:v4:" + hash).SetVal(`{"u":"user-1","p":"mul_mcp_only","s":["mcp:read","mcp:write"]}`)
+	queries := db.New(patTestDB{scopes: []string{"mcp:read", "mcp:write"}})
 
 	called := false
-	h := DaemonAuth(nil, cache, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := DaemonAuth(queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -67,15 +62,11 @@ func TestDaemonAuth_RejectsMCPScopedPAT(t *testing.T) {
 
 func TestDaemonAuth_AttachesWorkspaceBoundPATContext(t *testing.T) {
 	rawToken := "mul_full_ws_bound_daemon_123456"
-	hash := auth.HashToken(rawToken)
-
-	rdb, mock := redismock.NewClientMock()
-	cache := auth.NewPATCache(rdb)
-	mock.ExpectGet("mul:auth:pat:v4:" + hash).SetVal(`{"u":"user-1","p":"mul_full_ws_","s":["full"],"w":"ws-locked"}`)
+	queries := db.New(patTestDB{scopes: []string{"full"}})
 
 	var gotPAT PATAuth
 	var hasPAT bool
-	h := DaemonAuth(nil, cache, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := DaemonAuth(queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPAT, hasPAT = PersonalAccessTokenFromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -88,14 +79,14 @@ func TestDaemonAuth_AttachesWorkspaceBoundPATContext(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
-	if !hasPAT || gotPAT.WorkspaceID != "ws-locked" {
-		t.Fatalf("expected PATAuth with WorkspaceID=ws-locked in context, got (%+v, %v)", gotPAT, hasPAT)
+	if !hasPAT || gotPAT.WorkspaceID != "00000000-0000-0000-0000-000000000009" {
+		t.Fatalf("expected PATAuth with WorkspaceID=00000000-0000-0000-0000-000000000009 in context, got (%+v, %v)", gotPAT, hasPAT)
 	}
 }
 
 func TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource(t *testing.T) {
 	t.Run("rejects missing bearer", func(t *testing.T) {
-		h := MCPAuth(nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := MCPAuth(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Fatal("should not reach handler")
 		}))
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
@@ -107,7 +98,7 @@ func TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource(t *testing.T) {
 	})
 
 	t.Run("rejects mat_ task token and cookie", func(t *testing.T) {
-		h := MCPAuth(nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := MCPAuth(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Fatal("should not reach handler")
 		}))
 		req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
@@ -129,14 +120,11 @@ func TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource(t *testing.T) {
 
 	t.Run("accepts mul_ PAT and strips forged headers", func(t *testing.T) {
 		rawToken := "mul_valid_mcp_token_987654"
-		hash := auth.HashToken(rawToken)
-		rdb, mock := redismock.NewClientMock()
-		cache := auth.NewPATCache(rdb)
-		mock.ExpectGet("mul:auth:pat:v4:" + hash).SetVal(`{"u":"user-42","p":"mul_valid_mc","s":["mcp:read"],"w":"ws-9"}`)
+		queries := db.New(patTestDB{scopes: []string{"mcp:read"}})
 
 		var gotActorSource, gotUserID, gotAgentID string
 		var gotPAT PATAuth
-		h := MCPAuth(nil, cache)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := MCPAuth(queries)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotActorSource = r.Header.Get("X-Actor-Source")
 			gotUserID = r.Header.Get("X-User-ID")
 			gotAgentID = r.Header.Get("X-Agent-ID")
@@ -158,13 +146,13 @@ func TestMCPAuth_EnforcesPATOnlyAndStampsMCPActorSource(t *testing.T) {
 		if gotActorSource != "mcp" {
 			t.Fatalf("X-Actor-Source = %q, want mcp", gotActorSource)
 		}
-		if gotUserID != "user-42" {
-			t.Fatalf("X-User-ID = %q, want user-42", gotUserID)
+		if gotUserID != "00000000-0000-0000-0000-000000000042" {
+			t.Fatalf("X-User-ID = %q, want 00000000-0000-0000-0000-000000000042", gotUserID)
 		}
 		if gotAgentID != "" {
 			t.Fatalf("X-Agent-ID was not stripped: %q", gotAgentID)
 		}
-		if gotPAT.WorkspaceID != "ws-9" || len(gotPAT.Scopes) != 1 || gotPAT.Scopes[0] != "mcp:read" {
+		if gotPAT.WorkspaceID != "00000000-0000-0000-0000-000000000009" || len(gotPAT.Scopes) != 1 || gotPAT.Scopes[0] != "mcp:read" {
 			t.Fatalf("unexpected PATAuth in context: %+v", gotPAT)
 		}
 	})
@@ -195,7 +183,7 @@ func TestAuthAndDaemonAuth_RejectMCPOAuthAccessToken(t *testing.T) {
 	rawOAuth := "moa_0123456789abcdef0123456789abcdef"
 
 	t.Run("REST Auth rejects moa_ token", func(t *testing.T) {
-		h := Auth(nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := Auth(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Fatal("REST handler must not accept moa_ OAuth access token")
 		}))
 		req := httptest.NewRequest(http.MethodGet, "/api/issues", nil)
@@ -208,7 +196,7 @@ func TestAuthAndDaemonAuth_RejectMCPOAuthAccessToken(t *testing.T) {
 	})
 
 	t.Run("DaemonAuth rejects moa_ token", func(t *testing.T) {
-		h := DaemonAuth(nil, nil, nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := DaemonAuth(nil)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			t.Fatal("DaemonAuth must not accept moa_ OAuth access token")
 		}))
 		req := httptest.NewRequest(http.MethodPost, "/api/daemon/register", nil)
@@ -221,7 +209,7 @@ func TestAuthAndDaemonAuth_RejectMCPOAuthAccessToken(t *testing.T) {
 	})
 
 	t.Run("MCPAuth 401 advertises RFC 9728 resource_metadata", func(t *testing.T) {
-		h := MCPAuthWithPublicURL(nil, nil, "https://api.multica.ai")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := MCPAuthWithPublicURL(nil, "https://api.multica.ai")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusOK)
 		}))
 		req := httptest.NewRequest(http.MethodPost, "/w/acme/mcp", nil)
@@ -236,4 +224,26 @@ func TestAuthAndDaemonAuth_RejectMCPOAuthAccessToken(t *testing.T) {
 			t.Fatalf("WWW-Authenticate = %q, want %q", got, want)
 		}
 	})
+}
+
+type patTestDB struct {
+	db.DBTX
+	scopes []string
+}
+
+func (p patTestDB) QueryRow(context.Context, string, ...any) pgx.Row { return p }
+func (p patTestDB) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, nil
+}
+func (p patTestDB) Scan(dest ...any) error {
+	if len(dest) == 7 {
+		*dest[2].(*pgtype.UUID) = pgtype.UUID{Bytes: [16]byte{15: 1}, Valid: true}
+		*dest[3].(*string) = "daemon-1"
+		*dest[6].(*pgtype.UUID) = pgtype.UUID{Bytes: [16]byte{15: 3}, Valid: true}
+		return nil
+	}
+	*dest[1].(*pgtype.UUID) = pgtype.UUID{Bytes: [16]byte{15: 0x42}, Valid: true}
+	*dest[9].(*[]string) = p.scopes
+	*dest[10].(*pgtype.UUID) = pgtype.UUID{Bytes: [16]byte{15: 9}, Valid: true}
+	return nil
 }

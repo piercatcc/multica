@@ -176,9 +176,6 @@ func cloneUnavailableModelEntries(models []UnavailableModelEntry) []UnavailableM
 	return append([]UnavailableModelEntry(nil), models...)
 }
 
-// InMemoryModelCatalogCache is the single-node implementation. Adequate for
-// self-hosted and tests; multi-node deploys should use the Redis backend so
-// every API replica shares one warm catalog.
 type InMemoryModelCatalogCache struct {
 	mu        sync.Mutex
 	entries   map[string]ModelCatalogSnapshot

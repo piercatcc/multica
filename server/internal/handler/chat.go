@@ -15,8 +15,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/analytics"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/logger"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
@@ -207,18 +205,10 @@ func (h *Handler) ListChatSessions(w http.ResponseWriter, r *http.Request) {
 	// common response slice via small per-branch loops.
 	var resp []ChatSessionResponse
 	if status == "all" {
-		// The full list (active and archived) is what clients load and refetch
-		// after every chat event, so it reads the replica when one is
-		// configured; the access checks above still read primary. A refetch
-		// that reaches the replica before it replays the write that prompted
-		// it shows the previous list or unread count until the next chat event.
-		rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessChatSessionList, dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) ([]db.ListAllChatSessionsByCreatorRow, error) {
-				return q.ListAllChatSessionsByCreator(ctx, db.ListAllChatSessionsByCreatorParams{
-					WorkspaceID: parseUUID(workspaceID),
-					CreatorID:   parseUUID(userID),
-				})
-			})
+		rows, err := h.Queries.ListAllChatSessionsByCreator(r.Context(), db.ListAllChatSessionsByCreatorParams{
+			WorkspaceID: parseUUID(workspaceID),
+			CreatorID:   parseUUID(userID),
+		})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to list chat sessions")
 			return
@@ -1128,7 +1118,7 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 	msg := sent.Message
 	task := sent.Task
 	if sent.Steered {
-		h.notifyTaskSupplementAvailable(r.Context(), task)
+		h.notifyTaskSupplementAvailable(task)
 	}
 	currentTitle := session.Title
 	if sent.InitialTitle != "" {
@@ -1146,18 +1136,8 @@ func (h *Handler) SendChatMessage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	taskContext := h.TaskService.AnalyticsContextForTask(r.Context(), task)
 	platform, _, _ := middleware.ClientMetadataFromContext(r.Context())
-	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.ChatMessageSent(
-		userID,
-		workspaceID,
-		uuidToString(session.ID),
-		uuidToString(task.ID),
-		uuidToString(session.AgentID),
-		taskContext.RuntimeMode,
-		taskContext.Provider,
-		platform,
-	))
+	h.Metrics.RecordChatMessageSent(platform)
 
 	// Broadcast the user message.
 	resolvedSessionID := uuidToString(session.ID)
@@ -1584,9 +1564,8 @@ func (h *Handler) ListChatDraftRestores(w http.ResponseWriter, r *http.Request) 
 			writeError(w, http.StatusInternalServerError, "failed to load draft restore attachments")
 			return
 		}
-		attachmentMode := attachmentURLModeFromRequest(r)
 		for _, a := range attRows {
-			attachmentsByID[uuidToString(a.ID)] = h.attachmentToResponse(a, attachmentMode)
+			attachmentsByID[uuidToString(a.ID)] = h.attachmentToResponse(a)
 		}
 	}
 
@@ -2126,9 +2105,8 @@ func (h *Handler) CancelTaskByUser(w http.ResponseWriter, r *http.Request) {
 	h.hydrateTaskAttributions(r.Context(), []*TaskAttribution{resp.AgentTaskResponse.Attribution})
 	if cancelled.CancelledChatMessage != nil {
 		attachments := make([]AttachmentResponse, 0, len(cancelled.CancelledChatMessage.Attachments))
-		attachmentMode := attachmentURLModeFromRequest(r)
 		for _, a := range cancelled.CancelledChatMessage.Attachments {
-			attachments = append(attachments, h.attachmentToResponse(a, attachmentMode))
+			attachments = append(attachments, h.attachmentToResponse(a))
 		}
 		resp.CancelledChatMessage = &CancelledChatMessageResponse{
 			ChatSessionID:  cancelled.CancelledChatMessage.ChatSessionID,

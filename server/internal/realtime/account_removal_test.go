@@ -53,7 +53,7 @@ func TestAccountDeletedFrameMustNameTheScopeUser(t *testing.T) {
 func TestAuthenticateTokenRejectsDeletedAccount(t *testing.T) {
 	const userID = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 	prev := auth.ActiveAccountStates()
-	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (bool, error) { return true, nil }))
+	auth.SetAccountStates(auth.NewAccountStates(func(context.Context, string) (bool, error) { return true, nil }))
 	t.Cleanup(func() { auth.SetAccountStates(prev) })
 
 	for name, token := range map[string]string{

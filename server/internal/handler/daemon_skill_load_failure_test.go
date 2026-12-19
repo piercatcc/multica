@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -54,10 +53,7 @@ func newSkillFileReadFailureHandler(t *testing.T) *Handler {
 		testPool,
 		testHandler.Hub,
 		testHandler.Bus,
-		nil,
-		nil,
-		analytics.NoopClient{},
-		Config{},
+		nil, Config{},
 	)
 }
 

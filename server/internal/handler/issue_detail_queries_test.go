@@ -81,7 +81,7 @@ func getIssueThroughMiddleware(t *testing.T, h *Handler, q *db.Queries, ref, tok
 	req = testutil.WithURLParams(req, "id", ref)
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
-		return testutil.Call(t, middleware.Auth(q, nil, nil)(serve).ServeHTTP, req)
+		return testutil.Call(t, middleware.Auth(q)(serve).ServeHTTP, req)
 	}
 	// A cached PAT or a session reaches the workspace middleware without a
 	// database read.

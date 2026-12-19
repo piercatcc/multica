@@ -42,11 +42,11 @@ func newWorkspaceObjectsFixture(t *testing.T, slug string, purgeStore func(*stor
 	t.Setenv("LOCAL_UPLOAD_DIR", dir)
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	store := storage.NewLocalStorageFromEnv()
-	origStorage, origPurger, origSigner := testHandler.Storage, testHandler.WorkspaceObjectPurger, testHandler.CFSigner
-	testHandler.Storage, testHandler.CFSigner = store, nil
+	origStorage, origPurger := testHandler.Storage, testHandler.WorkspaceObjectPurger
+	testHandler.Storage = store
 	testHandler.WorkspaceObjectPurger = &service.WorkspaceObjectPurger{Queries: testHandler.Queries, Storage: purgeStore(store)}
 	t.Cleanup(func() {
-		testHandler.Storage, testHandler.WorkspaceObjectPurger, testHandler.CFSigner = origStorage, origPurger, origSigner
+		testHandler.Storage, testHandler.WorkspaceObjectPurger = origStorage, origPurger
 	})
 
 	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)

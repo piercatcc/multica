@@ -11,7 +11,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -88,7 +87,7 @@ func TestPublicMCPGetIssuePagesLongDiscussion(t *testing.T) {
 		replyIDs = append(replyIDs, id)
 	}
 
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 	ownerToken := mintScopedPATDirect(t, fx.UserID, []string{auth.PATScopeMCPRead}, fx.WorkspaceID)
 	outsiderToken := mintScopedPATDirect(t, outsider, []string{auth.PATScopeMCPRead}, fx.WorkspaceID)
 

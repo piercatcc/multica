@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -71,10 +70,9 @@ func TestIssueTimelineReadsOnlyInlineReplies(t *testing.T) {
 			}
 			want[row.ID] = issueTimelineTaskResponse(row)
 		}
-		primary, replica := &timelineReadPool{Pool: testPool}, &timelineReadPool{Pool: testPool}
+		primary := &timelineReadPool{Pool: testPool}
 		h := *testHandler
 		h.Queries = db.New(primary)
-		h.ReadSelector = dbreader.New(h.Queries, replica, nil)
 		req := withURLParam(newRequest(http.MethodGet, "/api/issues/"+f.parentID+"/task-runs?view=timeline&"+scope, nil), "id", f.parentID)
 		var got []AgentTaskResponse
 		testutil.Call(t, h.ListTasksByIssue, req).Want(http.StatusOK).JSON(&got)
@@ -87,11 +85,11 @@ func TestIssueTimelineReadsOnlyInlineReplies(t *testing.T) {
 		if len(want) != 0 || len(got) == 0 {
 			t.Fatalf("%s: missing runs", scope)
 		}
-		if primary.full || replica.full {
+		if primary.full {
 			t.Errorf("%s: timeline fetched provider output", scope)
 		}
-		if primary.reads+replica.reads != len(got) || (replica.reads > 0) != (scope == "") {
-			t.Errorf("%s: got %d primary and %d replica result rows for %d tasks", scope, primary.reads, replica.reads, len(got))
+		if primary.reads != len(got) {
+			t.Errorf("%s: got %d primary result rows for %d tasks", scope, primary.reads, len(got))
 		}
 	}
 }

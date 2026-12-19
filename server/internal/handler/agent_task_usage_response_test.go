@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -193,7 +192,6 @@ func TestListAgentTasksReturnsErrorWhenUsageLoadFails(t *testing.T) {
 	defer conn.Exec(context.Background(), `RESET lock_timeout`)
 	h := *testHandler
 	h.Queries = db.New(conn)
-	h.ReadSelector = dbreader.NewPrimaryOnly(h.Queries)
 
 	req := newRequest(http.MethodGet, "/api/agents/"+agentID+"/tasks?include_usage=true", nil)
 	req = withURLParam(req, "id", agentID)

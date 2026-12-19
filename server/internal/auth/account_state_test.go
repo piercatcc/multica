@@ -27,7 +27,7 @@ const accountStateTestUser = "6f3d2c1a-0000-4000-8000-000000000001"
 func TestAccountStatesWithoutRedisCachesLiveAndMarksDeleted(t *testing.T) {
 	ctx := context.Background()
 	loader := &fakeAccountLoader{}
-	states := NewAccountStates(nil, loader.load)
+	states := NewAccountStates(loader.load)
 	now := time.Now()
 	states.now = func() time.Time { return now }
 
@@ -71,7 +71,7 @@ func TestAccountStatesWithoutRedisCachesLiveAndMarksDeleted(t *testing.T) {
 func TestAccountStatesLoadErrorIsReported(t *testing.T) {
 	loader := &fakeAccountLoader{}
 	loader.fail.Store(true)
-	states := NewAccountStates(nil, loader.load)
+	states := NewAccountStates(loader.load)
 	if _, err := states.IsDeleted(context.Background(), accountStateTestUser); err == nil {
 		t.Fatal("a failed lookup must be reported, not read as live")
 	}
@@ -83,23 +83,5 @@ func TestCheckAccountNotDeletedWithoutStatesAllowsEveryone(t *testing.T) {
 	t.Cleanup(func() { SetAccountStates(prev) })
 	if err := CheckAccountNotDeleted(context.Background(), accountStateTestUser); err != nil {
 		t.Fatalf("CheckAccountNotDeleted = %v, want nil", err)
-	}
-}
-
-func TestAccountStatesSharesDeletionThroughRedis(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	ctx := context.Background()
-	loader := &fakeAccountLoader{}
-	nodeA := NewAccountStates(rdb, loader.load)
-	nodeB := NewAccountStates(rdb, loader.load)
-
-	if deleted, err := nodeB.IsDeleted(ctx, accountStateTestUser); err != nil || deleted {
-		t.Fatalf("node B IsDeleted = %v, %v; want live", deleted, err)
-	}
-	nodeA.MarkDeleted(ctx, accountStateTestUser)
-	// The database still says live here: node B must take the answer from
-	// the shared entry node A overwrote, not from its earlier fill.
-	if deleted, err := nodeB.IsDeleted(ctx, accountStateTestUser); err != nil || !deleted {
-		t.Fatalf("node B after deletion IsDeleted = %v, %v; want deleted", deleted, err)
 	}
 }

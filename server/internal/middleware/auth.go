@@ -76,20 +76,7 @@ func rejectDeniedUser(w http.ResponseWriter, r *http.Request, userID, email, aut
 //  2. multica_auth HttpOnly cookie (JWT) — requires valid CSRF token for state-changing requests
 //
 // Sets X-User-ID and X-User-Email headers on the request for downstream handlers.
-//
-// patCache is optional; when non-nil, PAT lookups are cached with a short
-// TTL (auth.AuthCacheTTL). On cache hit the middleware skips both the DB
-// SELECT and the last_used_at UPDATE — last_used_at is therefore refreshed
-// at most once per TTL window per token, not per request.
-//
-// cfSigner is optional; when non-nil, a session renewed here also gets fresh
-// CloudFront cookies. It is wired into THIS middleware rather than left to
-// RefreshCloudFrontCookies because renewal is what makes the two clocks
-// diverge: every route group that can renew must re-sign, and only the
-// renewer knows it renewed. A group that mounts Auth without the CDN
-// middleware (the plugin bridge) would otherwise slide the session forward
-// while leaving the CDN policy pinned to the original login.
-func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFrontSigner) func(http.Handler) http.Handler {
+func Auth(queries *db.Queries) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// X-Actor-Source is server-set only — any value supplied by
@@ -191,7 +178,7 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 
 			// PAT: tokens starting with "mul_"
 			if strings.HasPrefix(tokenString, "mul_") {
-				patAuth, ok := resolvePAT(w, r, queries, patCache, tokenString, "pat")
+				patAuth, ok := resolvePAT(w, r, queries, tokenString, "pat")
 				if !ok {
 					return
 				}
@@ -244,7 +231,7 @@ func Auth(queries *db.Queries, patCache *auth.PATCache, cfSigner *auth.CloudFron
 			// cookie, instead of being logged out on the anniversary of its
 			// login. No-op until the session drops below half its TTL
 			// (MUL-7436).
-			r = renewCookieSession(w, r, claims, fromCookie, cfSigner)
+			renewCookieSession(w, r, claims, fromCookie)
 
 			next.ServeHTTP(w, r)
 		})
@@ -268,25 +255,11 @@ func extractToken(r *http.Request) (token string, fromCookie bool) {
 	return "", false
 }
 
-// resolvePAT validates a raw mul_ Personal Access Token against patCache and
+// resolvePAT validates a raw mul_ Personal Access Token against
 // Postgres, applies deleted/disabled/allowlist checks, and returns its verified
 // authorization metadata. Writes an HTTP error and returns ok=false on failure.
-func resolvePAT(w http.ResponseWriter, r *http.Request, queries *db.Queries, patCache *auth.PATCache, tokenString, authPath string) (PATAuth, bool) {
+func resolvePAT(w http.ResponseWriter, r *http.Request, queries *db.Queries, tokenString, authPath string) (PATAuth, bool) {
 	hash := auth.HashToken(tokenString)
-
-	if entry, ok := patCache.GetEntry(r.Context(), hash); ok {
-		if rejectDeniedUser(w, r, entry.UserID, "", authPath+"_cache") {
-			return PATAuth{}, false
-		}
-		return PATAuth{
-			UserID:      entry.UserID,
-			TokenID:     entry.TokenID,
-			TokenName:   entry.TokenName,
-			TokenPrefix: entry.TokenPrefix,
-			Scopes:      entry.Scopes,
-			WorkspaceID: entry.WorkspaceID,
-		}, true
-	}
 
 	if queries == nil {
 		http.Error(w, `{"error":"invalid token"}`, http.StatusUnauthorized)
@@ -317,28 +290,11 @@ func resolvePAT(w http.ResponseWriter, r *http.Request, queries *db.Queries, pat
 	if pat.WorkspaceID.Valid {
 		wsID = uuidToString(pat.WorkspaceID)
 	}
-	entry := auth.CachedPAT{
-		UserID:      userID,
-		TokenID:     uuidToString(pat.ID),
-		TokenName:   pat.Name,
-		TokenPrefix: pat.TokenPrefix,
-		Scopes:      pat.Scopes,
-		WorkspaceID: wsID,
-	}
-
-	var expiresAt time.Time
-	if pat.ExpiresAt.Valid {
-		expiresAt = pat.ExpiresAt.Time
-	}
-	patCache.SetEntry(r.Context(), hash, entry, auth.TTLForExpiry(time.Now(), expiresAt))
-
-	// Cache miss = TTL expired (or first use after revoke / process restart).
-	// Refresh last_used_at; subsequent hits within the TTL window skip this write.
 	go queries.UpdatePersonalAccessTokenLastUsed(context.Background(), pat.ID)
 
 	return PATAuth{
 		UserID:      userID,
-		TokenID:     entry.TokenID,
+		TokenID:     uuidToString(pat.ID),
 		TokenName:   pat.Name,
 		TokenPrefix: pat.TokenPrefix,
 		Scopes:      pat.Scopes,
@@ -352,13 +308,13 @@ func resolvePAT(w http.ResponseWriter, r *http.Request, queries *db.Queries, pat
 // mat_ agent task tokens. Every authenticated request is stamped with
 // X-Actor-Source: mcp so downstream handlers always classify it as a machine
 // credential and deny human-only routes.
-func MCPAuth(queries *db.Queries, patCache *auth.PATCache) func(http.Handler) http.Handler {
-	return MCPAuthWithPublicURL(queries, patCache, "")
+func MCPAuth(queries *db.Queries) func(http.Handler) http.Handler {
+	return MCPAuthWithPublicURL(queries, "")
 }
 
 // MCPAuthWithPublicURL is like MCPAuth but uses publicAPIURL (when non-empty)
 // to emit RFC 9728 resource_metadata URLs in WWW-Authenticate challenge headers.
-func MCPAuthWithPublicURL(queries *db.Queries, patCache *auth.PATCache, publicAPIURL string) func(http.Handler) http.Handler {
+func MCPAuthWithPublicURL(queries *db.Queries, publicAPIURL string) func(http.Handler) http.Handler {
 	trimmedPublic := strings.TrimRight(strings.TrimSpace(publicAPIURL), "/")
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +355,7 @@ func MCPAuthWithPublicURL(queries *db.Queries, patCache *auth.PATCache, publicAP
 				patAuth = resolved
 			case strings.HasPrefix(tokenString, "mul_"):
 				w.Header().Set("WWW-Authenticate", wwwChallenge("invalid_token"))
-				resolved, resolvedOK := resolvePAT(w, r, queries, patCache, tokenString, "mcp_pat")
+				resolved, resolvedOK := resolvePAT(w, r, queries, tokenString, "mcp_pat")
 				if !resolvedOK {
 					return
 				}

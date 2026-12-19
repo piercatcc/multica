@@ -142,10 +142,8 @@ func TestMembershipRemovalAcrossHubsAndScopes(t *testing.T) {
 	revoked.Store(true)
 	local.DisconnectMember(testWorkspaceID, testUserID, "member-id")
 	removed := `{"type":"member:removed","payload":{"workspace_id":"test-workspace","user_id":"test-user"}}`
-	// Exercise the exact common receiver used by legacy, sharded and mirrored
-	// relays, including duplicate processing on another node.
 	for i := 0; i < 2; i++ {
-		deliverEnvelope(remote, nil, nil, envelope{Scope: ScopeWorkspace, ScopeID: testWorkspaceID, PayloadJSON: removed, EventID: "removal"})
+		remote.queueMemberRemoval(testWorkspaceID, []byte(removed), "removal")
 	}
 	for _, conn := range []*websocket.Conn{oldLocal, oldRemote, secondRemote} {
 		wantMembershipClosed(t, conn)
@@ -166,13 +164,7 @@ func TestMembershipRemovalAcrossHubsAndScopes(t *testing.T) {
 	wantMembershipFrame(t, otherWS, "issue:updated")
 }
 
-type failedMembershipPublisher struct{}
-
-func (failedMembershipPublisher) PublishWithID(string, string, string, []byte, string) error {
-	return errors.New("relay unavailable")
-}
-
-func TestMembershipRelayFailureAndLookupError(t *testing.T) {
+func TestMembershipRevocationAndLookupError(t *testing.T) {
 	for _, lookupError := range []bool{false, true} {
 		t.Run(map[bool]string{false: "revoked", true: "database unavailable"}[lookupError], func(t *testing.T) {
 			var failed atomic.Bool
@@ -188,9 +180,7 @@ func TestMembershipRelayFailureAndLookupError(t *testing.T) {
 			hub := NewHub()
 			conn := membershipConn(t, membershipServer(t, hub, mc), testUserID, testWorkspaceID)
 			failed.Store(true)
-			// The remote node processes a new local event while the removal
-			// signal is missing and Redis publication also fails.
-			NewDualWriteBroadcaster(hub, failedMembershipPublisher{}).BroadcastToWorkspace(testWorkspaceID, []byte(`{"type":"issue:updated"}`))
+			hub.BroadcastToWorkspace(testWorkspaceID, []byte(`{"type":"issue:updated"}`))
 			wantMembershipClosed(t, conn)
 		})
 	}
@@ -201,7 +191,7 @@ func TestMembershipRemovalReplayAfterRejoin(t *testing.T) {
 	mc := &mockMembershipChecker{}
 	conn := membershipConn(t, membershipServer(t, hub, mc), testUserID, testWorkspaceID)
 	removed := `{"type":"member:removed","payload":{"workspace_id":"test-workspace","user_id":"test-user"}}`
-	deliverEnvelope(hub, nil, nil, envelope{Scope: ScopeWorkspace, ScopeID: testWorkspaceID, PayloadJSON: removed})
+	hub.BroadcastToWorkspace(testWorkspaceID, []byte(removed))
 	waitFor(t, "stale removal to be checked", func() bool { return hub.memberRemovalPending.Load() == 0 })
 	hub.BroadcastToWorkspace(testWorkspaceID, []byte(`{"type":"issue:updated"}`))
 	// Neither a hard close nor a stale frontend removal notification is valid
@@ -214,10 +204,7 @@ func TestMembershipReplayCannotRestoreRevokedAccess(t *testing.T) {
 	mc := &changingMembership{}
 	conn := membershipConn(t, membershipServer(t, hub, mc), testUserID, testWorkspaceID)
 	mc.revoked.Store(true)
-	deliverEnvelope(hub, nil, nil, envelope{
-		Scope: ScopeWorkspace, ScopeID: testWorkspaceID,
-		PayloadJSON: `{"type":"comment:created","payload":{"body":"retained-content"}}`,
-	})
+	hub.BroadcastToWorkspace(testWorkspaceID, []byte(`{"type":"comment:created","payload":{"body":"retained-content"}}`))
 	wantMembershipClosed(t, conn)
 }
 

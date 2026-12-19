@@ -16,7 +16,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
@@ -62,7 +61,7 @@ func TestPublicMCPOAuth21AndResourcesEndToEnd(t *testing.T) {
 
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.test")
 	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 
 	signTestJWT := func(uid, email string) string {
 		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
@@ -438,7 +437,7 @@ func TestPublicMCPAuditLogsEndToEnd(t *testing.T) {
 
 	t.Setenv("MULTICA_PUBLIC_URL", "https://api.example.test")
 	t.Setenv("MULTICA_APP_URL", "https://app.example.test")
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 
 	signJWT := func(uid, email string) string {
 		tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{

@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -307,9 +306,6 @@ func (h *Handler) avatarObjectLoadsUnauthenticated(rawURL string) bool {
 	if _, ok := h.Storage.(*storage.LocalStorage); ok {
 		return false
 	}
-	// Otherwise: a public CDN domain with no per-request CloudFront signing.
-	// In signed-CloudFront mode the same domain serves private content and the
-	// unsigned URL is a 403, so that shape resolves through the endpoint too.
 	return h.storageURLIsPubliclyReadable(rawURL)
 }
 
@@ -327,11 +323,6 @@ func (h *Handler) absolutizeAvatarPath(relPath string) string {
 }
 
 // ServeAvatar — GET /api/avatars/{sig}/*
-//
-// Unauthenticated by design (the signature is the credential) — see the file
-// header. Resolution reuses resolveAttachmentDownloadMode so an avatar and an
-// attachment obey the same ATTACHMENT_DOWNLOAD_MODE policy on a given
-// deployment; there is one storage backend and one right way to read from it.
 func (h *Handler) ServeAvatar(w http.ResponseWriter, r *http.Request) {
 	if h.Storage == nil {
 		http.NotFound(w, r)
@@ -357,39 +348,9 @@ func (h *Handler) ServeAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	objectURL := h.Storage.ObjectURL(key)
 	h.setAttachmentPreviewSecurityHeaders(w)
 
-	switch h.resolveAttachmentDownloadMode(objectURL) {
-	case attachmentDownloadModeCloudFront:
-		if h.CFSigner == nil {
-			writeError(w, http.StatusInternalServerError, "cloudfront avatar downloads are not configured")
-			return
-		}
-		setAvatarCacheControl(w, h.avatarRedirectMaxAge())
-		http.Redirect(w, r, h.CFSigner.SignedURL(objectURL, time.Now().Add(h.attachmentDownloadURLTTL())), http.StatusFound)
-	case attachmentDownloadModePresign:
-		presigner, ok := h.Storage.(storage.DownloadPresigner)
-		if !ok {
-			writeError(w, http.StatusInternalServerError, "avatar storage does not support presigned downloads")
-			return
-		}
-		// Empty disposition inherits the object's stored Content-Disposition
-		// (inline for images), which is what keeps the redirect renderable in
-		// an <img> instead of triggering a download.
-		signedURL, err := presigner.PresignGetWithContentDisposition(r.Context(), key, h.attachmentDownloadURLTTL(), "")
-		if err != nil {
-			slog.Error("failed to presign avatar", "key", key, "error", err)
-			writeError(w, http.StatusBadGateway, "failed to create avatar URL")
-			return
-		}
-		setAvatarCacheControl(w, h.avatarRedirectMaxAge())
-		http.Redirect(w, r, signedURL, http.StatusFound)
-	case attachmentDownloadModeProxy:
-		h.proxyAvatar(w, r, key, contentType)
-	default:
-		writeError(w, http.StatusInternalServerError, "invalid attachment download mode")
-	}
+	h.proxyAvatar(w, r, key, contentType)
 }
 
 // proxyAvatar streams the object through the API for backends that cannot be
@@ -413,24 +374,6 @@ func (h *Handler) proxyAvatar(w http.ResponseWriter, r *http.Request, key, conte
 	if _, err := io.Copy(w, reader); err != nil {
 		slog.Warn("avatar stream interrupted", "key", key, "error", err)
 	}
-}
-
-// avatarRedirectMaxAge is how long a client may reuse the 302, clamped to half
-// the signed URL's own lifetime. ATTACHMENT_DOWNLOAD_URL_TTL accepts any
-// positive duration, so a fixed 60s would let a browser or proxy keep replaying
-// a redirect to an already-expired storage URL on a deployment that configures
-// a shorter TTL. Returns 0 (no caching at all) when the TTL is too short for
-// any margin to be safe.
-func (h *Handler) avatarRedirectMaxAge() int {
-	ttlSeconds := int(h.attachmentDownloadURLTTL() / time.Second)
-	maxAge := ttlSeconds / 2
-	if maxAge > avatarRedirectMaxAgeCap {
-		return avatarRedirectMaxAgeCap
-	}
-	if maxAge < 0 {
-		return 0
-	}
-	return maxAge
 }
 
 // setAvatarCacheControl marks the response private: the URL is unguessable

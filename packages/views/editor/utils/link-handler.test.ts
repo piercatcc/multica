@@ -290,20 +290,20 @@ describe("parseWorkspaceEntityLink", () => {
 
 describe("existing reserved-slug workspaces", () => {
   it("keeps known reserved workspace links internal, including route-name slugs", () => {
-    const client = withWorkspaces(["dingtalk", "issues"]);
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN)).toBe(
-      "/dingtalk/issues/MUL-123",
+    const client = withWorkspaces(["lark", "issues"]);
+    expect(toInternalAppPath(`${APP_ORIGIN}/lark/issues/MUL-123`, APP_ORIGIN)).toBe(
+      "/lark/issues/MUL-123",
     );
     expect(
-      parseWorkspaceEntityLink(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN),
-    ).toEqual({ kind: "issue", id: "MUL-123", slug: "dingtalk" });
-    openLink(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, "acme", APP_ORIGIN);
+      parseWorkspaceEntityLink(`${APP_ORIGIN}/lark/issues/MUL-123`, APP_ORIGIN),
+    ).toEqual({ kind: "issue", id: "MUL-123", slug: "lark" });
+    openLink(`${APP_ORIGIN}/lark/issues/MUL-123`, "acme", APP_ORIGIN);
     openLink("/issues/issues/MUL-123", "acme", APP_ORIGIN);
-    expect(navigatedPaths()).toEqual(["/dingtalk/issues/MUL-123", "/issues/issues/MUL-123"]);
+    expect(navigatedPaths()).toEqual(["/lark/issues/MUL-123", "/issues/issues/MUL-123"]);
     expect(openSpy).not.toHaveBeenCalled();
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/bind`, APP_ORIGIN)).toBeNull();
+    expect(toInternalAppPath(`${APP_ORIGIN}/lark/bind`, APP_ORIGIN)).toBeNull();
     client.clear();
-    expect(toInternalAppPath(`${APP_ORIGIN}/dingtalk/issues/MUL-123`, APP_ORIGIN)).toBeNull();
+    expect(toInternalAppPath(`${APP_ORIGIN}/lark/issues/MUL-123`, APP_ORIGIN)).toBeNull();
   });
 
   it("still scopes legacy unscoped links whose route is not a reserved slug", () => {

@@ -6,7 +6,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/storage"
@@ -15,11 +14,9 @@ import (
 
 func TestGetConfigReportsCdnSignedMode(t *testing.T) {
 	origStorage := testHandler.Storage
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = &mockStorage{}
 	defer func() {
 		testHandler.Storage = origStorage
-		testHandler.CFSigner = origSigner
 	}()
 
 	fetch := func() AppConfig {
@@ -37,24 +34,12 @@ func TestGetConfigReportsCdnSignedMode(t *testing.T) {
 		return cfg
 	}
 
-	testHandler.CFSigner = nil
 	if cfg := fetch(); cfg.CdnSigned {
 		t.Fatalf("cdn_signed: want false without a CloudFront signer, got true")
 	}
 
-	// With signing enabled the same cdn_domain serves private content via
-	// signed URLs only — clients must be told raw storage URLs won't load.
-	testHandler.CFSigner = &auth.CloudFrontSigner{}
-	cfg := fetch()
-	if !cfg.CdnSigned {
-		t.Fatalf("cdn_signed: want true with a CloudFront signer, got false")
-	}
-	if cfg.CdnDomain != "cdn.example.com" {
-		t.Fatalf("cdn_domain: want cdn.example.com alongside cdn_signed, got %q", cfg.CdnDomain)
-	}
 	t.Setenv("LOCAL_UPLOAD_DIR", t.TempDir())
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "https://local.example.test")
-	testHandler.CFSigner = nil
 	testHandler.Storage = storage.NewLocalStorageFromEnv()
 	if cfg := fetch(); !cfg.CdnSigned || cfg.CdnDomain != "local.example.test" {
 		t.Fatalf("local storage must declare private downloads even with a base URL: %+v", cfg)

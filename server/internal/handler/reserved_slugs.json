@@ -310,20 +310,10 @@
       ]
     },
     {
-      "label": "DingTalk account-bind route",
-      "description": "`/dingtalk/bind` is a global pre-workspace route where a member links their DingTalk identity. Reserve the prefix so a workspace slug cannot shadow it.",
+      "label": "Lark account binding",
+      "description": "The global `/lark/bind` route links a Lark identity before workspace navigation.",
       "slugs": [
-        "dingtalk"
-      ]
-    },
-    {
-      "label": "Chat channel account-bind routes",
-      "description": "`/lark/bind`, `/slack/bind`, `/telegram/bind`, and `/wecom/bind` are global pre-workspace routes where a member links their chat identity, the same as `/dingtalk/bind`. Reserve the prefixes so a workspace slug cannot shadow them.",
-      "slugs": [
-        "lark",
-        "slack",
-        "telegram",
-        "wecom"
+        "lark"
       ]
     },
     {

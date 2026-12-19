@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -77,7 +76,7 @@ func TestDuplicateOriginalsResolveInOneReadPerPage(t *testing.T) {
 	}
 	spy := &issueRefSpy{inner: testPool}
 	h := New(db.New(spy), testPool, testHandler.Hub, testHandler.Bus,
-		nil, nil, analytics.NoopClient{}, Config{})
+		nil, Config{})
 
 	project := dbfx.Project(t, "dup-originals-page")
 	inProject := func(cols testutil.Cols) testutil.Cols {

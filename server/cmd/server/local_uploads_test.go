@@ -10,14 +10,12 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	"github.com/multica-ai/multica/server/internal/testutil"
 )
 
 func TestLocalUploadEntryIsDisabled(t *testing.T) {
-	t.Setenv("S3_BUCKET", "")
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	dir := t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", dir)
@@ -31,7 +29,7 @@ func TestLocalUploadEntryIsDisabled(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
+	router := NewRouter(testPool, realtime.NewHub(), events.New())
 	for _, path := range []string{
 		"/uploads",
 		"/uploads/",
@@ -58,7 +56,6 @@ func TestLocalUploadEntryIsDisabled(t *testing.T) {
 
 func TestLocalAttachmentAPIStillRequiresMembership(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://app.example.test")
-	t.Setenv("S3_BUCKET", "")
 	t.Setenv("LOCAL_UPLOAD_BASE_URL", "")
 	dir := t.TempDir()
 	t.Setenv("LOCAL_UPLOAD_DIR", dir)
@@ -83,7 +80,7 @@ func TestLocalAttachmentAPIStillRequiresMembership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	router := NewRouter(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
+	router := NewRouter(testPool, realtime.NewHub(), events.New())
 	for _, tc := range []struct {
 		name  string
 		token string

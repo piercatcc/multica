@@ -75,7 +75,7 @@ function responseFor(path: string): unknown {
       return [];
     case "/api/chat/pending-tasks/has-any": return { has_pending: false };
   }
-  if (new RegExp(`^/api/workspaces/${wsId}/(lark|slack|dingtalk|wecom|telegram)/installations$`).test(path)) {
+  if (new RegExp(`^/api/workspaces/${wsId}/lark/installations$`).test(path)) {
     return { installations: [], configured: false };
   }
   const issue = /^\/api\/issues\/PERF-(\d+)$/.exec(path);

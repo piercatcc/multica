@@ -119,7 +119,6 @@ func (h *Handler) GetConfig(w http.ResponseWriter, r *http.Request) {
 		config.CdnDomain = h.Storage.CdnDomain()
 	}
 	config.AttachmentPublicURL = h.cfg.PublicURL
-	config.CdnSigned = h.CFSigner != nil
 	if _, local := h.Storage.(*storage.LocalStorage); local {
 		config.CdnSigned = true
 	}

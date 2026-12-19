@@ -237,10 +237,6 @@ type RuntimeLocalSkillImportRequest struct {
 	RunStartedAt     *time.Time                     `json:"-"`
 }
 
-// InMemoryLocalSkillListStore is the single-node implementation — good enough
-// for local dev and the in-process test suite. Production (multi-node) must
-// use RedisLocalSkillListStore so every API node agrees on the same pending
-// set.
 type InMemoryLocalSkillListStore struct {
 	mu       sync.Mutex
 	requests map[string]*RuntimeLocalSkillListRequest

@@ -23,14 +23,6 @@ import (
 // daemon pops it on the next heartbeat, executes locally, and reports the
 // result back.
 //
-// The store is the cross-cutting state for that flow. It MUST stay coherent
-// across API replicas — POST, heartbeat and poll can each land on a different
-// node, and they all need to see the same request lifecycle. The single-node
-// in-memory implementation is fine for self-hosted dev; multi-node deploys
-// (Multica Cloud) MUST use the Redis-backed implementation, otherwise the
-// pending request is invisible to whichever replica receives the next call
-// and the picker shows "No models available" (regression: see issue
-// review on multica-ai/multica#2009).
 
 // ModelListStatus represents the lifecycle of a model list request.
 type ModelListStatus string
@@ -158,17 +150,13 @@ const (
 	// `running` until retention sweeps it.
 	modelListRunningTimeout = 60 * time.Second
 	// modelListStoreRetention bounds how long any stored request lives in
-	// the backing store. The Redis backend uses it as a TTL; the in-memory
+	// the backing store. The in-memory
 	// backend GCs on Create. The window is deliberately wider than the
 	// running/pending timeouts so terminal records are still readable when
 	// the UI's last poll arrives.
 	modelListStoreRetention = 2 * time.Minute
 )
 
-// ModelListStore is the contract every backend (in-memory single-node,
-// Redis multi-node) must satisfy. Methods take a context so the Redis
-// implementation can honour the heartbeat-side timeout that gates a
-// slow shared store from stalling the rest of the heartbeat.
 type ModelListStore interface {
 	Create(ctx context.Context, runtimeID string) (*ModelListRequest, error)
 	Get(ctx context.Context, id string) (*ModelListRequest, error)

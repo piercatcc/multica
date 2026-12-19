@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/redis/go-redis/v9"
-
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/middleware"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -38,11 +36,10 @@ func apiRateLimitConfigFromEnv(trustedProxies []*net.IPNet) middleware.APIRateLi
 
 func newAPIRateLimiter(
 	cfg middleware.APIRateLimitConfig,
-	rdb redis.UniversalClient,
 	queries *db.Queries,
 	metrics *obsmetrics.BusinessMetrics,
 ) *middleware.APIRateLimiter {
-	deps := middleware.APIRateLimitDeps{Redis: rdb, Queries: queries}
+	deps := middleware.APIRateLimitDeps{Queries: queries}
 	if metrics != nil {
 		deps.Metrics = metrics
 	}

@@ -21,11 +21,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentsecret"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attribution"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/logger"
-	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/runtimeapps"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -1728,13 +1725,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Probe workspace agent count BEFORE the insert so the funnel has a
-	// clean "first agent ever in this workspace" signal — Step 4 of
-	// onboarding always lands in this branch. A non-fatal read: if the
-	// list fails we fall through with isFirstAgent=false rather than
-	// blocking creation, since the primary DB operation is the insert.
-	existingAvatars, listErr := h.Queries.ListActiveAgentAvatars(r.Context(), wsUUID)
-	isFirstAgent := listErr == nil && len(existingAvatars) == 0
+	existingAvatars, _ := h.Queries.ListActiveAgentAvatars(r.Context(), wsUUID)
 
 	// A create has no prior token to restore, so if the caller submitted the
 	// public mask sentinel as gateway.token (e.g. replayed a masked GET body)
@@ -1918,15 +1909,7 @@ func (h *Handler) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	actorType, actorID := h.resolveActor(r, ownerID, workspaceID)
 	h.publish(protocol.EventAgentCreated, workspaceID, actorType, actorID, map[string]any{"agent": broadcastAgentResponse(resp)})
 
-	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.AgentCreated(
-		ownerID,
-		workspaceID,
-		uuidToString(created.ID),
-		runtime.Provider,
-		runtime.RuntimeMode,
-		req.Template,
-		isFirstAgent,
-	))
+	h.Metrics.RecordAgentCreated(runtime.RuntimeMode, "manual")
 
 	redactAgentResponseForActor(&resp, r, actorType)
 	if !h.connectedAppsEnabled(r.Context()) {
@@ -3180,13 +3163,10 @@ func (h *Handler) ListAgentTasks(w http.ResponseWriter, r *http.Request) {
 	// it reads the replica when one is configured; the access checks above and
 	// the redaction below still read primary. A lagging replica can show a run's
 	// previous state until the next task event refetches it.
-	tasks, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessAgentTasks, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.AgentTaskQueue, error) {
-			return q.ListAgentTasks(ctx, db.ListAgentTasksParams{
-				AgentID: agent.ID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
-				PageLimit: int32(limit + 1),
-			})
-		})
+	tasks, err := h.Queries.ListAgentTasks(r.Context(), db.ListAgentTasksParams{
+		AgentID: agent.ID, BeforeCreatedAt: beforeCreatedAt, BeforeID: beforeID,
+		PageLimit: int32(limit + 1),
+	})
 	if err != nil {
 		if writeQueryCancellation(w, r, err) {
 			return
@@ -3422,17 +3402,14 @@ func (h *Handler) ListWorkspaceWorkingAgents(w http.ResponseWriter, r *http.Requ
 	// lifecycle events, so it reads the replica when one is configured. Agent
 	// access and hidden projects are still resolved on primary below. A lagging
 	// replica can show the previous membership until the next task event.
-	rows, err := dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessWorkingAgents, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListWorkspaceWorkingAgentsRow, error) {
-			return q.ListWorkspaceWorkingAgents(ctx, db.ListWorkspaceWorkingAgentsParams{
-				WorkspaceID:   parseUUID(workspaceID),
-				WorkType:      workType,
-				MineRelation:  mineRelation,
-				MemberID:      memberID,
-				ParentIssueID: parentIssueID,
-				ProjectID:     projectID,
-			})
-		})
+	rows, err := h.Queries.ListWorkspaceWorkingAgents(r.Context(), db.ListWorkspaceWorkingAgentsParams{
+		WorkspaceID:   parseUUID(workspaceID),
+		WorkType:      workType,
+		MineRelation:  mineRelation,
+		MemberID:      memberID,
+		ParentIssueID: parentIssueID,
+		ProjectID:     projectID,
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list workspace working agents")
 		return

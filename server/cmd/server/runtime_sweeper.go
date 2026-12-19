@@ -9,9 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
-	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/issuestatus"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -146,19 +144,12 @@ func runPeriodicSweep(ctx context.Context, interval time.Duration, sweep func())
 // last_seen_at exceeds the stale threshold, and fails orphaned tasks.
 // This handles cases where the daemon crashes, is killed without calling
 // the deregister endpoint, or leaves tasks in a non-terminal state.
-//
-// liveness is consulted before flipping any candidate to offline: when the
-// LivenessStore is available and reports the runtime as alive, we skip the
-// row even though its DB last_seen_at is old (Redis is the authority on the
-// hot heartbeat path; the DB is allowed to lag up to runtimeHeartbeatDBFlushInterval).
-// When liveness is unavailable or errors, we fall back to trusting the DB
-// stale window — that is the original behavior.
-func runRuntimeSweeper(ctx context.Context, queries *db.Queries, liveness handler.LivenessStore, taskSvc *service.TaskService, bus *events.Bus, reconnectGrace time.Duration) {
+func runRuntimeSweeper(ctx context.Context, queries *db.Queries, taskSvc *service.TaskService, bus *events.Bus, reconnectGrace time.Duration) {
 	runPeriodicSweep(ctx, sweepInterval, func() {
 		// These stages retain their existing cadence and ordering. Runtime GC runs
 		// in an independent hourly loop; delegated-failure recovery runs as the
 		// delegated_failure_recovery scheduler job.
-		sweepStaleRuntimes(ctx, queries, liveness, taskSvc, bus)
+		sweepStaleRuntimes(ctx, queries, taskSvc, bus)
 		sweepOfflineRuntimeTasks(ctx, queries, taskSvc, reconnectGrace)
 		sweepExpiredRuntimeReconnectRetries(ctx, queries, taskSvc, reconnectGrace)
 		sweepStaleTasks(ctx, queries, taskSvc, bus, reconnectGrace)
@@ -209,7 +200,7 @@ func sweepPendingDelegatedFailureRecoveries(ctx context.Context, taskSvc *servic
 // sweepStaleRuntimes marks runtimes offline if they haven't heartbeated. Task
 // termination is a separate every-tick stage so reconnect grace is measured
 // independently of the one tick where the runtime first flips offline.
-func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handler.LivenessStore, taskSvc *service.TaskService, bus *events.Bus) (stats runtimeSweepStageStats) {
+func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, taskSvc *service.TaskService, bus *events.Bus) (stats runtimeSweepStageStats) {
 	startedAt := time.Now()
 	defer func() {
 		observeRuntimeSweepStage(taskServiceMetrics(taskSvc), obsmetrics.RuntimeSweepStageLiveness, startedAt, stats)
@@ -225,9 +216,9 @@ func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handl
 		return
 	}
 
-	toOffline := filterStaleRuntimesByLiveness(ctx, candidates, liveness)
-	if len(toOffline) == 0 {
-		return
+	toOffline := make([]pgtype.UUID, len(candidates))
+	for i, row := range candidates {
+		toOffline[i] = row.ID
 	}
 
 	staleRows, err := queries.MarkRuntimesOfflineByIDs(ctx, db.MarkRuntimesOfflineByIDsParams{
@@ -244,15 +235,9 @@ func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handl
 		// SELECT and the UPDATE. Nothing to broadcast.
 		return
 	}
-	if taskSvc != nil && taskSvc.Analytics != nil {
+	if taskSvc != nil && taskSvc.Metrics != nil {
 		for _, row := range staleRows {
-			obsmetrics.RecordEvent(taskSvc.Analytics, taskSvc.Metrics, analytics.RuntimeOffline(
-				util.UUIDToString(row.OwnerID),
-				util.UUIDToString(row.WorkspaceID),
-				util.UUIDToString(row.ID),
-				row.DaemonID.String,
-				row.Provider,
-			))
+			taskSvc.Metrics.RecordRuntimeOffline("local", row.Provider)
 		}
 	}
 
@@ -261,15 +246,6 @@ func sweepStaleRuntimes(ctx context.Context, queries *db.Queries, liveness handl
 	for _, row := range staleRows {
 		wsID := util.UUIDToString(row.WorkspaceID)
 		workspaces[wsID] = true
-	}
-
-	// Drop liveness records for confirmed-offline runtimes so a future
-	// MGET sweep doesn't see a stray key keep them "alive". TTLs would
-	// reap these eventually, but explicit cleanup is cheap and clearer.
-	if liveness.Available() {
-		for _, row := range staleRows {
-			liveness.Forget(ctx, util.UUIDToString(row.ID))
-		}
 	}
 
 	slog.Info("runtime sweeper: marked stale runtimes offline", "count", len(staleRows), "workspaces", len(workspaces))
@@ -343,40 +319,6 @@ func sweepExpiredRuntimeReconnectRetries(ctx context.Context, queries *db.Querie
 	slog.Info("runtime sweeper: expired reconnect retries", "count", len(failedTasks))
 	taskSvc.HandleFailedTasks(ctx, failedTasks)
 	return
-}
-
-// filterStaleRuntimesByLiveness narrows a SELECT-of-stale-candidates down to
-// the set that should actually be flipped offline. When liveness is available
-// and reports a candidate as alive, we skip it (DB is just lagging). When the
-// store is unavailable or errors, we trust the DB stale window — i.e. every
-// candidate flips, matching the legacy MarkStaleRuntimesOffline behavior.
-func filterStaleRuntimesByLiveness(ctx context.Context, candidates []db.SelectStaleOnlineRuntimesRow, liveness handler.LivenessStore) []pgtype.UUID {
-	ids := make([]pgtype.UUID, 0, len(candidates))
-	if !liveness.Available() {
-		for _, c := range candidates {
-			ids = append(ids, c.ID)
-		}
-		return ids
-	}
-	idStrs := make([]string, len(candidates))
-	for i, c := range candidates {
-		idStrs[i] = util.UUIDToString(c.ID)
-	}
-	alive, ok := liveness.IsAliveBatch(ctx, idStrs)
-	if !ok {
-		// Store hiccup: degrade to DB-only behavior for this tick.
-		for _, c := range candidates {
-			ids = append(ids, c.ID)
-		}
-		return ids
-	}
-	for i, c := range candidates {
-		if alive[idStrs[i]] {
-			continue
-		}
-		ids = append(ids, c.ID)
-	}
-	return ids
 }
 
 // gcRuntimes deletes old offline runtimes without relying on the legacy

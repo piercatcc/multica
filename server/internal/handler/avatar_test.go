@@ -4,10 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -21,15 +19,11 @@ func withAvatarStorage(t *testing.T, store storage.Storage, publicURL string) {
 	t.Helper()
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
 	testHandler.cfg.PublicURL = publicURL
-	testHandler.cfg.AttachmentDownloadMode = "auto"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 }
 
@@ -64,19 +58,6 @@ func TestResolveAvatarURL_PublicCdnUnchanged(t *testing.T) {
 	raw := "https://cdn.example.com/" + testAvatarKey
 	if got := testHandler.resolveAvatarURL(raw); got != raw {
 		t.Fatalf("resolveAvatarURL = %q, want unchanged %q", got, raw)
-	}
-}
-
-// TestResolveAvatarURL_CloudFrontSignedRewrites covers the other private
-// shape: a CDN domain IS configured, but it serves private content through
-// per-request signed URLs, so the unsigned stored URL is a 403.
-func TestResolveAvatarURL_CloudFrontSignedRewrites(t *testing.T) {
-	withAvatarStorage(t, &mockStorage{}, "")
-	testHandler.CFSigner = testCloudFrontSigner(t)
-
-	raw := "https://cdn.example.com/" + testAvatarKey
-	if got := testHandler.resolveAvatarURL(raw); !strings.HasPrefix(got, avatarURLPathPrefix) {
-		t.Fatalf("resolveAvatarURL = %q, want the signed avatar endpoint", got)
 	}
 }
 
@@ -297,29 +278,6 @@ func seedAvatarObject(t *testing.T, opts avatarObjectOpts) string {
 	return key
 }
 
-// TestServeAvatar_PresignRedirects — the private-bucket read path: a valid
-// signature yields a 302 to a freshly presigned storage URL with no forced
-// download disposition, so it renders inside an <img>.
-func TestServeAvatar_PresignRedirects(t *testing.T) {
-	withAvatarStorage(t, &mockStorageNoCdn{}, "")
-	key := seedAvatarObject(t, avatarObjectOpts{})
-
-	w := serveAvatarRequest(t, signAvatarKey(key), key)
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302; body=%s", w.Code, w.Body.String())
-	}
-	loc, err := url.Parse(w.Header().Get("Location"))
-	if err != nil {
-		t.Fatalf("parse Location: %v", err)
-	}
-	if loc.Query().Get("X-Amz-Signature") == "" {
-		t.Fatalf("Location = %q, want a presigned storage URL", loc.String())
-	}
-	if got := loc.Query().Get("response-content-disposition"); got != "" {
-		t.Fatalf("response-content-disposition = %q, want inline-loadable URL", got)
-	}
-}
-
 // TestServeAvatar_RejectsForgedSignature — the signature is the credential;
 // without it the endpoint must not reach storage at all.
 func TestServeAvatar_RejectsForgedSignature(t *testing.T) {
@@ -350,7 +308,6 @@ func TestServeAvatar_RejectsNonImageKey(t *testing.T) {
 func TestServeAvatar_ProxiesPrivateHostBody(t *testing.T) {
 	store := &mockStorage{}
 	withAvatarStorage(t, store, "")
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
 	key := seedAvatarObject(t, avatarObjectOpts{})
 	store.put(key, []byte("PNGBYTES"))
 
@@ -429,11 +386,13 @@ func TestServeAvatar_RejectsWorkspaceKeyWithoutAttachmentRow(t *testing.T) {
 // writes to users/<id>/ and creates no attachment row. That namespace never
 // holds issue/comment/chat content, so it stays serveable.
 func TestServeAvatar_AllowsUserNamespaceUpload(t *testing.T) {
-	withAvatarStorage(t, &mockStorageNoCdn{}, "")
+	store := &mockStorageNoCdn{}
+	withAvatarStorage(t, store, "")
 	key := "users/" + testUserID + "/" + uuid.NewString() + ".png"
 
-	if w := serveAvatarRequest(t, signAvatarKey(key), key); w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302 for a standalone user upload", w.Code)
+	store.put(key, []byte("avatar"))
+	if w := serveAvatarRequest(t, signAvatarKey(key), key); w.Code != http.StatusOK || w.Body.String() != "avatar" {
+		t.Fatalf("status = %d, want 200 with image body for a standalone user upload", w.Code)
 	}
 }
 
@@ -531,51 +490,6 @@ func TestAcceptAvatarURL_PassesThroughForeignValues(t *testing.T) {
 	}
 }
 
-// TestAvatarRedirectMaxAge_StaysBelowSignatureTTL — ATTACHMENT_DOWNLOAD_URL_TTL
-// takes any positive duration. A fixed 60s cache would let a browser replay a
-// redirect to an already-expired storage URL on a short-TTL deployment.
-func TestAvatarRedirectMaxAge_StaysBelowSignatureTTL(t *testing.T) {
-	origCfg := testHandler.cfg
-	t.Cleanup(func() { testHandler.cfg = origCfg })
-
-	for _, tc := range []struct {
-		ttl  time.Duration
-		want int
-	}{
-		{0, avatarRedirectMaxAgeCap}, // unset -> 30m default
-		{30 * time.Minute, avatarRedirectMaxAgeCap},
-		{2 * time.Minute, avatarRedirectMaxAgeCap},
-		{30 * time.Second, 15},
-		{10 * time.Second, 5},
-		{time.Second, 0},
-	} {
-		testHandler.cfg.AttachmentDownloadURLTTL = tc.ttl
-		got := testHandler.avatarRedirectMaxAge()
-		if got != tc.want {
-			t.Errorf("ttl %s: avatarRedirectMaxAge = %d, want %d", tc.ttl, got, tc.want)
-		}
-		if ttl := int(testHandler.attachmentDownloadURLTTL() / time.Second); got >= ttl {
-			t.Errorf("ttl %s: cache max-age %d is not strictly below the signature lifetime %d", tc.ttl, got, ttl)
-		}
-	}
-}
-
-// TestServeAvatar_ShortTTLDisablesRedirectCaching — the header the clamp
-// actually produces at the low end.
-func TestServeAvatar_ShortTTLDisablesRedirectCaching(t *testing.T) {
-	withAvatarStorage(t, &mockStorageNoCdn{}, "")
-	testHandler.cfg.AttachmentDownloadURLTTL = time.Second
-	key := seedAvatarObject(t, avatarObjectOpts{})
-
-	w := serveAvatarRequest(t, signAvatarKey(key), key)
-	if w.Code != http.StatusFound {
-		t.Fatalf("status = %d, want 302", w.Code)
-	}
-	if got := w.Header().Get("Cache-Control"); got != "no-store" {
-		t.Fatalf("Cache-Control = %q, want no-store", got)
-	}
-}
-
 // TestServeAvatar_RejectsChannelMediaKey — channel ingest writes under
 // `workspaces/<ws>/lark/…` with no attachment row. Those are inbound chat
 // media, not avatars, so the namespace rule must fail closed on them rather
@@ -596,14 +510,16 @@ func TestServeAvatar_RejectsChannelMediaKey(t *testing.T) {
 // else would break the documented "an explicit avatar_url is preserved"
 // contract for self-hosted deployments that host their own brand assets.
 func TestAvatarKeyIsPublishable_OperatorNamespace(t *testing.T) {
-	withAvatarStorage(t, &mockStorageNoCdn{}, "")
+	store := &mockStorageNoCdn{}
+	withAvatarStorage(t, store, "")
 
 	for _, key := range []string{"brand/logo.png", "avatars/agent.png"} {
 		if !testHandler.avatarKeyIsPublishable(context.Background(), key) {
 			t.Errorf("avatarKeyIsPublishable(%q) = false, want true", key)
 		}
-		if w := serveAvatarRequest(t, signAvatarKey(key), key); w.Code != http.StatusFound {
-			t.Errorf("serve %q: status = %d, want 302", key, w.Code)
+		store.put(key, []byte("avatar"))
+		if w := serveAvatarRequest(t, signAvatarKey(key), key); w.Code != http.StatusOK || w.Body.String() != "avatar" {
+			t.Errorf("serve %q: status = %d, want 200 with image body", key, w.Code)
 		}
 	}
 }

@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 )
@@ -14,7 +13,7 @@ import (
 // Check the route table directly. Authentication can return 401 for an
 // unknown workspace path before the router reaches a handler.
 func TestRemovedRoutes(t *testing.T) {
-	router := NewRouter(nil, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
+	router := NewRouter(nil, realtime.NewHub(), events.New())
 	localLogin := false
 	remaining := map[string]bool{"lark": false, "weixin": false}
 	err := chi.Walk(router.(chi.Routes), func(method, path string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {

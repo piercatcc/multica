@@ -317,20 +317,10 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "tokens",
   "cli",
 
-  // DingTalk account-bind route
-  // `/dingtalk/bind` is a global pre-workspace route where a member links their
-  // DingTalk identity. Reserve the prefix so a workspace slug cannot shadow it.
-  "dingtalk",
-
-  // Chat channel account-bind routes
-  // `/lark/bind`, `/slack/bind`, `/telegram/bind`, and `/wecom/bind` are global
-  // pre-workspace routes where a member links their chat identity, the same as
-  // `/dingtalk/bind`. Reserve the prefixes so a workspace slug cannot shadow
-  // them.
+  // Lark account binding
+  // The global `/lark/bind` route links a Lark identity before workspace
+  // navigation.
   "lark",
-  "slack",
-  "telegram",
-  "wecom",
 
   // Backend ops / observability
   // `/health`, `/readyz`, `/healthz`, and `/ws` exist on the backend host;

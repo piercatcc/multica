@@ -30,9 +30,9 @@ func TestAgentRuntimeLookupWSHotPathIsZeroRead(t *testing.T) {
 		"workspace_id": testWorkspaceID,
 		"device_info":  "lookup source runtime",
 	})
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
 	h := *testHandler
-	h.LivenessStore = fake
+	scheduler := &recordingHeartbeatScheduler{}
+	h.HeartbeatScheduler = scheduler
 	identity := daemonws.ClientIdentity{
 		WorkspaceID: testWorkspaceID,
 		RuntimeLeases: map[string]*daemonws.RuntimeLease{
@@ -83,9 +83,6 @@ func TestAgentRuntimeLookupWSHotPathIsZeroRead(t *testing.T) {
 		if got := after[key] - before[key]; got != 0 {
 			t.Errorf("%s delta = %v, want 0", key, got)
 		}
-	}
-	if got := fake.touchCount(); got != 1001 {
-		t.Errorf("liveness touches = %d, want 1001 (1,000 WS + 1 HTTP)", got)
 	}
 }
 

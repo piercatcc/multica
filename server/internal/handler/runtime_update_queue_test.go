@@ -15,8 +15,6 @@ import (
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
 
-// forEachUpdateStore runs fn against the in-memory store and, when
-// REDIS_TEST_URL is set, the Redis store.
 func forEachUpdateStore(t *testing.T, fn func(t *testing.T, store UpdateStore, age func(id string, by time.Duration))) {
 	t.Run("memory", func(t *testing.T) {
 		store := NewInMemoryUpdateStore()
@@ -24,18 +22,6 @@ func forEachUpdateStore(t *testing.T, fn func(t *testing.T, store UpdateStore, a
 			store.mu.Lock()
 			defer store.mu.Unlock()
 			store.requests[id].CreatedAt = store.requests[id].CreatedAt.Add(-by)
-		})
-	})
-	t.Run("redis", func(t *testing.T) {
-		rdb := newRedisTestClient(t)
-		store := NewRedisUpdateStore(rdb)
-		fn(t, store, func(id string, by time.Duration) {
-			req, err := store.Get(context.Background(), id)
-			if err != nil || req == nil {
-				t.Fatalf("get %s: %v", id, err)
-			}
-			req.CreatedAt = req.CreatedAt.Add(-by)
-			persistUpdateForTest(t, rdb, store, req)
 		})
 	})
 }
@@ -262,7 +248,7 @@ func TestQueuedUpdateThroughHandlers(t *testing.T) {
 	}
 
 	// The heartbeat offers it as deferrable to a daemon that can hold it.
-	ack, _, err := testHandler.processHeartbeat(ctx, rtA, protocol.DaemonHeartbeatRequestPayload{RuntimeID: rtA, SupportsQueuedUpdate: true}, nil)
+	ack, _, err := testHandler.processHeartbeat(ctx, rtA, protocol.DaemonHeartbeatRequestPayload{RuntimeID: rtA, SupportsQueuedUpdate: true})
 	if err != nil || ack.PendingUpdate == nil || ack.PendingUpdate.ID != created.ID || !ack.PendingUpdate.Deferrable {
 		t.Fatalf("heartbeat offer = %+v, %v", ack, err)
 	}

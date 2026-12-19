@@ -11,7 +11,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -136,7 +135,6 @@ func TestCancellableReadEndpoints(t *testing.T) {
 					h.Queries = db.New(fault)
 					// Reads routed through the selector, such as agent history,
 					// must reach the same faulted primary.
-					h.ReadSelector = dbreader.NewPrimaryOnly(h.Queries)
 					assertRequestCancellationStatus(t, func(w http.ResponseWriter, r *http.Request) { endpoint.call(&h, w, r) }, endpoint.request.WithContext(ctx), tc.status)
 					if tc.cancel && ctx.Err() != context.Canceled {
 						t.Fatal("request did not reach the named SQL cancellation")

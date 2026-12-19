@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"path"
 	"strconv"
@@ -42,17 +41,6 @@ var extContentTypes = map[string]string{
 	".wasm": "application/wasm",
 }
 
-const defaultAttachmentDownloadURLTTL = 30 * time.Minute
-
-type attachmentDownloadMode string
-
-const (
-	attachmentDownloadModeAuto       attachmentDownloadMode = "auto"
-	attachmentDownloadModeCloudFront attachmentDownloadMode = "cloudfront"
-	attachmentDownloadModePresign    attachmentDownloadMode = "presign"
-	attachmentDownloadModeProxy      attachmentDownloadMode = "proxy"
-)
-
 // Response types
 
 type AttachmentResponse struct {
@@ -83,14 +71,14 @@ type AttachmentResponse struct {
 	// buildMarkdownURL — preferring the storage URL when it is already a
 	// public, durable absolute URL (public CDN), and otherwise prefixing
 	// MULTICA_PUBLIC_URL onto the stable per-attachment endpoint that the
-	// server self-resigns / proxies on every request.
+	// server serves after checking access.
 	//
 	// Why a separate field from URL / DownloadURL:
 	//   - URL retains the storage URL for avatar/logo uploads. Bound local
 	//     attachments use the stable authenticated API URL so installed
 	//     clients enter their existing authenticated image-fetch path.
 	//   - DownloadURL is the URL the renderer uses for THIS response — it
-	//     can be a short-lived signed URL (CloudFront, S3 presign) and
+	//     can be a short-lived local capability URL and
 	//     therefore must NOT be persisted. It expires.
 	//   - MarkdownURL is contracted to be persistable: it never carries a
 	//     TTL. Private attachments require cookies or an authenticated byte
@@ -120,56 +108,7 @@ type AttachmentResponse struct {
 	ThumbnailURL string `json:"thumbnail_url,omitempty"`
 }
 
-// attachmentURLMode selects how DownloadURL is rendered on a response.
-//
-// MUL-5372 / GitHub #5999. A CloudFront-signed DownloadURL is ~800 chars, of
-// which ~630 are a Policy+Signature pair that is re-minted on every request
-// (the policy embeds now+TTL at second granularity). Emitting it for every
-// attachment of every list response is expensive three times over: raw payload,
-// a fresh RSA sign per attachment per request, and — because the bytes differ on
-// each read — it defeats any cache keyed on response content. Agents pay all
-// three and use none of it: they fetch files through the single-attachment
-// endpoint, which needs only the id.
-//
-// The mode is a caller capability declaration, never a server-side default
-// flip, so a client that does not know about it is served byte-identically to
-// before. See attachmentURLModeFromRequest.
-type attachmentURLMode int
-
-const (
-	// attachmentURLModeSigned pre-binds authorization into DownloadURL so the
-	// caller can hand it straight to a native resource load (browser <img>,
-	// Linking.openURL) that cannot attach an Authorization header. This is the
-	// default for every caller that does not opt out.
-	attachmentURLModeSigned attachmentURLMode = iota
-	// attachmentURLModeStable renders DownloadURL as the stable
-	// /api/attachments/{id}/download path. That endpoint re-signs and 302s on
-	// every hit, so the value stays correct forever and costs ~95 chars instead
-	// of ~800. Callers that pick this mode must be able to follow an
-	// authenticated redirect, or fetch a fresh signature from the
-	// single-attachment endpoint before handing a URL to a native loader.
-	attachmentURLModeStable
-)
-
-// ClientCapabilityStableAttachmentURLs is the X-Client-Capabilities token a
-// caller advertises to receive stable attachment paths instead of pre-signed
-// URLs in bulk responses. Reusing the existing capability header (rather than a
-// query parameter) keeps the declaration client-wide: it is a property of what
-// the caller can process, not of the resource being requested.
-const ClientCapabilityStableAttachmentURLs = "stable_attachment_urls"
-
-// attachmentURLModeFromRequest resolves the mode a request asked for. Absent or
-// unrecognized declarations resolve to attachmentURLModeSigned, which is what
-// makes this change safe to ship ahead of any client: the server default never
-// moves, callers migrate on their own release cadence.
-func attachmentURLModeFromRequest(r *http.Request) attachmentURLMode {
-	if r != nil && requestHasClientCapability(r, ClientCapabilityStableAttachmentURLs) {
-		return attachmentURLModeStable
-	}
-	return attachmentURLModeSigned
-}
-
-func (h *Handler) attachmentToResponse(a db.Attachment, mode attachmentURLMode) AttachmentResponse {
+func (h *Handler) attachmentToResponse(a db.Attachment) AttachmentResponse {
 	id := uuidToString(a.ID)
 	resp := AttachmentResponse{
 		ID:           id,
@@ -189,12 +128,6 @@ func (h *Handler) attachmentToResponse(a db.Attachment, mode attachmentURLMode) 
 	// with credentials. Keep unbound upload URLs intact for avatar setters.
 	if _, local := h.Storage.(*storage.LocalStorage); local && attachmentIsBound(a) {
 		resp.URL = resp.MarkdownURL
-	}
-	// Only CloudFront mode overrides the stable path here; the presign and proxy
-	// modes already leave DownloadURL as the stable path and resolve it at
-	// download time, so stable mode is a no-op for them.
-	if h.CFSigner != nil && mode != attachmentURLModeStable {
-		resp.DownloadURL = h.CFSigner.SignedURL(a.Url, time.Now().Add(h.attachmentDownloadURLTTL()))
 	}
 	if a.Width.Valid && a.Height.Valid {
 		resp.Width, resp.Height = &a.Width.Int32, &a.Height.Int32
@@ -221,36 +154,6 @@ func (h *Handler) attachmentToResponse(a db.Attachment, mode attachmentURLMode) 
 // buildMarkdownURL chooses the durable URL the client persists into
 // markdown bodies. It has no TTL; private URLs require cookies or an
 // authenticated client fetch rather than exposing the raw storage object.
-//
-// Decision:
-//
-//  1. Persist `a.Url` only when the deployment has signaled the storage
-//     backend serves URLs publicly without per-request auth:
-//     - `Storage.CdnDomain()` is non-empty (operator configured a
-//     public-facing base URL — `S3_CDN_DOMAIN` for the S3 backend), AND
-//     - the backend is not LocalStorage (always private), AND
-//     - `h.CFSigner` is nil (no per-request CloudFront signing — when
-//     signing is on, the same CDN domain serves PRIVATE content via
-//     time-bounded signed URLs and the raw `a.Url` is unauth-deny),
-//     AND
-//     - `a.Url` is itself an absolute http(s) URL with no signature
-//     query — defends against legacy rows backfilled while baseURL
-//     was unset, and against a freshly-signed `download_url` ever
-//     leaking into `a.Url` (the original MUL-3130 bug).
-//
-//  2. Every other shape — CloudFront-signed mode, S3 presign /proxy
-//     against a private bucket without a CDN domain, raw S3 / R2 /
-//     MinIO, and all LocalStorage deployments — uses the
-//     stable per-attachment endpoint that the server self-signs /
-//     proxies on every request, anchored on `MULTICA_PUBLIC_URL` so the
-//     persisted URL keeps working for clients that don't share the
-//     document origin (Desktop / mobile webview).
-//
-//  3. Last-resort fallback (no `MULTICA_PUBLIC_URL` configured): emit
-//     the site-relative path. Web's Next.js rewrite handles this; non-
-//     web clients on a deployment without `PublicURL` configured were
-//     already broken before MUL-3192 and stay broken here, but we
-//     don't make them worse.
 func (h *Handler) buildMarkdownURL(a db.Attachment, id string) string {
 	relPath := util.AttachmentDownloadPath(id)
 	publicURL := strings.TrimRight(h.cfg.PublicURL, "/")
@@ -273,9 +176,7 @@ func (h *Handler) storageURLIsPubliclyReadable(rawURL string) bool {
 	if _, local := h.Storage.(*storage.LocalStorage); local {
 		return false
 	}
-	if h.Storage == nil || h.CFSigner != nil {
-		// CFSigner != nil is per-request signing; the CDN domain serves
-		// private content via signed URLs and `a.Url` is the raw S3 URL.
+	if h.Storage == nil {
 		return false
 	}
 	if h.Storage.CdnDomain() == "" {
@@ -319,33 +220,6 @@ func isDurablePublicURL(rawURL string) bool {
 	return true
 }
 
-func normalizeAttachmentDownloadMode(raw string) (attachmentDownloadMode, bool) {
-	switch attachmentDownloadMode(strings.ToLower(strings.TrimSpace(raw))) {
-	case "", attachmentDownloadModeAuto:
-		return attachmentDownloadModeAuto, true
-	case attachmentDownloadModeCloudFront:
-		return attachmentDownloadModeCloudFront, true
-	case attachmentDownloadModePresign:
-		return attachmentDownloadModePresign, true
-	case attachmentDownloadModeProxy:
-		return attachmentDownloadModeProxy, true
-	default:
-		return attachmentDownloadModeAuto, false
-	}
-}
-
-func (h *Handler) attachmentDownloadMode() attachmentDownloadMode {
-	mode, _ := normalizeAttachmentDownloadMode(h.cfg.AttachmentDownloadMode)
-	return mode
-}
-
-func (h *Handler) attachmentDownloadURLTTL() time.Duration {
-	if h.cfg.AttachmentDownloadURLTTL > 0 {
-		return h.cfg.AttachmentDownloadURLTTL
-	}
-	return defaultAttachmentDownloadURLTTL
-}
-
 // groupAttachments loads attachments for multiple comments and groups them by comment ID.
 func (h *Handler) groupAttachments(r *http.Request, commentIDs []pgtype.UUID) map[string][]AttachmentResponse {
 	if len(commentIDs) == 0 {
@@ -360,11 +234,10 @@ func (h *Handler) groupAttachments(r *http.Request, commentIDs []pgtype.UUID) ma
 		slog.Error("failed to load attachments for comments", "error", err)
 		return nil
 	}
-	mode := attachmentURLModeFromRequest(r)
 	grouped := make(map[string][]AttachmentResponse, len(commentIDs))
 	for _, a := range attachments {
 		cid := uuidToString(a.CommentID)
-		grouped[cid] = append(grouped[cid], h.attachmentToResponse(a, mode))
+		grouped[cid] = append(grouped[cid], h.attachmentToResponse(a))
 	}
 	return grouped
 }
@@ -388,7 +261,7 @@ func (h *Handler) groupChatMessageAttachments(ctx context.Context, workspaceID s
 	grouped := make(map[string][]AttachmentResponse, len(messageIDs))
 	for _, a := range attachments {
 		mid := uuidToString(a.ChatMessageID)
-		grouped[mid] = append(grouped[mid], h.attachmentToResponse(a, attachmentURLModeSigned))
+		grouped[mid] = append(grouped[mid], h.attachmentToResponse(a))
 	}
 	return grouped
 }
@@ -460,7 +333,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Generate a UUIDv7 to use as both the attachment ID and S3 key.
+	// Generate a UUIDv7 to use as both the attachment ID and storage key.
 	id, err := uuid.NewV7()
 	if err != nil {
 		slog.Error("failed to generate uuid", "error", err)
@@ -635,7 +508,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 				return createErr
 			})
 			if errors.Is(err, pgx.ErrNoRows) {
-				h.deleteS3Objects(r.Context(), []string{link})
+				h.deleteStoredObjects(r.Context(), []string{link})
 				writeError(w, http.StatusForbidden, "invalid comment_id")
 				return
 			}
@@ -655,14 +528,14 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 				// their account, deleted it). Nothing can reference the object,
 				// so it goes too. A failed delete leaves an object nothing
 				// points at; it is logged at error level so it can be removed.
-				if delErr := h.deleteStoredObjects(r.Context(), h.storedObjectKeys([]string{link})); delErr != nil {
+				if delErr := h.deleteStoredKeys(r.Context(), h.storedObjectKeys([]string{link})); delErr != nil {
 					slog.Error("upload to a deleted chat: stored object left behind", "key", key, "error", delErr)
 				}
 				writeError(w, http.StatusNotFound, "chat session not found")
 				return
 			}
 			slog.Error("failed to create attachment record", "error", err)
-			// S3 upload succeeded but DB record failed — still return the link
+			// File upload succeeded but DB record failed — still return the link
 			// so the file is usable. Log the error for investigation.
 		} else {
 			h.prewarmAttachmentThumbnail(att.Attachment())
@@ -684,7 +557,7 @@ func (h *Handler) UploadFile(w http.ResponseWriter, r *http.Request) {
 					})
 				}
 			}
-			writeJSON(w, http.StatusOK, h.attachmentToResponse(att.Attachment(), attachmentURLModeFromRequest(r)))
+			writeJSON(w, http.StatusOK, h.attachmentToResponse(att.Attachment()))
 			return
 		}
 
@@ -739,10 +612,9 @@ func (h *Handler) ListAttachments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mode := attachmentURLModeFromRequest(r)
 	resp := make([]AttachmentResponse, len(attachments))
 	for i, a := range attachments {
-		resp[i] = h.attachmentToResponse(a, mode)
+		resp[i] = h.attachmentToResponse(a)
 		if origin, ok := origins[a.CommentID]; ok {
 			authorType, authorID, createdAt := origin.AuthorType, uuidToString(origin.AuthorID), timestampToString(origin.CreatedAt)
 			resp[i].CommentAuthorType, resp[i].CommentAuthorID, resp[i].CommentCreatedAt = &authorType, &authorID, &createdAt
@@ -807,70 +679,16 @@ func (h *Handler) writeSignedAttachmentMetadata(w http.ResponseWriter, r *http.R
 	// (CLI `attachment download`, the web inline-media re-sign hook) exchange a
 	// stable path for a signature HERE, so honoring the capability would break
 	// the very flow that makes stable mode safe elsewhere.
-	resp := h.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := h.attachmentToResponse(att)
 	// Token-mode clients use this authenticated endpoint to replace the
 	// auth-gated API path with a URL that native media elements can load.
-	// Assert the same storage.DownloadPresigner that resolveAttachmentDownloadMode
-	// keys its presign decision on, so the mode resolution and the presign call
-	// can never disagree. An empty content disposition inherits the object's
-	// stored Content-Disposition (inline for media, attachment otherwise), which
-	// keeps images renderable inline while preserving the original download
-	// filename.
-	switch mode := h.resolveAttachmentDownloadMode(att.Url); mode {
-	case attachmentDownloadModeCloudFront:
-		// CloudFront mode: attachmentToResponse already set DownloadURL to an
-		// inline-intent signed URL. The download button needs the forced-
-		// attachment sibling. response-content-disposition is folded into the
-		// signed Resource (SignedURLWithContentDisposition), so a client cannot
-		// strip or alter it without invalidating the signature. Keying on the
-		// resolved mode (not h.CFSigner != nil) lets an explicit proxy/presign
-		// override take effect even when a signer is configured; the nil guard
-		// keeps an explicit cloudfront mode without a configured signer from
-		// panicking — the field is left empty and the client falls back to
-		// download_url, the same graceful degrade attachmentToResponse uses.
-		if h.CFSigner != nil {
-			resp.AttachmentDownloadURL = h.CFSigner.SignedURLWithContentDisposition(
-				att.Url,
-				storage.AttachmentContentDisposition(att.Filename),
-				time.Now().Add(h.attachmentDownloadURLTTL()),
-			)
-		}
-	case attachmentDownloadModePresign:
-		if presigner, ok := h.Storage.(storage.DownloadPresigner); ok {
-			key := h.Storage.KeyFromURL(att.Url)
-			signedURL, err := presigner.PresignGetWithContentDisposition(r.Context(), key, h.attachmentDownloadURLTTL(), "")
-			if err != nil {
-				slog.Warn("failed to presign inline attachment URL", "id", uuidToString(att.ID), "key", key, "error", err)
-			} else {
-				resp.DownloadURL = signedURL
-			}
-			// Download-intent sibling: the same presigned object, but with a
-			// forced attachment disposition so the download button saves the
-			// file instead of previewing it. Independent of DownloadURL's inline
-			// signature above; either may be present without the other.
-			if dlURL, err := presigner.PresignGetWithContentDisposition(r.Context(), key, h.attachmentDownloadURLTTL(), storage.AttachmentContentDisposition(att.Filename)); err != nil {
-				slog.Warn("failed to presign attachment download URL", "id", uuidToString(att.ID), "key", key, "error", err)
-			} else {
-				resp.AttachmentDownloadURL = dlURL
-			}
-		}
-	case attachmentDownloadModeProxy:
-		// Proxy mode has no signed storage URL to offer, so this response
-		// would otherwise hand back the auth-gated API path — which a
-		// native download on a token-mode client cannot authenticate,
-		// leaving the user with no file (MUL-5292). Mint a
-		// single-attachment, 60-second capability instead, so the same
-		// "replace the auth-gated path with something a native loader can
-		// fetch" contract holds in all three modes.
-		//
-		// Only here, never in attachmentToResponse: list responses are held
-		// far longer than the TTL, so a capability embedded in one would be
-		// expired by the time anything used it.
-		resp.DownloadURL = attachmentCapabilityPath(resp.ID, time.Now())
-		// Download-intent sibling capability (dl=1): the redemption route turns
-		// it into a Content-Disposition: attachment, for the download button.
-		resp.AttachmentDownloadURL = attachmentDownloadCapabilityPath(resp.ID, time.Now())
-	}
+	// Only here, never in attachmentToResponse: list responses are held
+	// far longer than the TTL, so a capability embedded in one would be
+	// expired by the time anything used it.
+	resp.DownloadURL = attachmentCapabilityPath(resp.ID, time.Now())
+	// Download-intent sibling capability (dl=1): the redemption route turns
+	// it into a Content-Disposition: attachment, for the download button.
+	resp.AttachmentDownloadURL = attachmentDownloadCapabilityPath(resp.ID, time.Now())
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -966,18 +784,13 @@ func (h *Handler) loadAttachmentForDownload(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
-	if !isTaskTokenRequest(r) && h.MembershipCache.Get(r.Context(), userID, workspaceID) {
-		if !h.requireAttachmentVisible(w, r, workspaceID, att) {
-			return db.Attachment{}, false
-		}
-		return att, true
-	}
-	member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
+
+	_, err = h.getWorkspaceMember(r.Context(), userID, workspaceID)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "attachment not found")
 		return db.Attachment{}, false
 	}
-	h.cacheMembership(r.Context(), member)
+
 	if !h.requireAttachmentVisible(w, r, workspaceID, att) {
 		return db.Attachment{}, false
 	}
@@ -1009,105 +822,9 @@ func (h *Handler) DownloadAttachment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := h.Storage.KeyFromURL(att.Url)
-	switch h.resolveAttachmentDownloadMode(att.Url) {
-	case attachmentDownloadModeCloudFront:
-		if h.CFSigner == nil {
-			writeError(w, http.StatusInternalServerError, "cloudfront attachment downloads are not configured")
-			return
-		}
-		h.setAttachmentPreviewSecurityHeaders(w)
-		http.Redirect(
-			w,
-			r,
-			h.CFSigner.SignedURLWithContentDisposition(
-				att.Url,
-				storage.AttachmentContentDisposition(att.Filename),
-				time.Now().Add(h.attachmentDownloadURLTTL()),
-			),
-			http.StatusFound,
-		)
-	case attachmentDownloadModePresign:
-		presigner, ok := h.Storage.(storage.DownloadPresigner)
-		if !ok {
-			writeError(w, http.StatusInternalServerError, "attachment storage does not support presigned downloads")
-			return
-		}
-		signedURL, err := presigner.PresignGetWithContentDisposition(
-			r.Context(),
-			key,
-			h.attachmentDownloadURLTTL(),
-			storage.AttachmentContentDisposition(att.Filename),
-		)
-		if err != nil {
-			slog.Error("failed to presign attachment download", "id", uuidToString(att.ID), "key", key, "error", err)
-			writeError(w, http.StatusBadGateway, "failed to create download URL")
-			return
-		}
-		h.setAttachmentPreviewSecurityHeaders(w)
-		http.Redirect(w, r, signedURL, http.StatusFound)
-	case attachmentDownloadModeProxy:
-		h.proxyAttachmentDownload(w, r, att, key, false)
-	default:
-		writeError(w, http.StatusInternalServerError, "invalid attachment download mode")
-	}
+	h.proxyAttachmentDownload(w, r, att, key, false)
 }
 
-func (h *Handler) resolveAttachmentDownloadMode(rawURL string) attachmentDownloadMode {
-	switch h.attachmentDownloadMode() {
-	case attachmentDownloadModeCloudFront:
-		return attachmentDownloadModeCloudFront
-	case attachmentDownloadModePresign:
-		return attachmentDownloadModePresign
-	case attachmentDownloadModeProxy:
-		return attachmentDownloadModeProxy
-	}
-	if h.CFSigner != nil {
-		return attachmentDownloadModeCloudFront
-	}
-	if shouldProxyAttachmentURL(rawURL) {
-		return attachmentDownloadModeProxy
-	}
-	if _, ok := h.Storage.(storage.DownloadPresigner); ok {
-		return attachmentDownloadModePresign
-	}
-	return attachmentDownloadModeProxy
-}
-
-func shouldProxyAttachmentURL(rawURL string) bool {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Hostname() == "" {
-		return true
-	}
-	host := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(u.Hostname()), "."))
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	if !strings.Contains(host, ".") {
-		return true
-	}
-	switch {
-	case strings.HasSuffix(host, ".local"),
-		strings.HasSuffix(host, ".localdomain"),
-		strings.HasSuffix(host, ".internal"),
-		strings.HasSuffix(host, ".lan"),
-		strings.HasSuffix(host, ".home"),
-		strings.HasSuffix(host, ".docker"):
-		return true
-	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		return addr.IsLoopback() ||
-			addr.IsPrivate() ||
-			addr.IsLinkLocalUnicast() ||
-			addr.IsLinkLocalMulticast() ||
-			addr.IsUnspecified()
-	}
-	return false
-}
-
-// proxyAttachmentDownload streams an attachment through the API instead of
-// redirecting to a signed storage URL (used for local-disk / private-host
-// backends, see resolveAttachmentDownloadMode).
-//
 // It supports HTTP Range requests so a download interrupted mid-stream can be
 // resumed with `Range: bytes=<resume>-` instead of restarting from byte 0
 // (RAS-29). Two paths:
@@ -1693,7 +1410,7 @@ func (h *Handler) DeleteAttachment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.deleteS3Object(r.Context(), att.Url)
+	h.deleteStoredObject(r.Context(), att.Url)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1780,33 +1497,22 @@ func (h *Handler) attachmentOwnerLockAttempt(ctx context.Context, att db.Attachm
 	return fresh, tx.Commit(ctx)
 }
 
-// deleteS3Object removes a single file, and its thumbnail, from S3 by its CDN URL.
-func (h *Handler) deleteS3Object(ctx context.Context, url string) {
+// deleteStoredObject removes a single file, and its thumbnail, by its stored URL.
+func (h *Handler) deleteStoredObject(ctx context.Context, url string) {
 	if h.Storage == nil || url == "" {
 		return
 	}
-	h.deleteS3Objects(ctx, []string{url})
+	h.deleteStoredObjects(ctx, []string{url})
 }
 
-// deleteS3Objects removes multiple files, and their thumbnails, from S3 by
-// their CDN URLs.
-func (h *Handler) deleteS3Objects(ctx context.Context, urls []string) {
-	if h.Storage == nil || len(urls) == 0 {
-		return
+func (h *Handler) deleteStoredObjects(ctx context.Context, urls []string) {
+	if keys := h.storedObjectKeys(urls); len(keys) > 0 {
+		h.Storage.DeleteKeys(ctx, keys)
 	}
-	keys := make([]string, 0, len(urls))
-	for _, u := range urls {
-		key := h.Storage.KeyFromURL(u)
-		keys = append(keys, key)
-		if thumbKey, ok := thumbnail.StorageKey(key); ok {
-			keys = append(keys, thumbKey)
-		}
-	}
-	h.Storage.DeleteKeys(ctx, keys)
 }
 
 // storedObjectKeys maps attachment URLs to the storage keys behind them,
-// thumbnails included, the way deleteS3Objects does.
+// thumbnails included, the way deleteStoredObjects does.
 func (h *Handler) storedObjectKeys(urls []string) []string {
 	if h.Storage == nil {
 		return nil
@@ -1825,10 +1531,8 @@ func (h *Handler) storedObjectKeys(urls []string) []string {
 	return keys
 }
 
-// deleteStoredObjects deletes keys and, unlike deleteS3Objects, reports a
-// failure, so the cleanup keeps them pending and retries. Both bundled
-// backends report one; a storage without DeleteObjects is best-effort.
-func (h *Handler) deleteStoredObjects(ctx context.Context, keys []string) error {
+// deleteStoredKeys reports errors so failed cleanup can be retried.
+func (h *Handler) deleteStoredKeys(ctx context.Context, keys []string) error {
 	if h.Storage == nil || len(keys) == 0 {
 		return nil
 	}

@@ -12,7 +12,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -34,18 +33,10 @@ func (h *Handler) hydrateTaskSupplementMetadata(ctx context.Context, r *http.Req
 	if len(taskIDs) == 0 {
 		return
 	}
-	// Run-history refetches carry this lookup, so it reads the replica when one
-	// is configured. A lagging replica can omit a just-started run's capability
-	// or its newest steering comments; can_supplement is then false until the
-	// next refetch. Steering writes re-check the run and its capability on
-	// primary, so a stale true cannot add a message to a run that cannot take it.
-	rows, err := dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessTaskSupplementMetadata, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListTaskSupplementMetadataRow, error) {
-			return q.ListTaskSupplementMetadata(ctx, db.ListTaskSupplementMetadataParams{
-				WorkspaceID: workspaceID,
-				TaskIds:     taskIDs,
-			})
-		})
+	rows, err := h.Queries.ListTaskSupplementMetadata(ctx, db.ListTaskSupplementMetadataParams{
+		WorkspaceID: workspaceID,
+		TaskIds:     taskIDs,
+	})
 	if err != nil {
 		return // metadata is optional and must fail closed
 	}
@@ -252,7 +243,7 @@ func (h *Handler) steerCommentAgentTriggers(ctx context.Context, issue db.Issue,
 			continue
 		}
 		steered[agentID] = commentEnqueueResult{status: DispatchSteered, reason: ReasonSteered}
-		h.signalTaskSupplement(ctx, bound.RuntimeID, bound.TaskID)
+		h.signalTaskSupplement(bound.RuntimeID, bound.TaskID)
 	}
 	if len(steered) > 0 {
 		h.publishCommentSupplementUpdate(ctx, issue.WorkspaceID, comment.ID)
@@ -349,7 +340,7 @@ func (h *Handler) CreateTaskSupplement(w http.ResponseWriter, r *http.Request) {
 		TaskID: task.ID, WorkspaceID: issue.WorkspaceID, AuthorID: authorID, ClientRequestID: requestID,
 	}
 	if existing, err := h.Queries.GetTaskSupplementByRequest(r.Context(), lookup); err == nil {
-		h.notifyTaskSupplementAvailable(r.Context(), task)
+		h.notifyTaskSupplementAvailable(task)
 		h.writeExistingTaskSupplement(w, r, existing)
 		return
 	} else if !errors.Is(err, pgx.ErrNoRows) {
@@ -376,7 +367,7 @@ func (h *Handler) CreateTaskSupplement(w http.ResponseWriter, r *http.Request) {
 	})
 	if isUniqueViolation(err) {
 		if existing, loadErr := h.Queries.GetTaskSupplementByRequest(r.Context(), lookup); loadErr == nil {
-			h.notifyTaskSupplementAvailable(r.Context(), task)
+			h.notifyTaskSupplementAvailable(task)
 			h.writeExistingTaskSupplement(w, r, existing)
 			return
 		} else if !errors.Is(loadErr, pgx.ErrNoRows) {
@@ -420,19 +411,21 @@ func (h *Handler) CreateTaskSupplement(w http.ResponseWriter, r *http.Request) {
 	}
 	service.AddCommentIssueTouch(payload, created.IssueUpdatedAt, created.IssueLastActivityAt)
 	h.publish(protocol.EventCommentCreated, uuidToString(issue.WorkspaceID), "member", uuidToString(authorID), payload)
-	h.notifyTaskSupplementAvailable(r.Context(), task)
+	h.notifyTaskSupplementAvailable(task)
 	h.archiveActorInboxOnAgentTrigger(r.Context(), uuidToString(issue.WorkspaceID), uuidToString(issue.ID), "member", uuidToString(authorID))
 	writeJSON(w, http.StatusCreated, resp)
 }
 
-func (h *Handler) notifyTaskSupplementAvailable(ctx context.Context, task db.AgentTaskQueue) {
-	runtimeID := task.RuntimeID
-	if task.Status != "running" {
-		// Only a running task's daemon takes the hint. The claim gate still
-		// learns that this task's queue changed, in case the snapshot is stale.
-		runtimeID = pgtype.UUID{}
+func (h *Handler) notifyTaskSupplementAvailable(task db.AgentTaskQueue) {
+	if task.Status == "running" {
+		h.signalTaskSupplement(task.RuntimeID, task.ID)
 	}
-	h.signalTaskSupplement(ctx, runtimeID, task.ID)
+}
+
+func (h *Handler) signalTaskSupplement(runtimeID, taskID pgtype.UUID) {
+	if h.DaemonTaskSupplement != nil && runtimeID.Valid && taskID.Valid {
+		h.DaemonTaskSupplement.NotifyTaskSupplementAvailable(uuidToString(runtimeID), uuidToString(taskID))
+	}
 }
 
 // TaskSupplementAttachment is one attachment on a steered comment or chat
@@ -566,7 +559,7 @@ func (h *Handler) RetryTaskSupplement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.publishTaskSupplementUpdate(r, row)
-	h.notifyTaskSupplementAvailable(r.Context(), task)
+	h.notifyTaskSupplementAvailable(task)
 	writeJSON(w, http.StatusOK, supplementReceipt(row))
 }
 
@@ -576,10 +569,6 @@ type ackTaskSupplementRequest struct {
 }
 
 // ClaimTaskSupplement hands the daemon the next message for a running task.
-// Every running task polls it, and almost every poll finds nothing
-// (MUL-10995). An idle poll is answered from the claim gate when it can be,
-// and otherwise costs one read (GetTaskSupplementClaimState). The claiming
-// write runs only when that read finds something to claim.
 func (h *Handler) ClaimTaskSupplement(w http.ResponseWriter, r *http.Request) {
 	taskID := chi.URLParam(r, "taskId")
 	taskUUID, ok := parseUUIDOrBadRequest(w, taskID, "task_id")
@@ -595,14 +584,6 @@ func (h *Handler) ClaimTaskSupplement(w http.ResponseWriter, r *http.Request) {
 	// member's message, so the chat queue ignores it.
 	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
 	rendersAuthorType := slices.Contains(req.Capabilities, protocol.DaemonCapabilityTaskSupplementAuthorV1)
-
-	gateVersion, idle, gateOK := h.loadTaskSupplementGate(r.Context(), taskID)
-	if gateOK && idle != nil && idle.Version == gateVersion &&
-		idle.IncludeAgentAuthored == rendersAuthorType && h.taskSupplementIdleAuthorized(r, *idle) {
-		h.Metrics.RecordTaskSupplementClaim(obsmetrics.TaskSupplementClaimGateHit)
-		writeJSON(w, http.StatusOK, map[string]any{})
-		return
-	}
 
 	state, err := h.Queries.GetTaskSupplementClaimState(r.Context(), db.GetTaskSupplementClaimStateParams{
 		TaskID: taskUUID, IncludeAgentAuthored: rendersAuthorType,
@@ -640,18 +621,6 @@ func (h *Handler) ClaimTaskSupplement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !state.HasClaimable {
-		// Only a running task's empty queue is worth remembering. Before the
-		// run starts nothing can be claimed yet, and after it ends the daemon
-		// stops polling.
-		if gateOK && state.Status == "running" {
-			h.markTaskSupplementIdle(r.Context(), taskID, TaskSupplementIdleMarker{
-				Version:              gateVersion,
-				IncludeAgentAuthored: rendersAuthorType,
-				WorkspaceID:          workspaceID,
-				RuntimeDaemonID:      state.RuntimeDaemonID.String,
-				RuntimeOwnerID:       uuidToString(state.RuntimeOwnerID),
-			})
-		}
 		h.Metrics.RecordTaskSupplementClaim(obsmetrics.TaskSupplementClaimEmpty)
 		writeJSON(w, http.StatusOK, map[string]any{})
 		return
@@ -828,7 +797,7 @@ func (h *Handler) publishCommentSupplementUpdate(ctx context.Context, workspaceI
 		Column1: []pgtype.UUID{commentID}, WorkspaceID: workspaceID,
 	}); err == nil {
 		for _, a := range rows {
-			attachments = append(attachments, h.attachmentToResponse(a, attachmentURLModeSigned))
+			attachments = append(attachments, h.attachmentToResponse(a))
 		}
 	} else {
 		slog.Warn("load attachments for comment supplement update failed", "error", err, "comment_id", uuidToString(commentID))

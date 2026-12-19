@@ -351,19 +351,11 @@ func (h *Handler) RevokePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	hash, err := h.Queries.RevokePersonalAccessToken(r.Context(), db.RevokePersonalAccessTokenParams{
+	_, err := h.Queries.RevokePersonalAccessToken(r.Context(), db.RevokePersonalAccessTokenParams{
 		ID:     idUUID,
 		UserID: parseUUID(userID),
 	})
-	switch {
-	case err == nil:
-		// Drop the cache entry immediately so the revocation takes effect
-		// before the TTL would otherwise expire the cached lookup.
-		h.PATCache.Invalidate(r.Context(), hash)
-	case errors.Is(err, pgx.ErrNoRows):
-		// Token doesn't exist or doesn't belong to this user. Preserve the
-		// pre-existing idempotent 204 behavior — no cache entry to clear.
-	default:
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		writeError(w, http.StatusInternalServerError, "failed to revoke token")
 		return
 	}

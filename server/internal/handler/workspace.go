@@ -1055,16 +1055,12 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 		return timings, errWorkspaceDeleteQoderPending
 	}
 
-	// Invalidate membership cache for all workspace members before deletion.
-	// After CASCADE deletes the member rows, cache entries become harmless
-	// orphans (downstream lookups for the deleted workspace will fail), but
-	// proactive invalidation prevents any stale-access window up to TTL.
 	var affectedUserIDs []string
 	if members, err := h.Queries.ListMembers(ctx, wsID); err == nil {
 		affectedUserIDs = make([]string, 0, len(members))
 		for _, m := range members {
 			userID := uuidToString(m.UserID)
-			h.MembershipCache.Invalidate(ctx, userID, workspaceID)
+
 			affectedUserIDs = append(affectedUserIDs, userID)
 		}
 	}
@@ -1133,7 +1129,6 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 	// Keep the relationship graph in the application layer. Each step is a
 	// set-based delete scoped by workspace_id; the legacy cascades remain only
 	// as an expand-phase safety net until a later schema contract.
-	var deletedPATHashes []string
 	deleteSteps := []struct {
 		name string
 		run  func() error
@@ -1313,11 +1308,10 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 		{
 			name: "delete workspace-bound personal access tokens",
 			run: func() error {
-				hashes, err := qtx.DeleteWorkspacePersonalAccessTokens(ctx, wsID)
+				_, err := qtx.DeleteWorkspacePersonalAccessTokens(ctx, wsID)
 				if err != nil {
 					return err
 				}
-				deletedPATHashes = hashes
 				return nil
 			},
 		},
@@ -1363,14 +1357,11 @@ func (h *Handler) deleteWorkspaceDataTimed(ctx context.Context, wsID pgtype.UUID
 	if err := tx.Commit(ctx); err != nil {
 		return timings, workspaceDeleteStepError{step: "commit", err: err}
 	}
-	for _, hash := range deletedPATHashes {
-		h.PATCache.Invalidate(ctx, hash)
-	}
 	timings.Teardown = time.Since(teardownStart)
 	for _, runtimeID := range runtimeIDs {
 		h.NotifyRuntimeGone(uuidToString(runtimeID))
 	}
-	h.deleteS3Objects(ctx, append(sourceContextAttachmentURLs, sourceContextIntentURLs...))
+	h.deleteStoredObjects(ctx, append(sourceContextAttachmentURLs, sourceContextIntentURLs...))
 	if h.WorkspaceObjectPurger != nil {
 		purgeCtx, cancel := context.WithTimeout(ctx, workspaceDeletePurgeBudget)
 		h.WorkspaceObjectPurger.PurgeNow(purgeCtx, wsID)

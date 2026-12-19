@@ -17,9 +17,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/fieldlimit"
-	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -931,13 +929,7 @@ func (h *Handler) CreateAutopilot(w http.ResponseWriter, r *http.Request) {
 
 	resp := autopilotToResponse(autopilot, subs)
 	h.publish(protocol.EventAutopilotCreated, workspaceID, "member", userID, map[string]any{"autopilot": resp})
-	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.AutopilotCreated(
-		userID,
-		workspaceID,
-		uuidToString(autopilot.ID),
-		"manual",
-		"manual",
-	))
+	h.Metrics.RecordAutopilotCreated("manual")
 	writeJSON(w, http.StatusCreated, resp)
 }
 

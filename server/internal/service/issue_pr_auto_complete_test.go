@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
@@ -43,7 +42,7 @@ func TestIssueCreatePRAutoCompleteAtomic(t *testing.T) {
 			if rollback {
 				txStarter = &rejectIssueCommitTxStarter{pool: pool, err: injected}
 			}
-			svc := NewIssueService(q, txStarter, bus, analytics.NoopClient{}, nil)
+			svc := NewIssueService(q, txStarter, bus, nil)
 			_, err := svc.Create(context.Background(), IssueCreateParams{
 				WorkspaceID: util.MustParseUUID(workspaceID), Title: "Sequential PR delivery", Status: "todo", Priority: "none",
 				CreatorType: "member", CreatorID: util.MustParseUUID(userID), PRAutoCompleteDisabled: true,

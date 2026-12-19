@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -89,12 +88,11 @@ type Recorder interface {
 // PR linking, merge→Done, or any other existing behavior (acceptance
 // criterion 4).
 type Manager struct {
-	client       *Client
-	queries      *db.Queries
-	readSelector *dbreader.Selector
-	pool         TxBeginner
-	onApplied    func(ctx context.Context, prID pgtype.UUID)
-	recorder     Recorder
+	client    *Client
+	queries   *db.Queries
+	pool      TxBeginner
+	onApplied func(ctx context.Context, prID pgtype.UUID)
+	recorder  Recorder
 
 	concurrency    int
 	viewTTL        time.Duration
@@ -144,7 +142,6 @@ func NewManager(client *Client, queries *db.Queries, pool TxBeginner, onApplied 
 	return &Manager{
 		client:         client,
 		queries:        queries,
-		readSelector:   dbreader.NewPrimaryOnly(queries),
 		pool:           pool,
 		onApplied:      onApplied,
 		concurrency:    defaultConcurrency,
@@ -166,15 +163,6 @@ func NewManager(client *Client, queries *db.Queries, pool TxBeginner, onApplied 
 		trailing:       map[address]bool{},
 		attempts:       map[address]int{},
 		rateUntil:      map[int64]time.Time{},
-	}
-}
-
-// SetReadSelector opts the refresh worker into the API server's configured
-// replica routing. It must be called before Start; managers used by tests and
-// primary-only deployments retain the safe primary default from NewManager.
-func (m *Manager) SetReadSelector(selector *dbreader.Selector) {
-	if selector != nil {
-		m.readSelector = selector
 	}
 }
 
@@ -414,15 +402,7 @@ func (m *Manager) process(ctx context.Context, addr address) {
 // snapshot for an old head. The TTL sweep and page-view trigger recover omitted
 // rows.
 func (m *Manager) listGitHubPRRowsByAddress(ctx context.Context, params db.ListGitHubPRRowsByAddressParams) ([]db.ListGitHubPRRowsByAddressRow, error) {
-	return dbreader.Read(
-		ctx,
-		m.readSelector,
-		dbreader.BusinessGitHubPRRefresh,
-		dbreader.EventualConsistency,
-		func(ctx context.Context, queries *db.Queries) ([]db.ListGitHubPRRowsByAddressRow, error) {
-			return queries.ListGitHubPRRowsByAddress(ctx, params)
-		},
-	)
+	return m.queries.ListGitHubPRRowsByAddress(ctx, params)
 }
 
 func (m *Manager) rateLimitPause(installationID int64) time.Duration {
@@ -846,10 +826,7 @@ func (m *Manager) sweepChecksWatched(ctx context.Context) {
 		AfterPrNumber:       after.Number,
 		MaxRows:             m.sweepMaxRows,
 	}
-	rows, err := dbreader.Read(ctx, m.readSelector, dbreader.BusinessGitHubPRChecksSweep, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListStaleChecksWatchedGitHubPRsRow, error) {
-			return q.ListStaleChecksWatchedGitHubPRs(ctx, params)
-		})
+	rows, err := m.queries.ListStaleChecksWatchedGitHubPRs(ctx, params)
 	if err != nil {
 		slog.Warn("ghsnapshot: checks-watch sweep query failed", "err", err.Error())
 		return

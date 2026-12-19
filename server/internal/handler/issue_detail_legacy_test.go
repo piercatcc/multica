@@ -60,10 +60,9 @@ func (h *Handler) legacyGetIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil && len(attachments) > 0 {
-		mode := attachmentURLModeFromRequest(r)
 		resp.Attachments = make([]AttachmentResponse, len(attachments))
 		for i, a := range attachments {
-			resp.Attachments[i] = h.attachmentToResponse(a, mode)
+			resp.Attachments[i] = h.attachmentToResponse(a)
 		}
 	}
 

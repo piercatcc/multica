@@ -306,7 +306,7 @@ func NewBusinessMetrics() *BusinessMetrics {
 		}, metricLabels("multica_issue_metadata_mutation_duration_seconds")),
 		taskSupplementClaim: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "task_supplement", Name: "claim_total",
-			Help: "Total daemon supplement claims by result: gate_hit (answered without a database read), empty (read found nothing), claimed.",
+			Help: "Total daemon supplement claims by result: empty (read found nothing), claimed.",
 		}, metricLabels("multica_task_supplement_claim_total")),
 		issuePullRequestList: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Namespace: "multica", Subsystem: "issue_pull_request", Name: "list_total",
@@ -347,7 +347,7 @@ func NewBusinessMetrics() *BusinessMetrics {
 			m.agentRuntimeLookup.WithLabelValues(source, result).Add(0)
 		}
 	}
-	for _, result := range []string{TaskSupplementClaimGateHit, TaskSupplementClaimEmpty, TaskSupplementClaimClaimed} {
+	for _, result := range []string{TaskSupplementClaimEmpty, TaskSupplementClaimClaimed} {
 		m.taskSupplementClaim.WithLabelValues(result).Add(0)
 	}
 	for _, result := range []string{IssuePullRequestListEmpty, IssuePullRequestListNonEmpty} {
@@ -425,20 +425,19 @@ func (m *BusinessMetrics) RecordIssueMetadataMutation(op, result string, duratio
 
 // Results of RecordTaskSupplementClaim.
 const (
-	TaskSupplementClaimGateHit = "gate_hit"
 	TaskSupplementClaimEmpty   = "empty"
 	TaskSupplementClaimClaimed = "claimed"
 )
 
 // RecordTaskSupplementClaim counts one successful supplement claim response.
-// gate_hit was answered without a database read; empty read the database and
+// empty read the database and
 // found nothing; claimed handed the daemon a message.
 func (m *BusinessMetrics) RecordTaskSupplementClaim(result string) {
 	if m == nil {
 		return
 	}
 	switch result {
-	case TaskSupplementClaimGateHit, TaskSupplementClaimEmpty, TaskSupplementClaimClaimed:
+	case TaskSupplementClaimEmpty, TaskSupplementClaimClaimed:
 	default:
 		return
 	}

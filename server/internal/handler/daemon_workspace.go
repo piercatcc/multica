@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,9 +9,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/middleware"
-	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 type DaemonWorkspaceResponse struct {
@@ -38,15 +35,7 @@ type DaemonWorkspaceResponse struct {
 func (h *Handler) ListDaemonWorkspaces(w http.ResponseWriter, r *http.Request) {
 	var resp []DaemonWorkspaceResponse
 	if userID := requestUserID(r); userID != "" {
-		rows, err := dbreader.Read(
-			r.Context(),
-			h.ReadSelector,
-			dbreader.BusinessDaemonWorkspaces,
-			dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) ([]db.ListDaemonWorkspacesRow, error) {
-				return q.ListDaemonWorkspaces(ctx, parseUUID(userID))
-			},
-		)
+		rows, err := h.Queries.ListDaemonWorkspaces(r.Context(), parseUUID(userID))
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to list daemon workspaces")
 			return
@@ -68,15 +57,7 @@ func (h *Handler) ListDaemonWorkspaces(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusUnauthorized, "daemon workspace identity required")
 			return
 		}
-		row, err := dbreader.Read(
-			r.Context(),
-			h.ReadSelector,
-			dbreader.BusinessDaemonWorkspaces,
-			dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) (db.GetDaemonWorkspaceRow, error) {
-				return q.GetDaemonWorkspace(ctx, parseUUID(workspaceID))
-			},
-		)
+		row, err := h.Queries.GetDaemonWorkspace(r.Context(), parseUUID(workspaceID))
 		if err != nil {
 			writeError(w, http.StatusNotFound, "workspace not found")
 			return

@@ -3,7 +3,6 @@ package handler
 import (
 	"context"
 	"errors"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,57 +13,6 @@ import (
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
-
-// fakeLivenessStore lets tests drive every Available / Touch / IsAliveBatch
-// branch of recordHeartbeat without spinning up Redis. It records call counts
-// so we can assert the gate behavior without any DB-time dependence.
-type fakeLivenessStore struct {
-	mu          sync.Mutex
-	available   bool
-	touchErr    error
-	touched     []string
-	aliveResult map[string]bool
-	aliveOK     bool
-	forgotten   []string
-}
-
-func (f *fakeLivenessStore) Available() bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.available
-}
-
-func (f *fakeLivenessStore) Touch(_ context.Context, runtimeID string, _ time.Duration) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.touched = append(f.touched, runtimeID)
-	return f.touchErr
-}
-
-func (f *fakeLivenessStore) IsAliveBatch(_ context.Context, ids []string) (map[string]bool, bool) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if !f.aliveOK {
-		return nil, false
-	}
-	out := make(map[string]bool, len(ids))
-	for _, id := range ids {
-		out[id] = f.aliveResult[id]
-	}
-	return out, true
-}
-
-func (f *fakeLivenessStore) Forget(_ context.Context, runtimeID string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.forgotten = append(f.forgotten, runtimeID)
-}
-
-func (f *fakeLivenessStore) touchCount() int {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return len(f.touched)
-}
 
 type recordingHeartbeatScheduler struct {
 	ids []pgtype.UUID
@@ -140,25 +88,21 @@ func pgUUID(s string) (pgtype.UUID, error) {
 	return u, nil
 }
 
-func TestRecordHeartbeatLeaseThrottlesDBScheduling(t *testing.T) {
+func TestRecordHeartbeatLeaseSchedulesEachHeartbeat(t *testing.T) {
 	runtimeID := uuid.NewString()
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
 	scheduler := &recordingHeartbeatScheduler{}
-	h := &Handler{LivenessStore: fake, HeartbeatScheduler: scheduler}
-	lease := daemonws.NewRuntimeLease("workspace-1", "online", time.Now().Add(-2*runtimeHeartbeatDBFlushInterval), true)
+	h := &Handler{HeartbeatScheduler: scheduler}
+	lease := daemonws.NewRuntimeLease("workspace-1", "online", time.Now().Add(-2*time.Minute), true)
 
-	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease, nil); err != nil {
+	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease); err != nil {
 		t.Fatalf("first recordHeartbeatLease: %v", err)
 	}
-	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease, nil); err != nil {
+	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease); err != nil {
 		t.Fatalf("second recordHeartbeatLease: %v", err)
 	}
 
-	if len(scheduler.ids) != 1 {
-		t.Fatalf("scheduled DB writes = %d, want 1 within one flush window", len(scheduler.ids))
-	}
-	if fake.touchCount() != 2 {
-		t.Fatalf("Redis touches = %d, want 2", fake.touchCount())
+	if len(scheduler.ids) != 2 {
+		t.Fatalf("scheduled DB writes = %d, want 2", len(scheduler.ids))
 	}
 	state := lease.Snapshot()
 	if !state.LastSeenAtValid || time.Since(state.LastSeenAt) > time.Second {
@@ -168,14 +112,13 @@ func TestRecordHeartbeatLeaseThrottlesDBScheduling(t *testing.T) {
 
 func TestRecordHeartbeatLeaseScheduleFailureKeepsStaleWatermark(t *testing.T) {
 	runtimeID := uuid.NewString()
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
 	injected := errors.New("injected schedule failure")
 	scheduler := &recordingHeartbeatScheduler{err: injected}
-	h := &Handler{LivenessStore: fake, HeartbeatScheduler: scheduler}
-	stale := time.Now().Add(-2 * runtimeHeartbeatDBFlushInterval)
+	h := &Handler{HeartbeatScheduler: scheduler}
+	stale := time.Now().Add(-2 * time.Minute)
 	lease := daemonws.NewRuntimeLease("workspace-1", "online", stale, true)
 
-	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease, nil); !errors.Is(err, injected) {
+	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease); !errors.Is(err, injected) {
 		t.Fatalf("recordHeartbeatLease error = %v, want injected failure", err)
 	}
 	if got := lease.Snapshot().LastSeenAt; !got.Equal(stale) {
@@ -189,14 +132,12 @@ func TestRecordHeartbeatLeaseOfflineTransitionIsSynchronous(t *testing.T) {
 	}
 	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
 	setRuntimeStatus(t, runtimeID, "offline")
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
 	scheduler := NewBatchedHeartbeatScheduler(testHandler.Queries, time.Hour, nil)
 	h := *testHandler
-	h.LivenessStore = fake
 	h.HeartbeatScheduler = scheduler
 	lease := daemonws.NewRuntimeLease(testWorkspaceID, "offline", time.Now(), true)
 
-	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease, nil); err != nil {
+	if err := h.recordHeartbeatLease(context.Background(), runtimeID, lease); err != nil {
 		t.Fatalf("recordHeartbeatLease: %v", err)
 	}
 
@@ -212,18 +153,14 @@ func TestRecordHeartbeatLeaseOfflineTransitionIsSynchronous(t *testing.T) {
 	}
 }
 
-// TestRecordHeartbeat_NoopStoreAlwaysWritesDB confirms that without a Redis
+// TestRecordHeartbeat_AlwaysWritesDB confirms that without a Redis
 // LivenessStore the heartbeat path keeps the legacy behavior: every call
 // bumps last_seen_at on the DB row.
-func TestRecordHeartbeat_NoopStoreAlwaysWritesDB(t *testing.T) {
+func TestRecordHeartbeat_AlwaysWritesDB(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
 	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
-
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = NewNoopLivenessStore()
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
 
 	// Pin last_seen_at to "just now" to ensure the DB-flush condition is not
 	// what's driving the write.
@@ -233,45 +170,13 @@ func TestRecordHeartbeat_NoopStoreAlwaysWritesDB(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
+	if err := testHandler.recordHeartbeat(context.Background(), rt); err != nil {
 		t.Fatalf("recordHeartbeat: %v", err)
 	}
 
 	_, lastSeen, _ := readRuntimeRow(t, runtimeID)
 	if !lastSeen.After(before) {
 		t.Fatalf("noop-store heartbeat did not bump last_seen_at: before=%s after=%s", before, lastSeen)
-	}
-}
-
-// TestRecordHeartbeat_RedisAvailableSkipsDBWithinFlushWindow confirms the hot
-// path: when Redis is the source of truth and the row is fresh, the heartbeat
-// touches Redis but does NOT rewrite the DB row.
-func TestRecordHeartbeat_RedisAvailableSkipsDBWithinFlushWindow(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
-
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = fake
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
-
-	// Pin last_seen_at to "just now" so we are inside the flush window.
-	setRuntimeLastSeenAt(t, runtimeID, time.Now())
-	rt := loadRuntime(t, runtimeID)
-	before := rt.LastSeenAt.Time
-
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
-		t.Fatalf("recordHeartbeat: %v", err)
-	}
-
-	if fake.touchCount() != 1 {
-		t.Fatalf("expected exactly one Touch, got %d", fake.touchCount())
-	}
-	_, lastSeen, _ := readRuntimeRow(t, runtimeID)
-	if !lastSeen.Equal(before) {
-		t.Fatalf("DB last_seen_at should not have been rewritten within flush window: before=%s after=%s", before, lastSeen)
 	}
 }
 
@@ -284,17 +189,12 @@ func TestRecordHeartbeat_DBFlushOnStaleRow(t *testing.T) {
 	}
 	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
 
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = fake
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
-
 	// Push last_seen_at past the flush threshold.
-	stale := time.Now().Add(-2 * runtimeHeartbeatDBFlushInterval)
+	stale := time.Now().Add(-2 * time.Minute)
 	setRuntimeLastSeenAt(t, runtimeID, stale)
 	rt := loadRuntime(t, runtimeID)
 
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
+	if err := testHandler.recordHeartbeat(context.Background(), rt); err != nil {
 		t.Fatalf("recordHeartbeat: %v", err)
 	}
 
@@ -304,19 +204,11 @@ func TestRecordHeartbeat_DBFlushOnStaleRow(t *testing.T) {
 	}
 }
 
-// TestRecordHeartbeat_OfflineToOnlineForcesDBWrite confirms that an offline
-// row's first heartbeat always rewrites the DB to flip status, even with
-// Redis healthy.
 func TestRecordHeartbeat_OfflineToOnlineForcesDBWrite(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")
 	}
 	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
-
-	fake := &fakeLivenessStore{available: true, aliveOK: true}
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = fake
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
 
 	setRuntimeStatus(t, runtimeID, "offline")
 	// Keep last_seen_at fresh so the DB-flush condition is not what's
@@ -327,7 +219,7 @@ func TestRecordHeartbeat_OfflineToOnlineForcesDBWrite(t *testing.T) {
 		t.Fatalf("setup: status = %q, want offline", rt.Status)
 	}
 
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
+	if err := testHandler.recordHeartbeat(context.Background(), rt); err != nil {
 		t.Fatalf("recordHeartbeat: %v", err)
 	}
 
@@ -350,14 +242,13 @@ func TestRecordHeartbeat_RecoveryPublishesOnce(t *testing.T) {
 
 	h := *testHandler
 	h.Bus = events.New()
-	h.LivenessStore = NewNoopLivenessStore()
 	h.HeartbeatScheduler = NewPassthroughHeartbeatScheduler(h.Queries)
 	var refreshes []events.Event
 	h.Bus.Subscribe(protocol.EventDaemonRegister, func(event events.Event) {
 		refreshes = append(refreshes, event)
 	})
 
-	if err := h.recordHeartbeat(context.Background(), loadRuntime(t, runtimeID), nil); err != nil {
+	if err := h.recordHeartbeat(context.Background(), loadRuntime(t, runtimeID)); err != nil {
 		t.Fatalf("recovery recordHeartbeat: %v", err)
 	}
 	if len(refreshes) != 1 {
@@ -370,7 +261,7 @@ func TestRecordHeartbeat_RecoveryPublishesOnce(t *testing.T) {
 		t.Fatalf("refresh payload = %#v, want heartbeat_recovery", refreshes[0].Payload)
 	}
 
-	if err := h.recordHeartbeat(context.Background(), loadRuntime(t, runtimeID), nil); err != nil {
+	if err := h.recordHeartbeat(context.Background(), loadRuntime(t, runtimeID)); err != nil {
 		t.Fatalf("ordinary recordHeartbeat: %v", err)
 	}
 	if len(refreshes) != 1 {
@@ -398,39 +289,6 @@ func TestNotifyRuntimeRecovered_PublishesKnownWorkspaceWithoutLookup(t *testing.
 	}
 }
 
-// TestRecordHeartbeat_TouchErrorFallsBackToDB confirms graceful degradation:
-// if Redis Touch errors, the heartbeat still writes the DB so the sweeper's
-// DB-only fallback path observes a fresh last_seen_at.
-func TestRecordHeartbeat_TouchErrorFallsBackToDB(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	runtimeID := createRuntimeLocalSkillTestRuntime(t, testUserID)
-
-	fake := &fakeLivenessStore{
-		available: true,
-		touchErr:  errors.New("simulated redis outage"),
-	}
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = fake
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
-
-	pinRuntimeLastSeenAtToDBNow(t, runtimeID)
-	rt := loadRuntime(t, runtimeID)
-	before := rt.LastSeenAt.Time
-
-	time.Sleep(50 * time.Millisecond)
-
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
-		t.Fatalf("recordHeartbeat: %v", err)
-	}
-
-	_, lastSeen, _ := readRuntimeRow(t, runtimeID)
-	if !lastSeen.After(before) {
-		t.Fatalf("Touch failure should have fallen back to a DB write: before=%s after=%s", before, lastSeen)
-	}
-}
-
 // TestRecordHeartbeat_SweeperRaceRecoversOnline pins the regression for the
 // status-snapshot race: rt.Status was read from a prior SELECT, but the
 // sweeper can flip the row to offline between that SELECT and the heartbeat's
@@ -449,9 +307,6 @@ func TestRecordHeartbeat_SweeperRaceRecoversOnline(t *testing.T) {
 	// without any Redis interference. The race is independent of the
 	// liveness store — it lives entirely between the rt.Status snapshot
 	// and the DB UPDATE.
-	orig := testHandler.LivenessStore
-	testHandler.LivenessStore = NewNoopLivenessStore()
-	t.Cleanup(func() { testHandler.LivenessStore = orig })
 
 	// Snapshot the runtime while it is still online.
 	rt := loadRuntime(t, runtimeID)
@@ -463,7 +318,7 @@ func TestRecordHeartbeat_SweeperRaceRecoversOnline(t *testing.T) {
 	// snapshot and the heartbeat's UPDATE.
 	setRuntimeStatus(t, runtimeID, "offline")
 
-	if err := testHandler.recordHeartbeat(context.Background(), rt, nil); err != nil {
+	if err := testHandler.recordHeartbeat(context.Background(), rt); err != nil {
 		t.Fatalf("recordHeartbeat: %v", err)
 	}
 

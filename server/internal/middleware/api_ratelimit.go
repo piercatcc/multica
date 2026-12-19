@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"math"
 	"net"
 	"net/http"
@@ -12,11 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/go-redis/redis_rate/v10"
-	"github.com/redis/go-redis/v9"
-
-	"github.com/multica-ai/multica/server/internal/auth"
-	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -42,17 +36,11 @@ const (
 	APIRateLimitAllow       = "allow"
 	APIRateLimitWouldReject = "would_reject"
 	APIRateLimitReject      = "reject"
-	APIRateLimitFailOpen    = "fail_open"
 )
 
 const (
 	// APIRateLimitCode is the stable error code of a 429 from this limiter.
 	APIRateLimitCode = "RATELIMITED"
-
-	// apiRateLimitTimeout bounds the Redis round trips one request spends on
-	// the limiter. Past it the request is admitted: a slow Redis must not
-	// slow every API call down with it.
-	apiRateLimitTimeout = 100 * time.Millisecond
 )
 
 // APIRateLimitAction controls locally configured request limits.
@@ -98,11 +86,7 @@ type APIRateLimitMetrics interface {
 	RecordAPIRateLimitDecision(class, decision string)
 }
 
-// APIRateLimitDeps are the limiter's collaborators. Redis is required: without
-// it the limiter is off. Redis should honor context deadlines
-// (ContextTimeoutEnabled) so apiRateLimitTimeout holds.
 type APIRateLimitDeps struct {
-	Redis   redis.UniversalClient
 	Queries *db.Queries
 	Metrics APIRateLimitMetrics
 }
@@ -110,16 +94,13 @@ type APIRateLimitDeps struct {
 // APIRateLimiter is the per-caller leaky-bucket limit on the authenticated
 // REST API (MUL-11336). A nil *APIRateLimiter admits everything.
 type APIRateLimiter struct {
-	cfg         APIRateLimitConfig
-	limiter     *redis_rate.Limiter
-	queries     *db.Queries
-	memberships *auth.MembershipCache
-	metrics     APIRateLimitMetrics
-	top         *apiRateLimitTop
+	buckets localBuckets
+	cfg     APIRateLimitConfig
+	queries *db.Queries
+	metrics APIRateLimitMetrics
+	top     *apiRateLimitTop
 }
 
-// NewAPIRateLimiter returns nil, admitting everything, when there is no Redis
-// or nothing to limit.
 func NewAPIRateLimiter(cfg APIRateLimitConfig, deps APIRateLimitDeps) *APIRateLimiter {
 	configured := false
 	for _, class := range []APIRateLimitClass{APIRateLimitPAT, APIRateLimitSession, APIRateLimitTask, APIRateLimitUnauthenticated} {
@@ -128,17 +109,11 @@ func NewAPIRateLimiter(cfg APIRateLimitConfig, deps APIRateLimitDeps) *APIRateLi
 	if !configured {
 		return nil
 	}
-	if deps.Redis == nil {
-		slog.Warn("api rate limit: configured but REDIS_URL is unset; requests are not limited")
-		return nil
-	}
 	return &APIRateLimiter{
-		cfg:         cfg,
-		limiter:     redis_rate.NewLimiter(deps.Redis),
-		queries:     deps.Queries,
-		memberships: auth.NewMembershipCache(deps.Redis),
-		metrics:     deps.Metrics,
-		top:         &apiRateLimitTop{},
+		cfg:     cfg,
+		queries: deps.Queries,
+		metrics: deps.Metrics,
+		top:     &apiRateLimitTop{},
 	}
 }
 
@@ -198,7 +173,7 @@ func (l *APIRateLimiter) Endpoint(name string, limit int, period time.Duration) 
 
 // AuthFailures limits failed authentication per client IP. Mount it before
 // Auth. Only a 401 from Auth is counted, so an authenticated request is never
-// affected and costs no Redis call; a failure past the limit is answered with
+// affected. A failure past the limit is answered with
 // 429 instead of 401.
 func (l *APIRateLimiter) AuthFailures(next http.Handler) http.Handler {
 	if l == nil {
@@ -256,17 +231,14 @@ func (w *authFailureWriter) Write(p []byte) (int, error) {
 // admit counts the request in b and reports whether it may proceed. It writes
 // the rate limit headers, and the 429 when it refuses.
 func (l *APIRateLimiter) admit(w http.ResponseWriter, r *http.Request, b apiBucket, h rateLimitHeaders) bool {
-	res, ok := l.allow(r.Context(), b)
-	if !ok {
-		return true
-	}
+	res := l.buckets.take(b.key, b.limit, b.period)
 	w.Header().Set(h.limit, strconv.Itoa(b.limit))
-	w.Header().Set(h.remaining, strconv.Itoa(res.Remaining))
-	w.Header().Set(h.reset, strconv.FormatInt(time.Now().Add(res.ResetAfter).UnixMilli(), 10))
+	w.Header().Set(h.remaining, strconv.Itoa(res.remaining))
+	w.Header().Set(h.reset, strconv.FormatInt(time.Now().Add(res.resetAfter).UnixMilli(), 10))
 	if h.name != "" {
 		w.Header().Set(h.name, b.scope)
 	}
-	if res.Allowed > 0 {
+	if res.allowed {
 		l.record(b, APIRateLimitAllow)
 		return true
 	}
@@ -276,22 +248,8 @@ func (l *APIRateLimiter) admit(w http.ResponseWriter, r *http.Request, b apiBuck
 		return true
 	}
 	l.record(b, APIRateLimitReject)
-	writeAPIRateLimited(w, b, res.RetryAfter)
+	writeAPIRateLimited(w, b, res.retryAfter)
 	return false
-}
-
-// allow takes one request from b. ok=false means Redis failed or was too slow
-// and the request is admitted without being counted.
-func (l *APIRateLimiter) allow(ctx context.Context, b apiBucket) (*redis_rate.Result, bool) {
-	ctx, cancel := context.WithTimeout(ctx, apiRateLimitTimeout)
-	defer cancel()
-	res, err := l.limiter.Allow(ctx, b.key, redis_rate.Limit{Rate: b.limit, Burst: b.limit, Period: b.period})
-	if err != nil {
-		l.record(b, APIRateLimitFailOpen)
-		slog.Debug("api rate limit: redis unavailable; admitting request", "class", b.class, "error", err)
-		return nil, false
-	}
-	return res, true
 }
 
 func (l *APIRateLimiter) record(b apiBucket, decision string) {
@@ -350,13 +308,7 @@ func (l *APIRateLimiter) bucket(r *http.Request) (apiBucket, bool) {
 	if pat, ok := PersonalAccessTokenFromContext(ctx); ok && pat.WorkspaceID != "" {
 		workspaceID = pat.WorkspaceID
 	} else {
-		var ok bool
-		if workspaceID, ok = l.memberWorkspace(ctx, userID, bucketWorkspace(r, class)); !ok {
-			// Redis is failing: counting would fail too, and the database
-			// must not take every membership check instead.
-			l.record(apiBucket{class: class}, APIRateLimitFailOpen)
-			return apiBucket{}, false
-		}
+		workspaceID = l.memberWorkspace(ctx, userID, bucketWorkspace(r, class))
 	}
 	if workspaceID == "" {
 		return envBucket("account", userID)
@@ -386,48 +338,27 @@ func bucketWorkspace(r *http.Request, class APIRateLimitClass) string {
 }
 
 // memberWorkspace returns the workspace named by id when the user is a member
-// of it, so a made-up workspace ID cannot open a fresh bucket. Anything else,
-// "", counts in the user's own bucket. ok=false means the membership cache's
-// Redis failed, and the request should be admitted uncounted.
-func (l *APIRateLimiter) memberWorkspace(ctx context.Context, userID, id string) (string, bool) {
+// of it. Otherwise the request counts against the account limit.
+func (l *APIRateLimiter) memberWorkspace(ctx context.Context, userID, id string) string {
 	if id == "" || l.queries == nil {
-		return "", true
+		return ""
 	}
 	wsUUID, err := util.ParseUUID(id)
 	if err != nil {
-		return "", true
+		return ""
 	}
 	userUUID, err := util.ParseUUID(userID)
 	if err != nil {
-		return "", true
+		return ""
 	}
 	workspaceID := util.UUIDToString(wsUUID)
-	cacheCtx, cancel := context.WithTimeout(ctx, apiRateLimitTimeout)
-	defer cancel()
-	cached, err := l.memberships.Lookup(cacheCtx, userID, workspaceID)
-	if err != nil {
-		slog.Debug("api rate limit: membership cache unavailable; admitting request", "error", err)
-		return "", false
-	}
-	if cached {
-		return workspaceID, true
-	}
-	member, err := l.queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
+	_, err = l.queries.GetMemberByUserAndWorkspace(ctx, db.GetMemberByUserAndWorkspaceParams{
 		UserID: userUUID, WorkspaceID: wsUUID,
 	})
 	if err != nil {
-		return "", true
+		return ""
 	}
-	// Every reader takes a cached entry for a member who is not a guest, and
-	// some skip the guest checks on a hit. A guest still counts in the
-	// workspace, but is looked up each time, as the handlers do.
-	if !projectaccess.IsGuestRole(member.Role) {
-		// Its own budget: the lookup and the query may have spent the first.
-		setCtx, cancelSet := context.WithTimeout(context.WithoutCancel(ctx), apiRateLimitTimeout)
-		defer cancelSet()
-		l.memberships.Set(setCtx, userID, workspaceID)
-	}
-	return workspaceID, true
+	return workspaceID
 }
 
 type rateLimitHeaders struct{ limit, remaining, reset, name string }

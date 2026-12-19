@@ -35,7 +35,7 @@ type IssueService struct {
 	Queries   *db.Queries
 	TxStarter TxStarter
 	Bus       *events.Bus
-	Analytics analytics.Client
+
 	// Metrics is the shared business-metrics collector. Wired by
 	// cmd/server/router.go after construction; nil in tests / self-hosted
 	// without the metrics listener — obsmetrics.RecordEvent treats a nil
@@ -44,12 +44,12 @@ type IssueService struct {
 	TaskService *TaskService
 }
 
-func NewIssueService(q *db.Queries, tx TxStarter, bus *events.Bus, ac analytics.Client, ts *TaskService) *IssueService {
+func NewIssueService(q *db.Queries, tx TxStarter, bus *events.Bus, ts *TaskService) *IssueService {
 	return &IssueService{
-		Queries:     q,
-		TxStarter:   tx,
-		Bus:         bus,
-		Analytics:   ac,
+		Queries:   q,
+		TxStarter: tx,
+		Bus:       bus,
+
 		TaskService: ts,
 	}
 }
@@ -118,12 +118,6 @@ type IssueCreateOpts struct {
 	// use the agent UUID here (the creator_id column is the daemon
 	// owner). Empty falls back to CreatorID.
 	ActorID string
-
-	// AnalyticsAgentID is the agent associated with the issue for
-	// analytics purposes (assignee agent or, for agent-created issues,
-	// the creator agent). Resolved by the caller because it depends on
-	// transport context.
-	AnalyticsAgentID string
 
 	// Platform tags the IssueCreated analytics + business-metrics event
 	// with the client surface the request came in on (web / desktop /
@@ -643,7 +637,11 @@ func (s *IssueService) createOnce(ctx context.Context, p IssueCreateParams, opts
 	}
 
 	s.publishIssueCreated(issue, attachments, labels, p.CreatorType, actorID, opts)
-	s.captureCreatedAnalytics(issue, p.CreatorType, actorID, opts)
+	source := analytics.SourceManual
+	if issue.OriginType.Valid && issue.OriginType.String == "autopilot" {
+		source = analytics.SourceAutopilot
+	}
+	s.Metrics.RecordIssueCreated(source, opts.Platform)
 	if !opts.SuppressRun && opts.AssignedAgentRunFireAt.IsZero() {
 		assignedTaskID = s.maybeEnqueueOnAssign(ctx, issue, p.CreatorType, actorID, opts.AssignedAgentRunFireAt)
 	}
@@ -884,54 +882,6 @@ func (s *IssueService) publishIssueAttachmentsChanged(issue db.Issue, actorID pg
 		ActorID:     util.UUIDToString(actorID),
 		Payload:     payload,
 	})
-}
-
-func (s *IssueService) captureCreatedAnalytics(issue db.Issue, creatorType, actorID string, opts IssueCreateOpts) {
-	if s.Analytics == nil {
-		return
-	}
-	source, taskID, autopilotRunID := classifyOrigin(issue, opts)
-	analyticsActorID := actorID
-	if creatorType == "agent" {
-		analyticsActorID = "agent:" + actorID
-	}
-	obsmetrics.RecordEvent(s.Analytics, s.Metrics, analytics.IssueCreated(
-		analyticsActorID,
-		util.UUIDToString(issue.WorkspaceID),
-		util.UUIDToString(issue.ID),
-		opts.AnalyticsAgentID,
-		taskID,
-		autopilotRunID,
-		source,
-		opts.Platform,
-	))
-}
-
-// classifyOrigin maps the issue's origin_type / origin_id columns into the
-// analytics source labels. Unknown origin_type falls back to SourceManual
-// with the warning logged — analytics drift is preferable to dropping the
-// event entirely.
-func classifyOrigin(issue db.Issue, opts IssueCreateOpts) (source, taskID, autopilotRunID string) {
-	source = analytics.SourceManual
-	if !issue.OriginType.Valid {
-		return source, "", ""
-	}
-	originID := util.UUIDToString(issue.OriginID)
-	switch issue.OriginType.String {
-	case "quick_create", "agent_create":
-		// Both link the issue back to the agent_task_queue row that created it
-		// (agent_create is the ordinary agent `issue create` path, MUL-4305);
-		// surface that task id and keep the manual source label.
-		return analytics.SourceManual, originID, ""
-	case "autopilot":
-		return analytics.SourceAutopilot, "", originID
-	default:
-		slog.Warn("analytics: unknown issue origin type",
-			"origin_type", issue.OriginType.String,
-			"issue_id", util.UUIDToString(issue.ID),
-		)
-		return analytics.SourceManual, "", ""
-	}
 }
 
 // createWorkflow resolves the workflow whose statuses a new issue may take:

@@ -45,7 +45,7 @@ func TestIssueCreateHealsCounterDrift(t *testing.T) {
 		t.Fatalf("set issue_counter behind MAX(number): %v", err)
 	}
 
-	svc := NewIssueService(queries, pool, nil, nil, nil)
+	svc := NewIssueService(queries, pool, nil, nil)
 	result, err := svc.Create(ctx, IssueCreateParams{
 		WorkspaceID: workspaceID,
 		Title:       "created against a drifted counter",
@@ -135,7 +135,7 @@ func TestIssueCreateOnHealthyWorkspaceAllocatesCounterPlusOne(t *testing.T) {
 	workspaceID := util.MustParseUUID(workspaceIDString)
 	userID := util.MustParseUUID(userIDString)
 
-	svc := NewIssueService(queries, pool, nil, nil, nil)
+	svc := NewIssueService(queries, pool, nil, nil)
 	result, err := svc.Create(ctx, IssueCreateParams{
 		WorkspaceID: workspaceID,
 		Title:       "created against a healthy counter",
@@ -178,7 +178,7 @@ func TestConcurrentIssueCreatesNeverShareANumber(t *testing.T) {
 	userID := util.MustParseUUID(userIDString)
 
 	const creates = 8
-	svc := NewIssueService(queries, pool, nil, nil, nil)
+	svc := NewIssueService(queries, pool, nil, nil)
 
 	start := make(chan struct{})
 	type createResult struct {

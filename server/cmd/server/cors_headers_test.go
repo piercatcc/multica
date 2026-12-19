@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/gorilla/websocket"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
@@ -17,7 +16,7 @@ import (
 func TestRouterCORSContract(t *testing.T) {
 	const origin = "https://cors-client.example"
 	t.Setenv("CORS_ALLOWED_ORIGINS", origin)
-	router := NewRouter(nil, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
+	router := NewRouter(nil, realtime.NewHub(), events.New())
 
 	t.Run("preflight accepts browser request headers", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodOptions, "/api/config", nil)
@@ -95,7 +94,7 @@ func headerListContains(header, want string) bool {
 func TestRouterCORSAllowsTheCSRFHeader(t *testing.T) {
 	const origin = "https://cors-client.example"
 	t.Setenv("CORS_ALLOWED_ORIGINS", origin)
-	router := NewRouter(nil, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil)
+	router := NewRouter(nil, realtime.NewHub(), events.New())
 
 	req := httptest.NewRequest(http.MethodOptions, "/api/config", nil)
 	req.Header.Set("Origin", origin)
@@ -136,7 +135,7 @@ func TestRouterWebSocketOriginSharesTheCORSAllowlist(t *testing.T) {
 	const origin = "http://proxy.example.internal:3000"
 	t.Setenv("FRONTEND_ORIGIN", "http://10.0.0.5:3000")
 	t.Setenv("CORS_ALLOWED_ORIGINS", origin)
-	srv := httptest.NewServer(NewRouter(nil, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil))
+	srv := httptest.NewServer(NewRouter(nil, realtime.NewHub(), events.New()))
 	t.Cleanup(srv.Close)
 	// No auth cookie, so the handshake reaches the origin check without a
 	// database lookup; the workspace id only has to be present.

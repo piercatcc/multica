@@ -12,12 +12,11 @@ import (
 )
 
 type RegistryOptions struct {
-	Pool        *pgxpool.Pool
-	ReplicaPool *pgxpool.Pool
-	Realtime    *realtime.Metrics
-	DaemonWS    *daemonws.Metrics
-	Version     string
-	Commit      string
+	Pool     *pgxpool.Pool
+	Realtime *realtime.Metrics
+	DaemonWS *daemonws.Metrics
+	Version  string
+	Commit   string
 }
 
 type Registry struct {
@@ -27,8 +26,6 @@ type Registry struct {
 	Business     *BusinessMetrics
 	ChannelMedia *ChannelMediaReconcilerMetrics
 	ChannelLease *ChannelLeaseMetrics
-	Wecom        *WecomMetrics
-	DBRouting    *DBRoutingMetrics
 }
 
 func NewRegistry(opts RegistryOptions) *Registry {
@@ -58,13 +55,8 @@ func NewRegistry(opts RegistryOptions) *Registry {
 	channelLease := NewChannelLeaseMetrics()
 	reg.MustRegister(channelLease.Collectors()...)
 
-	wecomMetrics := NewWecomMetrics()
-	reg.MustRegister(wecomMetrics.Collectors()...)
-	dbRoutingMetrics := NewDBRoutingMetrics()
-	reg.MustRegister(dbRoutingMetrics.Collectors()...)
-
 	if opts.Pool != nil {
-		reg.MustRegister(NewDBCollector(opts.Pool, opts.ReplicaPool))
+		reg.MustRegister(NewDBCollector(opts.Pool))
 	}
 	if opts.Realtime != nil {
 		reg.MustRegister(NewRealtimeCollector(opts.Realtime))
@@ -80,8 +72,6 @@ func NewRegistry(opts RegistryOptions) *Registry {
 		Business:     businessMetrics,
 		ChannelMedia: channelMedia,
 		ChannelLease: channelLease,
-		Wecom:        wecomMetrics,
-		DBRouting:    dbRoutingMetrics,
 	}
 }
 

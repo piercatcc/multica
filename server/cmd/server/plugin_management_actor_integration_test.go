@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
@@ -73,7 +72,7 @@ func newPluginConsentFixture(t *testing.T) *pluginConsentFixture {
 	t.Setenv("MULTICA_PLUGIN_SURFACE_ORIGIN", "https://plugin-content.example.test")
 	flags := featureflag.NewStaticProvider()
 	flags.Set(featureflags.PluginsV1, featureflag.Rule{Default: true})
-	router, h := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil,
+	router, h := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(),
 		RouterOptions{FeatureFlags: featureflag.NewService(flags)})
 	h.PluginService.LocalDir = t.TempDir()
 	dir := filepath.Join(h.PluginService.LocalDir, "consent")

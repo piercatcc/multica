@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -54,16 +53,6 @@ type rejectIssueCommitTx struct {
 	pgx.Tx
 	err error
 }
-
-type recordingIssueAnalytics struct {
-	events []analytics.Event
-}
-
-func (a *recordingIssueAnalytics) Capture(event analytics.Event) {
-	a.events = append(a.events, event)
-}
-
-func (*recordingIssueAnalytics) Close() {}
 
 func (t *rejectIssueCommitTx) Commit(ctx context.Context) error {
 	_ = t.Tx.Rollback(ctx)
@@ -178,7 +167,7 @@ func TestCreateMediaGatedIssueCommitsDeferredTaskAtomicallyBeforeCreatedEvent(t 
 		Queries:      q,
 		TxStarter:    pool,
 		Bus:          bus,
-		AppOverlay:     &stubOverlayBuilder{resp: createdOverlay},
+		AppOverlay:   &stubOverlayBuilder{resp: createdOverlay},
 		FeatureFlags: connectedAppsTestFlags(true),
 		Wakeup:       wakeup,
 	}
@@ -204,7 +193,7 @@ func TestCreateMediaGatedIssueCommitsDeferredTaskAtomicallyBeforeCreatedEvent(t 
 			VALUES ($1, $2, $3, 'queued', 1)
 			RETURNING id`, agentUUID, runtimeID, issueID).Scan(&competingTaskID)
 	}}
-	issueService := NewIssueService(q, txStarter, bus, nil, taskService)
+	issueService := NewIssueService(q, txStarter, bus, taskService)
 
 	var callbackErr error
 	var mergedCommentID pgtype.UUID
@@ -333,9 +322,8 @@ func TestCreateIssuePropertiesCommitFailureHasNoSideEffects(t *testing.T) {
 	createdEvents := 0
 	bus.Subscribe(protocol.EventIssueCreated, func(events.Event) { createdEvents++ })
 	taskService := &TaskService{Queries: q, TxStarter: pool, Bus: bus}
-	analyticsSink := &recordingIssueAnalytics{}
 	injected := errors.New("injected issue commit failure")
-	issueService := NewIssueService(q, &rejectIssueCommitTxStarter{pool: pool, err: injected}, bus, analyticsSink, taskService)
+	issueService := NewIssueService(q, &rejectIssueCommitTxStarter{pool: pool, err: injected}, bus, taskService)
 	var taskCountBefore int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM agent_task_queue WHERE agent_id = $1`, agentUUID).Scan(&taskCountBefore); err != nil {
 		t.Fatalf("count tasks before create: %v", err)
@@ -362,9 +350,6 @@ func TestCreateIssuePropertiesCommitFailureHasNoSideEffects(t *testing.T) {
 	}
 	if createdEvents != 0 {
 		t.Fatalf("published %d issue:created events after failed commit", createdEvents)
-	}
-	if len(analyticsSink.events) != 0 {
-		t.Fatalf("captured %d analytics events after failed commit", len(analyticsSink.events))
 	}
 	var issueCount, taskCountAfter int
 	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM issue WHERE workspace_id = $1 AND title = 'properties commit failure'`, workspaceUUID).Scan(&issueCount); err != nil {
@@ -411,7 +396,7 @@ func TestCreateIssuePropertiesAreVisibleAtCommitBeforeEnqueue(t *testing.T) {
 		propertyChangedEvents++
 	})
 	taskService := &TaskService{Queries: q, TxStarter: pool, Bus: bus}
-	issueService := NewIssueService(q, txStarter, bus, nil, taskService)
+	issueService := NewIssueService(q, txStarter, bus, taskService)
 
 	result, err := issueService.Create(ctx, IssueCreateParams{
 		WorkspaceID:  workspaceUUID,
@@ -511,7 +496,7 @@ func TestHydrateDeferredChannelIssueTaskOverlayDoesNotOverwriteMergedCommentPlan
 	}
 	hydratingService := &TaskService{
 		Queries:      q,
-		AppOverlay:     hydrationBuilder,
+		AppOverlay:   hydrationBuilder,
 		FeatureFlags: connectedAppsTestFlags(true),
 	}
 	if err := hydratingService.hydrateDeferredChannelIssueTaskOverlay(ctx, task); err != nil {

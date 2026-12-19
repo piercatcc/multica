@@ -1,15 +1,8 @@
 package metrics
 
 import (
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/prometheus/client_golang/prometheus"
 )
-
-// PR3: funnel / commercial / community counters paired with PostHog events.
-//
-// Every PostHog Capture(...) call site goes through metrics.RecordEvent(...)
-// (see event_recorder.go) so the two sides cannot drift. Lint test in
-// business_pairing_test.go enforces that.
 
 // runtimeReadyBuckets covers cold-start runtime readiness from <1s to ~5min.
 // Most provider boots land in 5–60s; the long tail catches stuck pulls.
@@ -197,111 +190,143 @@ func (e *businessEventMetrics) collectors() []prometheus.Collector {
 	}
 }
 
-// RecordEvent increments the matching Prometheus counter and, for any event
-// that still ships to PostHog, enqueues the PostHog event too — so the two
-// cannot drift. Pass `client = nil` (no PostHog) or `m = nil` (no metrics)
-// safely; both sides are best-effort and never block the request path.
-//
-// As of MUL-4127 every server-side event is flagged by analytics.IsMetricsOnly
-// (all product events plus the runtime_* / autopilot_run_* lifecycle), so the
-// client.Capture below is skipped for all of them — server analytics is served
-// from the DB and Grafana, not PostHog. The Capture path is retained only so a
-// future non-metrics-only event name would still ship.
-//
-// This is the canonical way to record any funnel / community / commercial event
-// from server code. Direct analytics.Client.Capture(...) with an event
-// constructed from analytics.* is rejected by the lint test in
-// business_pairing_test.go.
-func RecordEvent(client analytics.Client, m *BusinessMetrics, ev analytics.Event) {
-	if client != nil && !analytics.IsMetricsOnly(ev.Name) {
-		client.Capture(ev)
-	}
-	if m != nil {
-		m.IncForEvent(ev)
-	}
-}
-
-// IncForEvent dispatches an analytics.Event to the matching Prometheus counter.
-// Unknown event names are silently ignored — the lint test in
-// business_pairing_test.go is responsible for catching missing dispatch entries.
-func (m *BusinessMetrics) IncForEvent(ev analytics.Event) {
+func (m *BusinessMetrics) RecordSignup(labelSignupSource string) {
 	if m == nil || m.events == nil {
 		return
 	}
-	switch ev.Name {
-	case analytics.EventSignup:
-		m.events.signup.WithLabelValues(NormalizeSignupSource(stringProp(ev.Properties, "signup_source"))).Inc()
-	case analytics.EventWorkspaceCreated:
-		m.events.workspaceCreated.WithLabelValues(NormalizeTaskSource(stringProp(ev.Properties, "source"))).Inc()
-	case analytics.EventIssueCreated:
-		m.events.issueCreated.WithLabelValues(
-			NormalizeTaskSource(stringProp(ev.Properties, "source")),
-			NormalizePlatform(stringProp(ev.Properties, "platform")),
-		).Inc()
-	case analytics.EventChatMessageSent:
-		m.events.chatMessageSent.WithLabelValues(NormalizePlatform(stringProp(ev.Properties, "platform"))).Inc()
-	case analytics.EventAgentCreated:
-		m.events.agentCreated.WithLabelValues(
-			NormalizeRuntimeMode(stringProp(ev.Properties, "runtime_mode")),
-			NormalizeTaskSource(stringProp(ev.Properties, "source")),
-		).Inc()
-	case analytics.EventSquadCreated:
-		m.events.squadCreated.WithLabelValues().Inc()
-	case analytics.EventAutopilotCreated:
-		m.events.autopilotCreated.WithLabelValues(NormalizeAutopilotCadence(stringProp(ev.Properties, "cadence"))).Inc()
-	case analytics.EventIssueExecuted:
-		m.events.issueExecuted.WithLabelValues(NormalizeTaskSource(stringProp(ev.Properties, "source"))).Inc()
-	case analytics.EventRuntimeRegistered:
-		m.events.runtimeRegistered.WithLabelValues(
-			NormalizeRuntimeMode(stringProp(ev.Properties, "runtime_mode")),
-			NormalizeRuntimeProvider(stringProp(ev.Properties, "provider")),
-		).Inc()
-	case analytics.EventRuntimeReady:
-		runtimeMode := NormalizeRuntimeMode(stringProp(ev.Properties, "runtime_mode"))
-		provider := NormalizeRuntimeProvider(stringProp(ev.Properties, "provider"))
-		m.events.runtimeReady.WithLabelValues(runtimeMode, provider).Inc()
-		if d := int64Prop(ev.Properties, "ready_duration_ms"); d > 0 {
-			m.events.runtimeReadySeconds.WithLabelValues(runtimeMode, provider).Observe(float64(d) / 1000.0)
-		}
-	case analytics.EventRuntimeFailed:
-		m.events.runtimeFailed.WithLabelValues(
-			NormalizeRuntimeMode(stringProp(ev.Properties, "runtime_mode")),
-			NormalizeRuntimeProvider(stringProp(ev.Properties, "provider")),
-			NormalizeFailureReason(stringProp(ev.Properties, "failure_reason")),
-			boolLabel(boolProp(ev.Properties, "recoverable")),
-		).Inc()
-	case analytics.EventRuntimeOffline:
-		m.events.runtimeOffline.WithLabelValues(
-			NormalizeRuntimeMode(stringProp(ev.Properties, "runtime_mode")),
-			NormalizeRuntimeProvider(stringProp(ev.Properties, "provider")),
-		).Inc()
-	case analytics.EventAutopilotRunStarted:
-		m.events.autopilotRunStarted.WithLabelValues(
-			NormalizeAutopilotCadence(stringProp(ev.Properties, "cadence")),
-			NormalizeAutopilotTrigger(stringProp(ev.Properties, "trigger_kind")),
-		).Inc()
-	case analytics.EventAutopilotRunCompleted:
-		m.events.autopilotRunTerminal.WithLabelValues(
-			NormalizeAutopilotCadence(stringProp(ev.Properties, "cadence")),
-			NormalizeAutopilotTrigger(stringProp(ev.Properties, "trigger_kind")),
-			"completed",
-		).Inc()
-	case analytics.EventAutopilotRunFailed:
-		m.events.autopilotRunTerminal.WithLabelValues(
-			NormalizeAutopilotCadence(stringProp(ev.Properties, "cadence")),
-			NormalizeAutopilotTrigger(stringProp(ev.Properties, "trigger_kind")),
-			"failed",
-		).Inc()
-	default:
-		// agent_task_* lifecycle telemetry is recorded straight to Prometheus
-		// via the typed BusinessMetrics.RecordTask* methods (they take
-		// queue/run/total seconds that an analytics.Event does not carry), so
-		// there is no analytics.Event to dispatch here. Anything else reaching
-		// this default is a missing case and the lint test will fail CI.
+	m.events.signup.WithLabelValues(NormalizeSignupSource(labelSignupSource)).Inc()
+}
+
+func (m *BusinessMetrics) RecordWorkspaceCreated(labelSource string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.workspaceCreated.WithLabelValues(NormalizeTaskSource(labelSource)).Inc()
+}
+
+func (m *BusinessMetrics) RecordIssueCreated(labelSource string, labelPlatform string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.issueCreated.WithLabelValues(
+		NormalizeTaskSource(labelSource),
+		NormalizePlatform(labelPlatform),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordChatMessageSent(labelPlatform string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.chatMessageSent.WithLabelValues(NormalizePlatform(labelPlatform)).Inc()
+}
+
+func (m *BusinessMetrics) RecordAgentCreated(labelRuntimeMode string, labelSource string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.agentCreated.WithLabelValues(
+		NormalizeRuntimeMode(labelRuntimeMode),
+		NormalizeTaskSource(labelSource),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordSquadCreated() {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.squadCreated.WithLabelValues().Inc()
+}
+
+func (m *BusinessMetrics) RecordAutopilotCreated(labelCadence string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.autopilotCreated.WithLabelValues(NormalizeAutopilotCadence(labelCadence)).Inc()
+}
+
+func (m *BusinessMetrics) RecordIssueExecuted(labelSource string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.issueExecuted.WithLabelValues(NormalizeTaskSource(labelSource)).Inc()
+}
+
+func (m *BusinessMetrics) RecordRuntimeRegistered(labelRuntimeMode string, labelProvider string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.runtimeRegistered.WithLabelValues(
+		NormalizeRuntimeMode(labelRuntimeMode),
+		NormalizeRuntimeProvider(labelProvider),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordRuntimeReady(labelRuntimeMode string, labelProvider string, labelReadyDurationMs int64) {
+	if m == nil || m.events == nil {
+		return
+	}
+	runtimeMode := NormalizeRuntimeMode(labelRuntimeMode)
+	provider := NormalizeRuntimeProvider(labelProvider)
+	m.events.runtimeReady.WithLabelValues(runtimeMode, provider).Inc()
+	if d := labelReadyDurationMs; d > 0 {
+		m.events.runtimeReadySeconds.WithLabelValues(runtimeMode, provider).Observe(float64(d) / 1000.0)
 	}
 }
 
-// ---- non-PostHog Record* helpers (typed; no analytics.Event source) -------
+func (m *BusinessMetrics) RecordRuntimeFailed(labelRuntimeMode string, labelProvider string, labelFailureReason string, labelRecoverable bool) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.runtimeFailed.WithLabelValues(
+		NormalizeRuntimeMode(labelRuntimeMode),
+		NormalizeRuntimeProvider(labelProvider),
+		NormalizeFailureReason(labelFailureReason),
+		boolLabel(labelRecoverable),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordRuntimeOffline(labelRuntimeMode string, labelProvider string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.runtimeOffline.WithLabelValues(
+		NormalizeRuntimeMode(labelRuntimeMode),
+		NormalizeRuntimeProvider(labelProvider),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordAutopilotRunStarted(labelCadence string, labelTriggerKind string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.autopilotRunStarted.WithLabelValues(
+		NormalizeAutopilotCadence(labelCadence),
+		NormalizeAutopilotTrigger(labelTriggerKind),
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordAutopilotRunCompleted(labelCadence string, labelTriggerKind string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.autopilotRunTerminal.WithLabelValues(
+		NormalizeAutopilotCadence(labelCadence),
+		NormalizeAutopilotTrigger(labelTriggerKind),
+		"completed",
+	).Inc()
+}
+
+func (m *BusinessMetrics) RecordAutopilotRunFailed(labelCadence string, labelTriggerKind string) {
+	if m == nil || m.events == nil {
+		return
+	}
+	m.events.autopilotRunTerminal.WithLabelValues(
+		NormalizeAutopilotCadence(labelCadence),
+		NormalizeAutopilotTrigger(labelTriggerKind),
+		"failed",
+	).Inc()
+}
 
 // RecordAutopilotRunSkipped counts an autopilot admission-skip with reason.
 func (m *BusinessMetrics) RecordAutopilotRunSkipped(cadence, reason string) {
@@ -399,55 +424,6 @@ func (m *BusinessMetrics) RecordDaemonWSMessageReceived(kind string) {
 }
 
 // ---- property accessors ---------------------------------------------------
-
-func stringProp(props map[string]any, key string) string {
-	if props == nil {
-		return ""
-	}
-	v, ok := props[key]
-	if !ok || v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return ""
-}
-
-func int64Prop(props map[string]any, key string) int64 {
-	if props == nil {
-		return 0
-	}
-	v, ok := props[key]
-	if !ok || v == nil {
-		return 0
-	}
-	switch x := v.(type) {
-	case int64:
-		return x
-	case int32:
-		return int64(x)
-	case int:
-		return int64(x)
-	case float64:
-		return int64(x)
-	}
-	return 0
-}
-
-func boolProp(props map[string]any, key string) bool {
-	if props == nil {
-		return false
-	}
-	v, ok := props[key]
-	if !ok || v == nil {
-		return false
-	}
-	if b, ok := v.(bool); ok {
-		return b
-	}
-	return false
-}
 
 func boolLabel(b bool) string {
 	if b {

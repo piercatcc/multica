@@ -8,16 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
-	"github.com/multica-ai/multica/server/internal/auth"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
@@ -26,17 +22,15 @@ type apiRateLimitFixture struct {
 	ws1, ws2, ws3  string // alice is in ws1 and ws2, bob in ws1; nobody in ws3
 	queries        *db.Queries
 	pool           *pgxpool.Pool
-	rdb            *redis.Client
 	metrics        *recordedAPIRateLimitMetrics
 	defaultTimeout time.Duration
 }
 
 func newAPIRateLimitFixture(t *testing.T) *apiRateLimitFixture {
 	t.Helper()
-	rdb := newRedisTestClient(t)
 	pool := openPool(t)
 	t.Cleanup(pool.Close)
-	f := &apiRateLimitFixture{queries: db.New(pool), pool: pool, rdb: rdb, metrics: &recordedAPIRateLimitMetrics{}}
+	f := &apiRateLimitFixture{queries: db.New(pool), pool: pool, metrics: &recordedAPIRateLimitMetrics{}}
 	f.alice = insertRateLimitUser(t, pool)
 	f.bob = insertRateLimitUser(t, pool)
 	f.ws1 = insertRateLimitWorkspace(t, pool, f.alice, f.bob)
@@ -81,7 +75,7 @@ func insertRateLimitWorkspace(t *testing.T, pool *pgxpool.Pool, members ...strin
 
 func (f *apiRateLimitFixture) limiter(t *testing.T, cfg APIRateLimitConfig) *APIRateLimiter {
 	t.Helper()
-	l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Redis: f.rdb, Queries: f.queries, Metrics: f.metrics})
+	l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Queries: f.queries, Metrics: f.metrics})
 	if l == nil {
 		t.Fatal("limiter is off")
 	}
@@ -234,30 +228,6 @@ func TestAPIRateLimitBucketFollowsWorkspaceActedOn(t *testing.T) {
 	})
 }
 
-// A guest counts in its workspace's bucket but never enters the membership
-// cache, which every other reader takes for a member who is not a guest.
-func TestAPIRateLimitNeverCachesAGuest(t *testing.T) {
-	f := newAPIRateLimitFixture(t)
-	guestOf := insertRateLimitWorkspace(t, f.pool)
-	if _, err := f.pool.Exec(context.Background(),
-		`INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'guest')`, guestOf, f.bob); err != nil {
-		t.Fatalf("insert guest: %v", err)
-	}
-	l := f.limiter(t, enforce(1))
-	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", guestOf)), http.StatusOK, "guest in its workspace")
-	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", guestOf)), http.StatusTooManyRequests, "the guest's workspace bucket")
-	wantStatus(t, serveLimited(l, patRequest(f.bob, "t", "", "")), http.StatusOK, "the guest's own bucket")
-
-	cache := auth.NewMembershipCache(f.rdb)
-	if cached, err := cache.Lookup(context.Background(), f.bob, guestOf); err != nil || cached {
-		t.Fatalf("guest cached = %v, err = %v; the limiter must not cache a guest", cached, err)
-	}
-	wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "member in ws1")
-	if cached, err := cache.Lookup(context.Background(), f.alice, f.ws1); err != nil || !cached {
-		t.Fatalf("member cached = %v, err = %v; want cached", cached, err)
-	}
-}
-
 // The bucket holds the hourly limit and refills at limit/3600 per second;
 // every counted response says so, and a refusal follows the 429 contract.
 func TestAPIRateLimitLeakyBucketHeadersAndRefusal(t *testing.T) {
@@ -330,7 +300,7 @@ func TestAPIRateLimitObserveAndOff(t *testing.T) {
 		{Action: APIRateLimitOff, PATPerHour: 1},
 		{Action: APIRateLimitEnforce},
 	} {
-		if l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Redis: f.rdb, Queries: f.queries}); l != nil {
+		if l := NewAPIRateLimiter(cfg, APIRateLimitDeps{Queries: f.queries}); l != nil {
 			t.Fatalf("config %+v built a limiter", cfg)
 		}
 	}
@@ -370,53 +340,6 @@ func TestAPIRateLimitSessionsAndRunsAreSeparate(t *testing.T) {
 	wantStatus(t, serveLimited(all, taskRequest(f.bob, f.ws1, "task-2")), http.StatusOK, "run 2")
 	wantStatus(t, serveLimited(all, taskRequest(f.bob, f.ws1, "task-2")), http.StatusTooManyRequests, "run 2 past its limit")
 	wantStatus(t, serveLimited(all, taskRequest(f.bob, f.ws1, "task-3")), http.StatusOK, "run 3")
-}
-
-func TestAPIRateLimitFailsOpen(t *testing.T) {
-	f := newAPIRateLimitFixture(t)
-	down := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, ContextTimeoutEnabled: true})
-	t.Cleanup(func() { _ = down.Close() })
-	metrics := &recordedAPIRateLimitMetrics{}
-	l := NewAPIRateLimiter(enforce(1), APIRateLimitDeps{Redis: down, Queries: f.queries, Metrics: metrics})
-	for i := 0; i < 3; i++ {
-		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", "")), http.StatusOK, "redis down")
-	}
-	if metrics.count(APIRateLimitPAT, APIRateLimitFailOpen) != 3 {
-		t.Fatalf("metrics = %+v, want three fail_open", metrics.calls)
-	}
-
-	// With the membership cache down too, a request naming its workspace is
-	// admitted at once: the database does not take every membership check.
-	pool := openPool(t)
-	t.Cleanup(pool.Close)
-	counted := &countingDBTX{DBTX: pool}
-	metrics = &recordedAPIRateLimitMetrics{}
-	l = NewAPIRateLimiter(enforce(1), APIRateLimitDeps{Redis: down, Queries: db.New(counted), Metrics: metrics})
-	for i := 0; i < 3; i++ {
-		wantStatus(t, serveLimited(l, patRequest(f.alice, "t", "", f.ws1)), http.StatusOK, "redis down, workspace named")
-	}
-	if n := counted.queries.Load(); n != 0 {
-		t.Fatalf("membership checks went to the database %d times while Redis was down", n)
-	}
-	if metrics.count(APIRateLimitPAT, APIRateLimitFailOpen) != 3 {
-		t.Fatalf("metrics = %+v, want three fail_open", metrics.calls)
-	}
-
-}
-
-type countingDBTX struct {
-	db.DBTX
-	queries atomic.Int32
-}
-
-func (c *countingDBTX) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	c.queries.Add(1)
-	return c.DBTX.Query(ctx, sql, args...)
-}
-
-func (c *countingDBTX) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	c.queries.Add(1)
-	return c.DBTX.QueryRow(ctx, sql, args...)
 }
 
 func retryAfter(t *testing.T, rec *httptest.ResponseRecorder) int {

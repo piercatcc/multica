@@ -17,9 +17,6 @@ func setRuntimeTestMemberRole(t *testing.T, userID, role string) {
 	`, testWorkspaceID, userID, role); err != nil {
 		t.Fatalf("set runtime test member role to %s: %v", role, err)
 	}
-	if testHandler.MembershipCache != nil {
-		testHandler.MembershipCache.Invalidate(context.Background(), userID, testWorkspaceID)
-	}
 }
 
 func promoteRuntimeTestMemberToAdmin(t *testing.T, userID string) {

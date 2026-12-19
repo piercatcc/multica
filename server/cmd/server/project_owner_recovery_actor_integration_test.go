@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -45,7 +44,7 @@ func TestProjectJoinRouteRemoved(t *testing.T) {
 		"user_id": f.UserID, "name": "private project recovery", "token_hash": auth.HashToken(pat), "token_prefix": pat[:12],
 	})
 
-	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	router, _ := NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 
 	call := func(t *testing.T, method, path, token string) *dbfx.Response {
 		t.Helper()

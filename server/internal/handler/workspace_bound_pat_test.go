@@ -191,12 +191,10 @@ func TestDownloadAttachment_WorkspaceBoundPATReadsOnlyItsWorkspace(t *testing.T)
 		t.Skip("database not available")
 	}
 	store := &mockStorage{}
-	origStorage, origCfg, origSigner := testHandler.Storage, testHandler.cfg, testHandler.CFSigner
+	origStorage, origCfg := testHandler.Storage, testHandler.cfg
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
-		testHandler.Storage, testHandler.cfg, testHandler.CFSigner = origStorage, origCfg, origSigner
+		testHandler.Storage, testHandler.cfg = origStorage, origCfg
 	})
 
 	key := "downloads/bound-pat.txt"

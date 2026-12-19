@@ -12,7 +12,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/testutil"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
@@ -85,7 +84,7 @@ func newRecordingSearchHandler(t *testing.T) (*Handler, *searchSQLRecorder) {
 	}
 	t.Cleanup(pool.Close)
 	h := New(db.New(pool), pool, testHandler.Hub, testHandler.Bus,
-		nil, nil, analytics.NoopClient{}, Config{})
+		nil, Config{})
 	return h, recorder
 }
 

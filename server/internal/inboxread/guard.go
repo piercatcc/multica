@@ -15,7 +15,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/metrics"
 )
 
@@ -171,7 +170,7 @@ func (g *Guard) Run(ctx context.Context, operation string, starter TxStarter, qu
 	tx, err := starter.Begin(setupCtx)
 	if err != nil {
 		// No SQL of this read ran, so a replica read may retry it on primary.
-		return fmt.Errorf("begin inbox read: %w: %w", dbreader.ErrNotStarted, err)
+		return fmt.Errorf("begin inbox read: %w", err)
 	}
 	var uncertainUntil time.Time
 	defer func() {

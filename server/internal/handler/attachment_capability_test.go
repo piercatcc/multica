@@ -179,14 +179,10 @@ func installProxyModeStorage(t *testing.T) *mockStorage {
 	store := &mockStorage{}
 	origStorage := testHandler.Storage
 	origCfg := testHandler.cfg
-	origSigner := testHandler.CFSigner
 	testHandler.Storage = store
-	testHandler.cfg.AttachmentDownloadMode = "proxy"
-	testHandler.CFSigner = nil
 	t.Cleanup(func() {
 		testHandler.Storage = origStorage
 		testHandler.cfg = origCfg
-		testHandler.CFSigner = origSigner
 	})
 	return store
 }
@@ -409,7 +405,7 @@ func TestAttachmentToResponse_ProxyModeDoesNotMintCapability(t *testing.T) {
 		t.Fatalf("GetAttachmentByIDOnly: %v", err)
 	}
 
-	resp := testHandler.attachmentToResponse(att, attachmentURLModeSigned)
+	resp := testHandler.attachmentToResponse(att)
 	if want := "/api/attachments/" + id + "/download"; resp.DownloadURL != want {
 		t.Fatalf("download_url = %q, want stable %q (no capability in list responses)", resp.DownloadURL, want)
 	}

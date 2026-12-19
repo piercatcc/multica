@@ -21,11 +21,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentsecret"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/featureflags"
 	"github.com/multica-ai/multica/server/internal/integrations/lark"
@@ -83,18 +81,7 @@ func (h *Handler) requireDaemonWorkspaceAccess(w http.ResponseWriter, r *http.Re
 		return false
 	}
 
-	// PAT/JWT fallback: check membership cache before hitting DB.
-	userID := requestUserID(r)
-	if userID != "" && !isTaskTokenRequest(r) {
-		if h.MembershipCache.Get(r.Context(), userID, workspaceID) {
-			return true
-		}
-	}
-
-	member, ok := h.requireWorkspaceMember(w, r, workspaceID, "not found")
-	if ok && userID != "" {
-		h.cacheMembership(r.Context(), member)
-	}
+	_, ok := h.requireWorkspaceMember(w, r, workspaceID, "not found")
 	return ok
 }
 
@@ -391,16 +378,14 @@ func (h *Handler) verifyDaemonWorkspaceAccess(r *http.Request, workspaceID strin
 	if userID == "" {
 		return false
 	}
-	if !isTaskTokenRequest(r) && h.MembershipCache.Get(r.Context(), userID, workspaceID) {
-		return true
-	}
+
 	// The same rule as requireWorkspaceMember: a guest reaches only the
 	// routes on its allowlist, which no daemon route is.
 	member, err := h.getWorkspaceMember(r.Context(), userID, workspaceID)
 	if err != nil || (projectaccess.IsGuestRole(member.Role) && !middleware.GuestMayRequest(r)) {
 		return false
 	}
-	h.cacheMembership(r.Context(), member)
+
 	return true
 }
 
@@ -910,15 +895,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			if err != nil {
-				obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.RuntimeFailed(
-					uuidToString(ownerID),
-					req.WorkspaceID,
-					req.DaemonID,
-					provider,
-					"registration_failed",
-					"db_error",
-					true,
-				))
+				h.Metrics.RecordRuntimeFailed("local", provider, "registration_failed", true)
 				slog.Warn("register runtime failed", append(logger.RequestAttrs(r), "error", err)...)
 				writeError(w, http.StatusInternalServerError, "failed to register runtime")
 				return
@@ -965,15 +942,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if err != nil {
-				obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.RuntimeFailed(
-					uuidToString(ownerID),
-					req.WorkspaceID,
-					req.DaemonID,
-					provider,
-					"registration_failed",
-					"db_error",
-					true,
-				))
+				h.Metrics.RecordRuntimeFailed("local", provider, "registration_failed", true)
 				slog.Warn("register runtime failed", append(logger.RequestAttrs(r), "error", err)...)
 				writeError(w, http.StatusInternalServerError, "failed to register runtime")
 				return
@@ -1009,26 +978,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// Inserted is false for normal daemon reconnects/upserts, so
 		// runtime_ready is a first-ready-per-runtime-row signal.
 		if inserted {
-			registered, provider, runtime := registered, provider, runtime
+			registered, provider := registered, provider
 			afterCommit = append(afterCommit, func() {
-				obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.RuntimeRegistered(
-					uuidToString(ownerID),
-					req.WorkspaceID,
-					uuidToString(registered.ID),
-					req.DaemonID,
-					provider,
-					runtime.Version,
-					req.CLIVersion,
-				))
+				h.Metrics.RecordRuntimeRegistered("local", provider)
 				if registered.Status == "online" {
-					obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.RuntimeReady(
-						uuidToString(ownerID),
-						req.WorkspaceID,
-						uuidToString(registered.ID),
-						req.DaemonID,
-						provider,
-						0,
-					))
+					h.Metrics.RecordRuntimeReady("local", provider, 0)
 				}
 			})
 		}
@@ -1489,13 +1443,7 @@ func (h *Handler) DaemonDeregister(w http.ResponseWriter, r *http.Request) {
 			slog.Warn("deregister: failed to set offline", "runtime_id", rid, "error", err)
 			continue
 		}
-		obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.RuntimeOffline(
-			uuidToString(rt.OwnerID),
-			wsID,
-			uuidToString(rt.ID),
-			rt.DaemonID.String,
-			rt.Provider,
-		))
+		h.Metrics.RecordRuntimeOffline("local", rt.Provider)
 
 		affectedWorkspaces[wsID] = true
 	}
@@ -1535,21 +1483,6 @@ const maxDaemonHeartbeatBodyBytes = 64 << 10
 // with those.
 const daemonHTTPHeartbeatInterval = 15 * time.Second
 
-// heartbeatHasPendingTimeout bounds the cheap HasPending probe on the
-// heartbeat hot path. Probes are read-only (ZCARD in Redis) so a timeout is
-// ack-safe: the worst case is "we didn't find out if anything was queued this
-// tick" and the next heartbeat (default 15s later) will try again. It applies
-// when each store is probed on its own; when the stores share one Redis client
-// the probes ride the liveness write's round trip instead (see
-// runHeartbeatRedisRound).
-//
-// PopPending is deliberately NOT bounded this way — its Redis implementation
-// runs a Lua claim script whose ZREM + SET-running side effects cannot be
-// cleanly un-run from the client side if the context expires mid-script. We
-// therefore only invoke PopPending after HasPending confirms there is work
-// to claim, so we never start a claim we might have to abort.
-// Kept as a variable so the slow-probe test can preserve this relationship
-// without paying the production timeout; production never reassigns it.
 var heartbeatHasPendingTimeout = 1 * time.Second
 
 // maxLocalSkillImportBatch is how many pending import requests the heartbeat
@@ -1561,43 +1494,6 @@ var heartbeatHasPendingTimeout = 1 * time.Second
 // (runtime_local_skills.go), and IMPORT_POLL_TIMEOUT_MS (core/runtimes/local-skills.ts)
 // must exceed pendingTimeout + runningTimeout.
 const maxLocalSkillImportBatch = 10
-
-// runtimeLivenessTTL is how long a Redis liveness record stays valid before
-// expiring. The daemon refreshes it every heartbeat (~15s), so this just
-// needs to be a few heartbeats long — the value (90s) tolerates ~6 missed
-// beats before Redis declares the runtime dead.
-//
-// It is intentionally shorter than the sweeper's stale threshold (150s in
-// cmd/server/runtime_sweeper.go). That ordering is safe and desirable:
-// Redis can declare a runtime dead before the DB stale window opens, and
-// the sweeper will simply ignore it until the DB column also crosses the
-// threshold. The unsafe direction would be the opposite (Redis claiming
-// "alive" past the DB stale window, masking a truly dead runtime when the
-// sweeper consults Redis as the source of truth) — that cannot happen here.
-const runtimeLivenessTTL = 90 * time.Second
-
-// runtimeHeartbeatDBFlushInterval is the maximum staleness we tolerate on
-// agent_runtime.last_seen_at while Redis is the active liveness source. When
-// last_seen_at gets older than this, the heartbeat path schedules a DB write
-// so (a) the UI's "last seen" display stays bounded and (b) the sweeper's
-// DB-only fallback path (used when an IsAliveBatch call to Redis errors) does
-// not false-positive on alive-but-Redis-only runtimes.
-//
-// Load-bearing invariant: this must be strictly less than the sweeper's
-// stale threshold (150s in cmd/server/runtime_sweeper.go) MINUS one daemon
-// heartbeat cycle (~15s) MINUS the BatchedHeartbeatScheduler tick interval
-// (~30s). Worst-case DB age for an alive runtime is therefore bounded by
-// flush + heartbeat + batchTick = 60 + 15 + 30 = 105s, leaving a 45s buffer
-// below the 150s stale window. If you tune any of these constants, recompute
-// the chain and keep at least a one-tick buffer.
-//
-// We intentionally keep the per-runtime flush throttle at 60s (rather than
-// pushing it higher) so a crashed runtime is detected within ~150s instead
-// of ~10 minutes. The bulk of the DB-pressure win comes from batched
-// coalescing in HeartbeatScheduler — at 70 online runtimes that collapses
-// ~17 single-row UPDATE/s into ~0.03 bulk UPDATE/s (one per batch tick),
-// independent of how the per-runtime throttle is tuned.
-const runtimeHeartbeatDBFlushInterval = 60 * time.Second
 
 func (h *Handler) DaemonHeartbeat(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
@@ -1683,8 +1579,7 @@ func (h *Handler) daemonHeartbeatSingle(w http.ResponseWriter, r *http.Request, 
 	authMs = time.Since(start).Milliseconds()
 
 	updateStart := time.Now()
-	redisRound := h.runHeartbeatRedisRound(r.Context(), uuidToString(rt.ID), runtimeID)
-	if err := h.recordHeartbeat(r.Context(), rt, redisRound); err != nil {
+	if err := h.recordHeartbeat(r.Context(), rt); err != nil {
 		updateMs = time.Since(updateStart).Milliseconds()
 		outcome = "error_update"
 		writeError(w, http.StatusInternalServerError, "heartbeat failed")
@@ -1692,7 +1587,7 @@ func (h *Handler) daemonHeartbeatSingle(w http.ResponseWriter, r *http.Request, 
 	}
 	updateMs = time.Since(updateStart).Milliseconds()
 
-	ack, m, err := h.processHeartbeat(r.Context(), runtimeID, req.DaemonHeartbeatRequestPayload, redisRound)
+	ack, m, err := h.processHeartbeat(r.Context(), runtimeID, req.DaemonHeartbeatRequestPayload)
 	probeModelMs = m.ProbeModelMs
 	popModelMs = m.PopModelMs
 	probeSkillsMs = m.ProbeSkillsMs
@@ -1733,7 +1628,7 @@ func (h *Handler) daemonHeartbeatSingle(w http.ResponseWriter, r *http.Request, 
 
 // daemonHeartbeatBatch serves the batch form of the HTTP heartbeat
 // (MUL-11328). It does what the single form does for every runtime, but with
-// one agent_runtime read and one Redis round trip for the whole batch, and it
+// one agent_runtime read for the whole batch, and it
 // answers each runtime separately: a missing or refused runtime never fails
 // the others.
 //
@@ -1790,7 +1685,6 @@ func (h *Handler) daemonHeartbeatBatch(w http.ResponseWriter, r *http.Request, r
 
 	results := make([]protocol.DaemonHeartbeatAckPayload, len(entries))
 	authorized := make([]int, 0, len(entries))
-	authorizedIDs := make([]string, 0, len(entries))
 	// Workspace access is per workspace, and a daemon's runtimes share a few;
 	// checking each once keeps a large batch from repeating membership reads.
 	workspaceAllowed := make(map[string]bool)
@@ -1815,29 +1709,21 @@ func (h *Handler) daemonHeartbeatBatch(w http.ResponseWriter, r *http.Request, r
 			continue
 		}
 		authorized = append(authorized, i)
-		authorizedIDs = append(authorizedIDs, entry.canonicalID)
 	}
 
-	redisStart := time.Now()
-	rounds := h.runHeartbeatRedisRounds(ctx, authorizedIDs)
-	redisMs := time.Since(redisStart).Milliseconds()
 	payload := protocol.DaemonHeartbeatRequestPayload{
 		SupportsBatchImport:  req.SupportsBatchImport,
 		SupportsQueuedUpdate: req.SupportsQueuedUpdate,
 	}
-	for j, i := range authorized {
+	for _, i := range authorized {
 		entry := entries[i]
 		results[i] = protocol.DaemonHeartbeatAckPayload{RuntimeID: entry.sentID, Status: protocol.HeartbeatStatusError}
-		var round *heartbeatRedisRound
-		if rounds != nil {
-			round = rounds[j]
-		}
-		if err := h.recordHeartbeat(ctx, runtimes[entry.canonicalID], round); err != nil {
+		if err := h.recordHeartbeat(ctx, runtimes[entry.canonicalID]); err != nil {
 			slog.Warn("heartbeat batch: record liveness failed", "runtime_id", entry.canonicalID, "error", err)
 			continue
 		}
 		payload.RuntimeID = entry.canonicalID
-		ack, _, err := h.processHeartbeat(ctx, entry.canonicalID, payload, round)
+		ack, _, err := h.processHeartbeat(ctx, entry.canonicalID, payload)
 		if err != nil || ack == nil {
 			continue
 		}
@@ -1861,7 +1747,6 @@ func (h *Handler) daemonHeartbeatBatch(w http.ResponseWriter, r *http.Request, r
 			"authorized", len(authorized),
 			"total_ms", totalMs,
 			"runtime_lookup_ms", lookupMs,
-			"redis_ms", redisMs,
 		)
 	}
 }
@@ -1899,11 +1784,7 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 		}
 		lease.MarkMembershipVerified(now)
 	}
-	// One pipelined Redis round trip covers the liveness write and every
-	// pending-work probe. It runs only after the membership check above so a
-	// revoked principal's runtime is never refreshed.
-	redisRound := h.runHeartbeatRedisRound(ctx, runtimeID, runtimeID)
-	if err := h.recordHeartbeatLease(ctx, runtimeID, lease, redisRound); err != nil {
+	if err := h.recordHeartbeatLease(ctx, runtimeID, lease); err != nil {
 		if isNotFound(err) {
 			if h.DaemonRuntimeGone != nil {
 				h.NotifyRuntimeGone(runtimeID)
@@ -1913,7 +1794,7 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 		}
 		return nil, err
 	}
-	ack, _, err := h.processHeartbeat(ctx, runtimeID, req, redisRound)
+	ack, _, err := h.processHeartbeat(ctx, runtimeID, req)
 	return ack, err
 }
 
@@ -1932,9 +1813,7 @@ func (h *Handler) daemonConnectionPrincipalIsMember(ctx context.Context, identit
 	if principal == "" {
 		return true, nil
 	}
-	if h.MembershipCache.Get(ctx, principal, workspaceID) {
-		return true, nil
-	}
+
 	member, err := h.getWorkspaceMember(ctx, principal, workspaceID)
 	if isNotFound(err) {
 		return false, nil
@@ -1945,7 +1824,7 @@ func (h *Handler) daemonConnectionPrincipalIsMember(ctx context.Context, identit
 	if projectaccess.IsGuestRole(member.Role) {
 		return false, nil
 	}
-	h.cacheMembership(ctx, member)
+
 	return true, nil
 }
 
@@ -1957,33 +1836,15 @@ func runtimeGoneHeartbeatAck(runtimeID string) *protocol.DaemonHeartbeatAckPaylo
 	}
 }
 
-// recordHeartbeat marks the runtime as alive. When LivenessStore is available
-// (Redis configured and reachable) it writes a TTL'd liveness key and skips
-// the DB row write on most beats — the DB is only updated on the
-// offline→online transition or once per runtimeHeartbeatDBFlushInterval to
-// keep last_seen_at fresh enough for the UI and the DB-fallback sweeper.
-//
-// When LivenessStore is unavailable (no Redis configured) or any Touch call
-// errors, recordHeartbeat falls back to writing the DB on every beat — that
-// is the original behavior and keeps the sweeper's DB-only path correct.
-//
-// The actual DB write is delegated to h.HeartbeatScheduler so production can
-// coalesce many runtimes' bumps into one bulk UPDATE per tick. See
-// heartbeat_scheduler.go for the two implementations.
-//
-// redisRound, when non-nil, already carries this beat's liveness write (see
-// runHeartbeatRedisRound); recordHeartbeat then uses its result instead of
-// calling LivenessStore.Touch again.
-func (h *Handler) recordHeartbeat(ctx context.Context, rt db.AgentRuntime, redisRound *heartbeatRedisRound) error {
-	return h.recordHeartbeatState(ctx, rt.ID, uuidToString(rt.ID), heartbeatLivenessState{
+func (h *Handler) recordHeartbeat(ctx context.Context, rt db.AgentRuntime) error {
+	return h.recordHeartbeatState(ctx, rt.ID, heartbeatLivenessState{
 		Status:          rt.Status,
-		LastSeenAt:      rt.LastSeenAt.Time,
 		LastSeenAtValid: rt.LastSeenAt.Valid,
 		WorkspaceID:     rt.WorkspaceID,
-	}, nil, redisRound)
+	}, nil)
 }
 
-func (h *Handler) recordHeartbeatLease(ctx context.Context, runtimeID string, lease *daemonws.RuntimeLease, redisRound *heartbeatRedisRound) error {
+func (h *Handler) recordHeartbeatLease(ctx context.Context, runtimeID string, lease *daemonws.RuntimeLease) error {
 	runtimeUUID, err := util.ParseUUID(runtimeID)
 	if err != nil {
 		return fmt.Errorf("invalid runtime_id: %w", err)
@@ -1992,17 +1853,15 @@ func (h *Handler) recordHeartbeatLease(ctx context.Context, runtimeID string, le
 	// Lenient parse: the workspace ID only feeds the recovery refresh payload.
 	// An invalid value suppresses the event instead of failing the heartbeat.
 	wsUUID, _ := util.ParseUUID(state.WorkspaceID)
-	return h.recordHeartbeatState(ctx, runtimeUUID, runtimeID, heartbeatLivenessState{
+	return h.recordHeartbeatState(ctx, runtimeUUID, heartbeatLivenessState{
 		Status:          state.Status,
-		LastSeenAt:      state.LastSeenAt,
 		LastSeenAtValid: state.LastSeenAtValid,
 		WorkspaceID:     wsUUID,
-	}, lease.MarkDBWriteScheduled, redisRound)
+	}, lease.MarkDBWriteScheduled)
 }
 
 type heartbeatLivenessState struct {
 	Status          string
-	LastSeenAt      time.Time
 	LastSeenAtValid bool
 	// WorkspaceID feeds the recovery lifecycle refresh; it is already known
 	// from the lease snapshot or the HTTP row and never re-read from the DB.
@@ -2012,42 +1871,10 @@ type heartbeatLivenessState struct {
 func (h *Handler) recordHeartbeatState(
 	ctx context.Context,
 	runtimeUUID pgtype.UUID,
-	runtimeID string,
 	state heartbeatLivenessState,
 	markDBWriteScheduled func(time.Time),
-	redisRound *heartbeatRedisRound,
 ) error {
 	now := time.Now()
-
-	// Decide whether the DB row needs a write *before* touching Redis, so a
-	// Touch failure can simply force needDBWrite=true without re-evaluating
-	// the structural reasons.
-	needDBWrite := !h.LivenessStore.Available() ||
-		state.Status != "online" ||
-		!state.LastSeenAtValid ||
-		now.Sub(state.LastSeenAt) >= runtimeHeartbeatDBFlushInterval
-
-	if h.LivenessStore.Available() {
-		var err error
-		if redisRound != nil {
-			err = redisRound.TouchErr
-		} else {
-			err = h.LivenessStore.Touch(ctx, runtimeID, runtimeLivenessTTL)
-		}
-		if err != nil {
-			// Redis hiccup: degrade transparently to the DB-only path for
-			// this beat. The sweeper falls back to its DB threshold the
-			// same way when IsAliveBatch fails, so end-to-end correctness
-			// is preserved.
-			slog.Warn("liveness touch failed; falling back to DB heartbeat",
-				"runtime_id", runtimeID, "error", err)
-			needDBWrite = true
-		}
-	}
-
-	if !needDBWrite {
-		return nil
-	}
 
 	// Status transitions remain synchronous so the acknowledgement cannot race
 	// dependent work that expects an online row. The steady-state online bump
@@ -2096,11 +1923,7 @@ type heartbeatMetrics struct {
 // heartbeats using only the runtime ID. Each transport records liveness first:
 // HTTP uses its stateless runtime row, while WebSocket uses the connection
 // lease. Auth and request decoding also remain transport-specific.
-//
-// redisRound, when non-nil, already answered every HasPending probe in the
-// same Redis round trip as the liveness write; otherwise each store is probed
-// in turn under heartbeatHasPendingTimeout.
-func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req protocol.DaemonHeartbeatRequestPayload, redisRound *heartbeatRedisRound) (*protocol.DaemonHeartbeatAckPayload, heartbeatMetrics, error) {
+func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req protocol.DaemonHeartbeatRequestPayload) (*protocol.DaemonHeartbeatAckPayload, heartbeatMetrics, error) {
 	var m heartbeatMetrics
 
 	slog.Debug("daemon heartbeat", "runtime_id", runtimeID)
@@ -2111,15 +1934,7 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req pr
 		ServerCapabilities: []string{protocol.DaemonCapabilityRPCV1, protocol.DaemonCapabilityTaskTerminalHintV1},
 	}
 
-	var pipelinedUpdate, pipelinedModel, pipelinedSkills, pipelinedImport *heartbeatProbe
-	if redisRound != nil {
-		pipelinedUpdate = &redisRound.Update
-		pipelinedModel = &redisRound.ModelList
-		pipelinedSkills = &redisRound.LocalSkillList
-		pipelinedImport = &redisRound.LocalSkillImport
-	}
-
-	hasUpdate, probeUpdateErr := probeHeartbeatQueue(ctx, runtimeID, pipelinedUpdate, h.UpdateStore.HasPending)
+	hasUpdate, probeUpdateErr := probeHeartbeatQueue(ctx, runtimeID, h.UpdateStore.HasPending)
 	switch {
 	case probeUpdateErr == nil && hasUpdate:
 		pending, popUpdateErr := h.UpdateStore.PopPending(ctx, runtimeID, req.SupportsQueuedUpdate)
@@ -2145,7 +1960,7 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req pr
 	// empty-queue ticks, but the claim itself runs unbounded because its
 	// Lua side effects cannot be safely aborted mid-script.
 	probeModelStart := time.Now()
-	hasModel, probeModelErr := probeHeartbeatQueue(ctx, runtimeID, pipelinedModel, h.ModelListStore.HasPending)
+	hasModel, probeModelErr := probeHeartbeatQueue(ctx, runtimeID, h.ModelListStore.HasPending)
 	m.ProbeModelMs = time.Since(probeModelStart).Milliseconds()
 	switch {
 	case probeModelErr == nil && hasModel:
@@ -2171,7 +1986,7 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req pr
 	// claim runs unbounded (it inherits only ctx) because its Lua side
 	// effects cannot be safely aborted mid-script.
 	probeSkillsStart := time.Now()
-	hasSkills, probeErr := probeHeartbeatQueue(ctx, runtimeID, pipelinedSkills, h.LocalSkillListStore.HasPending)
+	hasSkills, probeErr := probeHeartbeatQueue(ctx, runtimeID, h.LocalSkillListStore.HasPending)
 	m.ProbeSkillsMs = time.Since(probeSkillsStart).Milliseconds()
 	switch {
 	case probeErr == nil && hasSkills:
@@ -2193,7 +2008,7 @@ func (h *Handler) processHeartbeat(ctx context.Context, runtimeID string, req pr
 	}
 
 	probeImportStart := time.Now()
-	hasImport, probeErr := probeHeartbeatQueue(ctx, runtimeID, pipelinedImport, h.LocalSkillImportStore.HasPending)
+	hasImport, probeErr := probeHeartbeatQueue(ctx, runtimeID, h.LocalSkillImportStore.HasPending)
 	m.ProbeImportMs = time.Since(probeImportStart).Milliseconds()
 	switch {
 	case probeErr == nil && hasImport:
@@ -2446,13 +2261,7 @@ func (h *Handler) ClaimTasksByRuntime(w http.ResponseWriter, r *http.Request) {
 		DaemonID   string   `json:"daemon_id"`
 		RuntimeIDs []string `json:"runtime_ids"`
 		MaxTasks   int      `json:"max_tasks"`
-		// ForceRecheckRuntimeIDs is an optional, additive signal (#7452): the
-		// daemon lists the runtimes woken by a targeted `task_available` since its
-		// last claim so the server bypasses their cached "empty" verdict and runs
-		// the real candidate SELECT, repairing a stale verdict left by a lost
-		// EmptyClaim.Bump. Absent/unknown on an older daemon → behaves exactly as
-		// before (TTL fallback). Parsed defensively; ids not in the authorized set
-		// are dropped.
+		// Acknowledge targeted wakeups when the database confirms the queue is idle.
 		ForceRecheckRuntimeIDs []string `json:"force_recheck_runtime_ids"`
 		// HeldTaskIDs is an optional, additive signal (GH #12028): a daemon
 		// that may have lost a claim response sends every task it holds, and
@@ -5781,37 +5590,16 @@ func (h *Handler) emitIssueExecutedOnFirstCompletion(r *http.Request, task *db.A
 	if task == nil {
 		return
 	}
-	marked, err := h.Queries.MarkIssueFirstExecuted(r.Context(), task.IssueID)
+	_, err := h.Queries.MarkIssueFirstExecuted(r.Context(), task.IssueID)
 	if err != nil {
 		if !isNotFound(err) {
 			slog.Warn("analytics: mark issue first-executed failed", "issue_id", uuidToString(task.IssueID), "error", err)
 		}
 		return
 	}
-	var durationMS int64
-	if task.StartedAt.Valid && task.CompletedAt.Valid {
-		durationMS = task.CompletedAt.Time.Sub(task.StartedAt.Time).Milliseconds()
+	if h.Metrics != nil {
+		h.Metrics.RecordIssueExecuted(h.TaskService.AnalyticsContextForTask(r.Context(), *task).Source)
 	}
-	taskContext := h.TaskService.AnalyticsContextForTask(r.Context(), *task)
-	// distinct_id prefers the human creator so agent-driven events flow into
-	// the issue-author's person profile (same place signup and
-	// workspace_created land). Agent-created issues keep the agent id with a
-	// prefix so PostHog doesn't merge them into a user by accident.
-	distinct := uuidToString(marked.CreatorID)
-	if marked.CreatorType == "agent" {
-		distinct = "agent:" + distinct
-	}
-	obsmetrics.RecordEvent(h.Analytics, h.Metrics, analytics.IssueExecuted(
-		distinct,
-		uuidToString(marked.WorkspaceID),
-		uuidToString(marked.ID),
-		uuidToString(task.ID),
-		uuidToString(task.AgentID),
-		taskContext.Source,
-		taskContext.RuntimeMode,
-		taskContext.Provider,
-		durationMS,
-	))
 }
 
 // reconcileCommentsOnCompletion replays qualifying comments absent from this
@@ -6552,24 +6340,6 @@ type TaskMessageBatchRequest struct {
 	FlushIntervalMs int64 `json:"flush_interval_ms,omitempty"`
 }
 
-// TaskMessageBatchResponse acknowledges a stored batch. FlushIntervalMs, when
-// set, is how often the daemon should report this run from now on; older
-// daemons ignore it and keep their own interval.
-type TaskMessageBatchResponse struct {
-	Status          string `json:"status"`
-	FlushIntervalMs int64  `json:"flush_interval_ms,omitempty"`
-}
-
-// writeTaskMessagesAccepted acknowledges a batch and tells the daemon how often
-// to report this run next.
-func (h *Handler) writeTaskMessagesAccepted(w http.ResponseWriter, r *http.Request, task db.GetTaskMessageReportTargetRow) {
-	resp := TaskMessageBatchResponse{Status: "ok"}
-	if interval, ok := h.taskMessageFlushInterval(r.Context(), task); ok {
-		resp.FlushIntervalMs = interval.Milliseconds()
-	}
-	writeJSON(w, http.StatusOK, resp)
-}
-
 // ReportTaskMessages receives a batch of agent execution messages from the daemon.
 func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 	taskID := chi.URLParam(r, "taskId")
@@ -6729,7 +6499,7 @@ func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 		if scope.DocPrivate {
 			if scope.DocOwnerID == "" {
 				slog.Warn("dropping private doc task messages without resolved owner", "task_id", taskID)
-				h.writeTaskMessagesAccepted(w, r, task)
+				writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 				return
 			}
 			memberPrivateUserID = scope.DocOwnerID
@@ -6766,7 +6536,7 @@ func (h *Handler) ReportTaskMessages(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.writeTaskMessagesAccepted(w, r, task)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // AckTaskCancelled receives the daemon's acknowledgement that it observed a
@@ -6984,10 +6754,7 @@ func taskMessageCreatedAts(messages []TaskMessageRequest, serverNow time.Time) [
 // commit: callers have already checked access to the task on primary, and the
 // web transcript merges this read with the live task:message stream by seq.
 func (h *Handler) listTaskMessages(ctx context.Context, taskID pgtype.UUID) ([]db.TaskMessage, error) {
-	return dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessTaskMessages, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.TaskMessage, error) {
-			return q.ListTaskMessages(ctx, taskID)
-		})
+	return h.Queries.ListTaskMessages(ctx, taskID)
 }
 
 // ListTaskMessages returns the persisted messages for a task (for catch-up after reconnect).
@@ -7277,10 +7044,7 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 		if activeOnly || scope == "subtree" {
 			rows, err = h.Queries.ListIssueTimelineTasks(r.Context(), params)
 		} else {
-			rows, err = dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessIssueTaskRuns, dbreader.EventualConsistency,
-				func(ctx context.Context, q *db.Queries) ([]db.ListIssueTimelineTasksRow, error) {
-					return q.ListIssueTimelineTasks(ctx, params)
-				})
+			rows, err = h.Queries.ListIssueTimelineTasks(r.Context(), params)
 		}
 		tasks = make([]db.AgentTaskQueue, len(rows))
 		for i, row := range rows {
@@ -7305,16 +7069,7 @@ func (h *Handler) ListTasksByIssue(w http.ResponseWriter, r *http.Request) {
 	} else if activeOnly {
 		tasks, err = h.Queries.ListActiveTasksByIssue(r.Context(), issue.ID)
 	} else {
-		// The full run history backs the issue timeline and execution log,
-		// which refetch it after every task event, so it reads the replica when
-		// one is configured. A refetch that reaches the replica before it
-		// replays the change that prompted it shows the previous run state
-		// until the next task event refetches it. Authorization and the
-		// per-task supplements below still read primary.
-		tasks, err = dbreader.Read(r.Context(), h.ReadSelector, dbreader.BusinessIssueTaskRuns, dbreader.EventualConsistency,
-			func(ctx context.Context, q *db.Queries) ([]db.AgentTaskQueue, error) {
-				return q.ListTasksByIssue(ctx, issue.ID)
-			})
+		tasks, err = h.Queries.ListTasksByIssue(r.Context(), issue.ID)
 	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to list tasks")
@@ -7439,10 +7194,7 @@ func (h *Handler) hydrateAgentTaskUsage(ctx context.Context, taskIDs []pgtype.UU
 
 	// Display metadata for rows ListAgentTasks already read, so it follows
 	// them to the replica.
-	rows, err := dbreader.Read(ctx, h.ReadSelector, dbreader.BusinessAgentTaskUsage, dbreader.EventualConsistency,
-		func(ctx context.Context, q *db.Queries) ([]db.ListTaskUsageByIDsRow, error) {
-			return q.ListTaskUsageByIDs(ctx, taskIDs)
-		})
+	rows, err := h.Queries.ListTaskUsageByIDs(ctx, taskIDs)
 	if err != nil {
 		return err
 	}
@@ -7606,9 +7358,7 @@ func (h *Handler) ListTaskMessagesByUser(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "failed to list task messages")
 		return
 	}
-	// Someone is reading this run: its daemon reports it at the live interval
-	// from its next batch on.
-	h.watchTaskTranscript(r.Context(), task)
+
 	audience, err := h.loadToolDetailsAudience(r.Context(), task.AgentID)
 	if err != nil && !isNotFound(err) {
 		writeError(w, http.StatusInternalServerError, "failed to list task messages")
@@ -8089,4 +7839,25 @@ func gcTimePtr(ts pgtype.Timestamptz) *time.Time {
 	}
 	t := ts.Time
 	return &t
+}
+
+func probeHeartbeatQueue(ctx context.Context, runtimeID string, hasPending func(context.Context, string) (bool, error)) (bool, error) {
+	probeCtx, cancel := context.WithTimeout(ctx, heartbeatHasPendingTimeout)
+	defer cancel()
+	return hasPending(probeCtx, runtimeID)
+}
+
+// taskMessageID derives the id of a message its reporter keyed. The key is
+// task scoped, so a retried batch the server already committed inserts
+// nothing. Daemons key each message with a UUIDv7 minted when they sealed it;
+// its time prefix carries over so these ids stay time ordered like the
+// server-minted ones, which keeps inserts at the end of the primary key index
+// (#7220). Any other key, such as a provider event id, derives as before.
+func taskMessageID(taskID pgtype.UUID, key string) uuid.UUID {
+	id := uuid.NewSHA1(uuid.UUID(taskID.Bytes), []byte(key))
+	if k, err := uuid.Parse(key); err == nil && k.Version() == 7 {
+		copy(id[:6], k[:6])
+		id[6] = 0x70 | id[6]&0x0f
+	}
+	return id
 }

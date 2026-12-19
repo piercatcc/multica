@@ -11,7 +11,6 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 	dbfx "github.com/multica-ai/multica/server/internal/testutil"
@@ -77,7 +76,7 @@ func newRunAuthorityFixture(t *testing.T) *runAuthorityFixture {
 		"runtime_id": f.runtimeID, "status": "running", "accountable_user_id": f.memberB,
 	}), f.agentA)
 
-	f.router, _ = NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{})
+	f.router, _ = NewRouterWithOptions(testPool, realtime.NewHub(), events.New(), RouterOptions{})
 	return f
 }
 

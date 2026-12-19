@@ -7,13 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/auth"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
-	"github.com/redis/go-redis/v9"
 )
 
 type patLookupErrorDB struct {
@@ -35,16 +32,6 @@ type patLookupErrorRow struct{ err error }
 
 func (r patLookupErrorRow) Scan(...any) error { return r.err }
 
-type patLookupErrorCache struct{ redis.UniversalClient }
-
-func (*patLookupErrorCache) Get(context.Context, string) *redis.StringCmd {
-	return redis.NewStringResult("", redis.Nil)
-}
-
-func (*patLookupErrorCache) Set(context.Context, string, any, time.Duration) *redis.StatusCmd {
-	panic("unexpected cache write after failed PAT lookup")
-}
-
 func TestAuth_PATLookupErrors(t *testing.T) {
 	dbErr := errors.New("database unavailable: private connection details")
 	for _, tc := range []struct {
@@ -60,8 +47,7 @@ func TestAuth_PATLookupErrors(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			lookup := &patLookupErrorDB{err: tc.err}
-			cache := auth.NewPATCache(&patLookupErrorCache{})
-			handler := Auth(db.New(lookup), cache, nil)(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+			handler := Auth(db.New(lookup))(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 				t.Error("next handler called after failed PAT lookup")
 			}))
 			req := httptest.NewRequest(http.MethodGet, "/api/me", nil)

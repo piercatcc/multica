@@ -19,12 +19,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/agentsecret"
-	"github.com/multica-ai/multica/server/internal/analytics"
-	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
 	"github.com/multica-ai/multica/server/internal/connectedapps"
 	"github.com/multica-ai/multica/server/internal/daemonws"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/inboxread"
@@ -102,10 +99,8 @@ type Config struct {
 	CloudURL string
 	// CloudServiceToken is the shared secret Cloud requires on every request
 	// from Multica. Every Cloud client sends it as a Bearer token.
-	CloudServiceToken        string
-	CloudTimeout             time.Duration
-	AttachmentDownloadMode   string
-	AttachmentDownloadURLTTL time.Duration
+	CloudServiceToken string
+	CloudTimeout      time.Duration
 	// MaxPreviewSizeBytes bounds text-backed attachment previews independently
 	// of upload/download limits. Zero selects the default 2 MiB limit.
 	MaxPreviewSizeBytes int64
@@ -172,8 +167,6 @@ type WorkspaceSetRefreshNotifier interface {
 // daemon so a queued heartbeat-carried request (model discovery, capability
 // discovery, or local-skill import) is picked up immediately instead of on the
 // daemon's next scheduled tick (MUL-5444).
-// Satisfied by both *daemonws.Hub (single-node) and *daemonws.RelayNotifier
-// (multi-node, fans out through Redis).
 type DaemonPendingWorkNotifier interface {
 	NotifyPendingWork(runtimeID, kind string)
 }
@@ -203,7 +196,6 @@ type Handler struct {
 	InboxReads             *inboxread.Guard
 	InboxTrimmer           *inbox.Trimmer // nil leaves inboxes untrimmed
 	Queries                *db.Queries
-	ReadSelector           *dbreader.Selector
 	DB                     dbExecutor
 	TxStarter              txStarter
 	Hub                    *realtime.Hub
@@ -227,41 +219,24 @@ type Handler struct {
 	// distinguishes the current one-read derivation from the N+1 it replaced.
 	// (MUL-6243)
 	IssueStatusCatalog issuestatus.Querier
-	LivenessStore      LivenessStore
 	HeartbeatScheduler HeartbeatScheduler
 	Storage            storage.Storage
-	CFSigner           *auth.CloudFrontSigner
-	Analytics          analytics.Client
+
 	// DaemonPendingWork pushes "heartbeat now" hints for queued
 	// heartbeat-carried requests (MUL-5444). Optional: when nil,
 	// requestDaemonPendingWork falls back to the local DaemonHub, which is the
 	// correct delivery scope for a single-node deployment.
 	DaemonPendingWork    DaemonPendingWorkNotifier
 	DaemonTaskSupplement DaemonTaskSupplementNotifier
-	// TaskSupplementClaimGate answers idle supplement polls without a
-	// database read (MUL-10995). Nil (no Redis) sends every poll to the
-	// database.
-	TaskSupplementClaimGate TaskSupplementClaimGate
-	// TaskTranscriptWatch records which running tasks someone is reading, so
-	// a transcript report can tell the daemon how often to report (MUL-11279).
-	// Nil (no Redis) leaves every daemon at its own default interval.
-	TaskTranscriptWatch TaskTranscriptWatch
-	// TaskMessageSlowFlushInterval is the report interval sent for runs nobody
-	// is reading. Zero means DefaultTaskMessageSlowFlushInterval.
-	TaskMessageSlowFlushInterval time.Duration
 	// ModelCatalogCache serves the last known good model list for a runtime so
 	// the picker can render without waiting for a daemon round trip
 	// (stale-while-revalidate, MUL-5444). Nil-safe: every call site treats a nil
 	// cache as a permanent miss and falls back to the full discovery flow.
 	ModelCatalogCache ModelCatalogCache
 	// Metrics is the shared business-metrics collector built by main.go.
-	// May be nil in tests / self-hosted with the metrics listener disabled;
-	// every Record* method is nil-safe and obsmetrics.RecordEvent treats a
-	// nil Metrics as "PostHog only".
-	Metrics                      *obsmetrics.BusinessMetrics
-	PATCache                     *auth.PATCache
-	DaemonTokenCache             *auth.DaemonTokenCache
-	MembershipCache              *auth.MembershipCache
+	// The recording methods accept a nil collector when metrics are disabled.
+	Metrics *obsmetrics.BusinessMetrics
+
 	WebhookRateLimiter           WebhookRateLimiter
 	WebhookIPRateLimiter         WebhookRateLimiter
 	WebhookAbsoluteIPRateLimiter WebhookRateLimiter
@@ -296,8 +271,7 @@ type Handler struct {
 	// (MUL-3620 generalized the Feishu-only Hub into this channel-agnostic
 	// engine). The router constructs it independently of platform secrets — it
 	// drives any channel type, not just Feishu. It remains nil when lease
-	// configuration is unsafe or a selected Redis backend fails its startup
-	// readiness check; each platform registers its Factory only when configured
+	// configuration is invalid. each platform registers its Factory only when configured
 	// (Feishu when MULTICA_LARK_SECRET_KEY is set). The router does NOT
 	// call Run; the process owner (main.go) starts it under a long-running
 	// context and joins via WaitWithTimeout (bounded, fenced by
@@ -381,23 +355,10 @@ type Handler struct {
 	cfg       Config
 }
 
-func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *events.Bus, store storage.Storage, cfSigner *auth.CloudFrontSigner, analyticsClient analytics.Client, cfg Config, daemonHubs ...*daemonws.Hub) *Handler {
+func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *events.Bus, store storage.Storage, cfg Config, daemonHubs ...*daemonws.Hub) *Handler {
 	var executor dbExecutor
 	if candidate, ok := txStarter.(dbExecutor); ok {
 		executor = candidate
-	}
-
-	if analyticsClient == nil {
-		analyticsClient = analytics.NoopClient{}
-	}
-	if mode, ok := normalizeAttachmentDownloadMode(cfg.AttachmentDownloadMode); ok {
-		cfg.AttachmentDownloadMode = string(mode)
-	} else {
-		slog.Warn("invalid ATTACHMENT_DOWNLOAD_MODE, using auto", "value", cfg.AttachmentDownloadMode)
-		cfg.AttachmentDownloadMode = string(attachmentDownloadModeAuto)
-	}
-	if cfg.AttachmentDownloadURLTTL <= 0 {
-		cfg.AttachmentDownloadURLTTL = defaultAttachmentDownloadURLTTL
 	}
 
 	var daemonHub *daemonws.Hub
@@ -441,38 +402,35 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	if daemonHub != nil {
 		taskSvc.TerminalWakeup = daemonHub
 	}
-	taskSvc.Analytics = analyticsClient
+
 	taskSvc.SourceContextStorage = store
 	// Chat follow-up suggestions run through the same internal LLM layer that
 	// backs auto-titling. A deployment with no MULTICA_LLM_* configuration gets
 	// a disabled client, which turns the feature off rather than failing.
 	taskSvc.QuickActions = llmClient
 	h := &Handler{
-		Queries:                      queries,
-		ReadSelector:                 dbreader.NewPrimaryOnly(queries),
-		DB:                           executor,
-		TxStarter:                    txStarter,
-		InboxReads:                   inboxread.New(inboxread.ConfigFromEnv()),
-		Hub:                          hub,
-		DaemonHub:                    daemonHub,
-		DaemonProfileRefresh:         daemonProfileRefresh,
-		DaemonWorkspaceRefresh:       daemonWorkspaceRefresh,
-		DaemonRuntimeGone:            daemonRuntimeGone,
-		Bus:                          bus,
-		TaskService:                  taskSvc,
-		PluginService:                service.NewPluginService(queries, txStarter),
-		IssueService:                 service.NewIssueService(queries, txStarter, bus, analyticsClient, taskSvc),
-		AutopilotService:             service.NewAutopilotService(queries, txStarter, bus, taskSvc),
-		UpdateStore:                  NewInMemoryUpdateStore(),
-		ModelListStore:               NewInMemoryModelListStore(),
-		ModelCatalogCache:            NewInMemoryModelCatalogCache(),
-		LocalSkillListStore:          NewInMemoryLocalSkillListStore(),
-		LocalSkillImportStore:        NewInMemoryLocalSkillImportStore(),
-		LivenessStore:                NewNoopLivenessStore(),
-		HeartbeatScheduler:           NewPassthroughHeartbeatScheduler(queries),
-		Storage:                      store,
-		CFSigner:                     cfSigner,
-		Analytics:                    analyticsClient,
+		Queries:                queries,
+		DB:                     executor,
+		TxStarter:              txStarter,
+		InboxReads:             inboxread.New(inboxread.ConfigFromEnv()),
+		Hub:                    hub,
+		DaemonHub:              daemonHub,
+		DaemonProfileRefresh:   daemonProfileRefresh,
+		DaemonWorkspaceRefresh: daemonWorkspaceRefresh,
+		DaemonRuntimeGone:      daemonRuntimeGone,
+		Bus:                    bus,
+		TaskService:            taskSvc,
+		PluginService:          service.NewPluginService(queries, txStarter),
+		IssueService:           service.NewIssueService(queries, txStarter, bus, taskSvc),
+		AutopilotService:       service.NewAutopilotService(queries, txStarter, bus, taskSvc),
+		UpdateStore:            NewInMemoryUpdateStore(),
+		ModelListStore:         NewInMemoryModelListStore(),
+		ModelCatalogCache:      NewInMemoryModelCatalogCache(),
+		LocalSkillListStore:    NewInMemoryLocalSkillListStore(),
+		LocalSkillImportStore:  NewInMemoryLocalSkillImportStore(),
+		HeartbeatScheduler:     NewPassthroughHeartbeatScheduler(queries),
+		Storage:                store,
+
 		WebhookRateLimiter:           NewMemoryWebhookRateLimiter(DefaultWebhookRateLimit()),
 		WebhookIPRateLimiter:         NewMemoryWebhookIPRateLimiter(DefaultWebhookIPRateLimit()),
 		WebhookAbsoluteIPRateLimiter: NewMemoryWebhookAbsoluteIPRateLimiter(DefaultWebhookAbsoluteIPRateLimit()),
@@ -920,17 +878,6 @@ func (h *Handler) workspaceMember(w http.ResponseWriter, r *http.Request, worksp
 		return m, true
 	}
 	return h.requireWorkspaceMember(w, r, workspaceID, "workspace not found")
-}
-
-// cacheMembership records member in the membership cache, which callers
-// read as "a member who is not a guest": the cache holds no role, and a hit
-// skips the guest allowlist (MUL-9420). A guest is therefore never cached and
-// is looked up on every request.
-func (h *Handler) cacheMembership(ctx context.Context, member db.Member) {
-	if projectaccess.IsGuestRole(member.Role) {
-		return
-	}
-	h.MembershipCache.Set(ctx, uuidToString(member.UserID), uuidToString(member.WorkspaceID))
 }
 
 func roleAllowed(role string, roles ...string) bool {

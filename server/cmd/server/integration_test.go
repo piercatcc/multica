@@ -17,9 +17,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/middleware"
@@ -78,8 +76,8 @@ func TestMain(m *testing.M) {
 	registerListeners(bus, hub)
 	// Same wiring as main.go: HTTP writes through the test server log activity.
 	registerActivityListeners(bus, db.New(pool))
-	router, h := NewRouterWithOptions(pool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{})
-	fixtureTeardown = middleware.Auth(h.Queries, nil, nil)(http.HandlerFunc(h.DeleteWorkspace))
+	router, h := NewRouterWithOptions(pool, hub, bus, RouterOptions{})
+	fixtureTeardown = middleware.Auth(h.Queries)(http.HandlerFunc(h.DeleteWorkspace))
 	testServer = httptest.NewServer(router)
 
 	// Generate a JWT token directly for the test user
@@ -285,43 +283,6 @@ func TestConfigRouteIsPublic(t *testing.T) {
 }
 
 // ---- Auth ----
-
-func TestAuthRoutesFailClosedWhenRedisUnavailable(t *testing.T) {
-	brokenRedis := redis.NewClient(&redis.Options{
-		Addr:        "127.0.0.1:1",
-		DialTimeout: 50 * time.Millisecond,
-		ReadTimeout: 50 * time.Millisecond,
-		MaxRetries:  0,
-	})
-	defer brokenRedis.Close()
-
-	hub := realtime.NewHub()
-	go hub.Run()
-	bus := events.New()
-	router, _ := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, brokenRedis, RouterOptions{})
-	srv := httptest.NewServer(router)
-	defer srv.Close()
-
-	for _, tc := range []struct {
-		path    string
-		payload map[string]string
-	}{
-		{"/auth/cli-login", map[string]string{"code": "invalid"}},
-	} {
-		t.Run(tc.path, func(t *testing.T) {
-			body, _ := json.Marshal(tc.payload)
-			resp, err := http.Post(srv.URL+tc.path, "application/json", bytes.NewReader(body))
-			if err != nil {
-				t.Fatalf("POST %s failed: %v", tc.path, err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusServiceUnavailable {
-				respBody, _ := io.ReadAll(resp.Body)
-				t.Fatalf("POST %s with unavailable Redis: expected 503, got %d: %s", tc.path, resp.StatusCode, respBody)
-			}
-		})
-	}
-}
 
 func TestProtectedRoutesRequireAuth(t *testing.T) {
 	paths := []string{"/api/me", "/api/issues", "/api/agents", "/api/inbox", "/api/workspaces"}

@@ -1,11 +1,9 @@
 package middleware
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -13,8 +11,7 @@ import (
 )
 
 func TestPluginRateLimitIsPerCredentialAndUsesStableProblem(t *testing.T) {
-	rdb := newRedisTestClient(t)
-	handler := PluginRateLimit(rdb, 1, time.Minute)(okHandler)
+	handler := PluginRateLimit(1, time.Minute)(okHandler)
 
 	call := func(token string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(http.MethodGet, "/v1/issues/MUL-1", nil)
@@ -42,24 +39,4 @@ func TestPluginRateLimitIsPerCredentialAndUsesStableProblem(t *testing.T) {
 		t.Fatalf("different credential shared budget: status=%d", response.Code)
 	}
 
-	keys, err := rdb.Keys(context.Background(), "mul:ratelimit:plugin:*").Result()
-	if err != nil {
-		t.Fatalf("list limiter keys: %v", err)
-	}
-	for _, key := range keys {
-		if strings.Contains(key, "first-secret") || strings.Contains(key, "second-secret") {
-			t.Fatalf("credential leaked into rate-limit key: %q", key)
-		}
-	}
-}
-
-func TestPluginRateLimitWithoutRedisFailsOpen(t *testing.T) {
-	handler := PluginRateLimit(nil, 1, time.Minute)(okHandler)
-	request := httptest.NewRequest(http.MethodGet, "/v1/context", nil)
-	request.Header.Set("Authorization", "Bearer mpi_local")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("nil Redis status = %d", response.Code)
-	}
 }

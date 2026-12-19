@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -11,8 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/handler"
 	"github.com/multica-ai/multica/server/internal/inbox"
@@ -340,7 +337,7 @@ func TestTurnSettlement_ActiveWorkGating(t *testing.T) {
 
 		// Once the wakeup expires (without firing a task), the sweeper self-heals.
 		_, _ = testPool.Exec(context.Background(), `UPDATE issue_wakeup SET expires_at = now() - interval '1 minute' WHERE id = $1`, wakeupID)
-		if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), dbreader.NewPrimaryOnly(db.New(testPool)), bus, time.Now()); err != nil {
+		if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), bus, time.Now()); err != nil {
 			t.Fatalf("sweeper failed: %v", err)
 		}
 		if got := countInboxRowsByType(t, userID, issueID, "new_comment"); got != 1 {
@@ -422,8 +419,8 @@ func TestTurnSettlement_ActiveWorkGating(t *testing.T) {
 		}
 	})
 
-	t.Run("sweeper confirms an idle replica answer on primary and waits on check errors", func(t *testing.T) {
-		issueID := fx.f.Issue(t, "lagging replica")
+	t.Run("sweeper waits until active work finishes", func(t *testing.T) {
+		issueID := fx.f.Issue(t, "busy issue")
 		t.Cleanup(func() {
 			cleanupInboxForIssue(t, issueID)
 			_, _ = testPool.Exec(context.Background(), `DELETE FROM issue_unread WHERE issue_id = $1`, issueID)
@@ -443,31 +440,22 @@ func TestTurnSettlement_ActiveWorkGating(t *testing.T) {
 		publishAgentCommentEvent(bus, issueID, commentA, fx.workerA, "handing off", "comment", &taskA)
 		publishTaskCompletedEvent(bus, issueID, fx.workerA, taskA)
 
-		sweep := func(replica fakeReplica) {
+		sweep := func() {
 			t.Helper()
-			reads := dbreader.New(db.New(testPool), replica, nil)
-			if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), reads, bus, time.Now()); err != nil {
+			if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), bus, time.Now()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
 		}
 
-		// The replica has not seen the running task yet; primary has.
-		sweep(fakeReplica{})
+		sweep()
 		if got := countInboxRowsByType(t, userID, issueID, "new_comment"); got != 0 {
-			t.Fatalf("a lagging replica must not settle a busy issue, got %d", got)
+			t.Fatalf("the sweeper must not settle a busy issue, got %d", got)
 		}
 
-		// The work is done, but the check fails on the replica without a
-		// primary fallback (statement timeout): wait for the next sweep.
 		_, _ = testPool.Exec(context.Background(), `UPDATE agent_task_queue SET status = 'completed' WHERE id = $1`, running)
-		sweep(fakeReplica{err: &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"}})
-		if got := countInboxRowsByType(t, userID, issueID, "new_comment"); got != 0 {
-			t.Fatalf("a failed active-work check must not settle, got %d", got)
-		}
-
-		sweep(fakeReplica{})
+		sweep()
 		if got := countInboxRowsByType(t, userID, issueID, "new_comment"); got != 1 {
-			t.Fatalf("idle on replica and primary must settle once, got %d", got)
+			t.Fatalf("idle issue must settle once, got %d", got)
 		}
 	})
 
@@ -501,7 +489,7 @@ func TestTurnSettlement_ActiveWorkGating(t *testing.T) {
 		_, _ = testPool.Exec(context.Background(), `
 			UPDATE issue_notify_cursor SET pending_since = now() - interval '61 minutes' WHERE issue_id = $1
 		`, issueID)
-		if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), dbreader.NewPrimaryOnly(db.New(testPool)), bus, time.Now()); err != nil {
+		if _, err := sweepPendingIssueNotifications(context.Background(), testPool, db.New(testPool), bus, time.Now()); err != nil {
 			t.Fatalf("max-silence sweep failed: %v", err)
 		}
 		if got := countInboxRowsByType(t, userID, issueID, "new_comment"); got != 1 {
@@ -794,55 +782,6 @@ func TestTurnSettlement_CursorDoesNotFallBackOrRegress(t *testing.T) {
 }
 
 // fakeReplica stands in for a read replica: every query answers with one fixed
-// IssueHasActiveWork result (false by default, like a replica that has not yet
-// seen new work) or with err.
-type fakeReplica struct {
-	active bool
-	err    error
-}
-
-func (r fakeReplica) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, errors.New("fakeReplica: unexpected Exec")
-}
-
-func (r fakeReplica) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, errors.New("fakeReplica: unexpected Query")
-}
-
-func (r fakeReplica) QueryRow(context.Context, string, ...any) pgx.Row { return fakeReplicaRow(r) }
-
-func (r fakeReplica) Begin(context.Context) (pgx.Tx, error) { return fakeReplicaTx{r: r}, nil }
-
-// fakeReplicaTx answers the active-work check inside its own transaction the
-// way fakeReplica does. Other pgx.Tx methods are not used and would panic.
-type fakeReplicaTx struct {
-	pgx.Tx
-	r fakeReplica
-}
-
-func (tx fakeReplicaTx) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
-	return pgconn.CommandTag{}, nil
-}
-
-func (tx fakeReplicaTx) QueryRow(context.Context, string, ...any) pgx.Row {
-	return fakeReplicaRow(tx.r)
-}
-
-func (tx fakeReplicaTx) Commit(context.Context) error   { return nil }
-func (tx fakeReplicaTx) Rollback(context.Context) error { return nil }
-
-type fakeReplicaRow fakeReplica
-
-func (r fakeReplicaRow) Scan(dest ...any) error {
-	if r.err != nil {
-		return r.err
-	}
-	*dest[0].(*bool) = r.active
-	return nil
-}
-
-// IssueHasActiveWork is expensive to plan, and plan_cache_mode = auto can keep
-// choosing a fresh custom plan for it on every call (MUL-11205). The helper
 // must reuse one generic plan per connection from the first call and must not
 // leave the forced mode on the connection.
 func TestIssueHasActiveWorkReusesGenericPlan(t *testing.T) {

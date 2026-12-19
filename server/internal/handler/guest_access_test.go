@@ -207,16 +207,6 @@ func TestGuestCannotReadWorkspaceConfigThroughDaemonRoutes(t *testing.T) {
 		t.Errorf("guest-owned registration returned repos=%v settings=%v, want none", registered["repos"], registered["settings"])
 	}
 
-	t.Run("membership cache", func(t *testing.T) {
-		installFreshMembershipCache(t)
-		ctx := context.Background()
-		testHandler.verifyDaemonWorkspaceAccess(guestPAT(), testWorkspaceID)
-		if testHandler.MembershipCache.Get(ctx, guest, testWorkspaceID) {
-			t.Error("a guest was cached as a member")
-		}
-		// An entry written before this rule, or by a missed path, still
-		// does not open the configuration.
-		testHandler.MembershipCache.Set(ctx, guest, testWorkspaceID)
-		readRepos(guestPAT()).Want(http.StatusNotFound)
-	})
+	testHandler.verifyDaemonWorkspaceAccess(guestPAT(), testWorkspaceID)
+	readRepos(guestPAT()).Want(http.StatusForbidden)
 }

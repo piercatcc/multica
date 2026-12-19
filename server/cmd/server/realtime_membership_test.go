@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/multica-ai/multica/server/internal/util"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,10 +11,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/multica-ai/multica/server/internal/util"
+
 	"github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -105,7 +105,7 @@ func TestRealtimeMemberRevocation(t *testing.T) {
 				go hub.Run()
 				bus := events.New()
 				registerListeners(bus, hub)
-				router, h := NewRouterWithOptions(testPool, hub, bus, analytics.NoopClient{}, nil, RouterOptions{})
+				router, h := NewRouterWithOptions(testPool, hub, bus, RouterOptions{})
 				server := httptest.NewServer(router)
 				t.Cleanup(server.Close)
 				old, token := realtimeMembershipConn(t, server, userID, wsID)

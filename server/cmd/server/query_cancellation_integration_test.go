@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/events"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/realtime"
@@ -35,7 +34,7 @@ func TestClientCanceledReadRecordedAs499(t *testing.T) {
 	defer pool.Close()
 
 	registry := obsmetrics.NewRegistry(obsmetrics.RegistryOptions{})
-	router, _ := NewRouterWithOptions(pool, realtime.NewHub(), events.New(), analytics.NoopClient{}, nil, RouterOptions{
+	router, _ := NewRouterWithOptions(pool, realtime.NewHub(), events.New(), RouterOptions{
 		HTTPMetrics: registry.HTTP,
 	})
 	server := httptest.NewServer(router)

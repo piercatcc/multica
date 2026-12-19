@@ -28,13 +28,10 @@ type namedDBPool struct {
 	pool *pgxpool.Pool
 }
 
-func NewDBCollector(primary, replica *pgxpool.Pool) *DBCollector {
+func NewDBCollector(primary *pgxpool.Pool) *DBCollector {
 	pools := make([]namedDBPool, 0, 2)
 	if primary != nil {
 		pools = append(pools, namedDBPool{role: "primary", pool: primary})
-	}
-	if replica != nil {
-		pools = append(pools, namedDBPool{role: "replica", pool: replica})
 	}
 	return &DBCollector{
 		pools: pools,

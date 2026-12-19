@@ -16,9 +16,9 @@ import (
 
 func TestUploadFileImageDimensions(t *testing.T) {
 	store := &mockStorage{}
-	originalStorage, originalSigner := testHandler.Storage, testHandler.CFSigner
-	testHandler.Storage, testHandler.CFSigner = store, nil
-	t.Cleanup(func() { testHandler.Storage, testHandler.CFSigner = originalStorage, originalSigner })
+	originalStorage := testHandler.Storage
+	testHandler.Storage = store
+	t.Cleanup(func() { testHandler.Storage = originalStorage })
 
 	var imageBytes bytes.Buffer
 	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 80, 40))); err != nil {

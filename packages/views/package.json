@@ -75,7 +75,6 @@
     "./docs": "./docs/index.ts"
   },
   "dependencies": {
-    "@base-ui/react": "catalog:",
     "@dnd-kit/core": "catalog:",
     "@dnd-kit/modifiers": "catalog:",
     "@dnd-kit/sortable": "catalog:",

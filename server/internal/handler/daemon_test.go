@@ -918,7 +918,7 @@ func TestHandleDaemonWSHeartbeat_RuntimeGoneReturnsAckNotError(t *testing.T) {
 		daemonws.ClientIdentity{
 			WorkspaceID: testWorkspaceID,
 			RuntimeLeases: map[string]*daemonws.RuntimeLease{
-				missingRuntime: daemonws.NewRuntimeLease(testWorkspaceID, "online", time.Now().Add(-2*runtimeHeartbeatDBFlushInterval), true),
+				missingRuntime: daemonws.NewRuntimeLease(testWorkspaceID, "online", time.Now().Add(-2*time.Minute), true),
 			},
 		},
 		missingRuntime, protocol.DaemonHeartbeatRequestPayload{})
@@ -4295,20 +4295,10 @@ func TestBatchWorkspaceGCCheck(t *testing.T) {
 //  1. requireDaemonWorkspaceAccess actually short-circuits the DB on a cache
 //     hit (the "ghost user" trick below).
 //  2. Each handler that mutates membership actually calls
-//     h.MembershipCache.Invalidate(...) — so a future refactor that drops
+
 //     one of those calls will fail CI instead of silently leaking a stale
 //     authorization grant for up to MembershipCacheTTL.
 // ---------------------------------------------------------------------------
-
-// installFreshMembershipCache swaps in a Redis-backed MembershipCache against
-// a freshly-flushed Redis DB for the test, restoring the original on cleanup.
-func installFreshMembershipCache(t *testing.T) {
-	t.Helper()
-	rdb := newRedisTestClient(t)
-	origCache := testHandler.MembershipCache
-	testHandler.MembershipCache = auth.NewMembershipCache(rdb)
-	t.Cleanup(func() { testHandler.MembershipCache = origCache })
-}
 
 // createEphemeralUser inserts a throwaway user with a unique email and
 // deletes it on test cleanup. Returns the user id as a string.
@@ -4336,142 +4326,15 @@ func createEphemeralMember(t *testing.T, workspaceID, label, role string) (strin
 	return userID, memberID
 }
 
-// TestRequireDaemonWorkspaceAccess_CacheHit proves the cache lookup actually
-// short-circuits the DB query. The trick: the request actor is a "ghost"
-// user with NO member row in the workspace. With an empty cache the access
-// check must fail; after priming the cache it must succeed. If a future
-// change ever bypasses the cache and falls through to the DB, the priming
-// step stops mattering and the second assertion catches it.
-func TestRequireDaemonWorkspaceAccess_CacheHit(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	installFreshMembershipCache(t)
-	ctx := context.Background()
-
-	ghostUserID := createEphemeralUser(t, "ghost")
-
-	// Baseline: with an empty cache the ghost has no path to access.
-	req := newRequestAsUser(ghostUserID, "GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil)
-	w := httptest.NewRecorder()
-	if testHandler.requireDaemonWorkspaceAccess(w, req, testWorkspaceID) {
-		t.Fatal("setup: ghost user must not be allowed without cache priming")
-	}
-
-	// Priming the cache is the only thing that changes — the access check
-	// must now succeed via the cache short-circuit.
-	testHandler.MembershipCache.Set(ctx, ghostUserID, testWorkspaceID)
-
-	req = newRequestAsUser(ghostUserID, "GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil)
-	w = httptest.NewRecorder()
-	if !testHandler.requireDaemonWorkspaceAccess(w, req, testWorkspaceID) {
-		t.Fatalf("expected access via cache hit, got denied (status %d)", w.Code)
-	}
-}
-
-func TestRequireDaemonWorkspaceAccess_CacheMissBackfills(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	installFreshMembershipCache(t)
-
-	ctx := context.Background()
-
-	// Cache is empty — verify miss.
-	if testHandler.MembershipCache.Get(ctx, testUserID, testWorkspaceID) {
-		t.Fatal("expected cache miss before request")
-	}
-
-	// Make a request that triggers DB lookup.
-	req := newRequest("GET", "/api/daemon/workspaces/"+testWorkspaceID+"/repos", nil)
-	w := httptest.NewRecorder()
-	if !testHandler.requireDaemonWorkspaceAccess(w, req, testWorkspaceID) {
-		t.Fatalf("expected access granted via DB lookup, got denied (status %d)", w.Code)
-	}
-
-	// Cache should now be backfilled.
-	if !testHandler.MembershipCache.Get(ctx, testUserID, testWorkspaceID) {
-		t.Fatal("expected cache to be backfilled after DB hit")
-	}
-}
-
 // TestMembershipCache_InvalidatedOnDeleteMember drives a real DeleteMember
 // HTTP handler call and asserts the cache entry for the removed member is
 // gone afterwards. Guards against future refactors that move or drop the
-// h.MembershipCache.Invalidate(...) line in workspace.go.
 
 // TestMembershipCache_InvalidatedOnUpdateMember drives a real UpdateMember
 // (role change) call and asserts the cache entry is invalidated. The cache
 // stores only the existence of membership, but UpdateMember still flushes
 // the entry so any downstream caller that did add role-aware caching later
 // would not silently see a stale role.
-
-// TestMembershipCache_InvalidatedOnLeaveWorkspace exercises the self-removal
-// path (LeaveWorkspace, not DeleteMember). Both handlers route through
-// revokeAndRemoveMember, but the Invalidate call lives in the handler — a
-// refactor that consolidates them could drop one invalidation without the
-// other test catching it.
-func TestMembershipCache_InvalidatedOnLeaveWorkspace(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	installFreshMembershipCache(t)
-	ctx := context.Background()
-
-	targetUserID, _ := createEphemeralMember(t, testWorkspaceID, "leave", "admin")
-	testHandler.MembershipCache.Set(ctx, targetUserID, testWorkspaceID)
-
-	req := newRequestAsUser(targetUserID, "DELETE", "/api/workspaces/"+testWorkspaceID+"/leave", nil)
-	req = withURLParam(req, "id", testWorkspaceID)
-	testutil.Call(t, testHandler.revokeFixtureMembership, req).Want(http.StatusNoContent)
-
-	if testHandler.MembershipCache.Get(ctx, targetUserID, testWorkspaceID) {
-		t.Fatal("LeaveWorkspace handler did not invalidate membership cache for leaver")
-	}
-}
-
-// TestMembershipCache_InvalidatedOnDeleteWorkspace exercises the bulk
-// invalidation path: when the workspace is deleted, every member's cache
-// entry must be flushed. We create an isolated workspace with two members
-// (owner + extra) so the shared testWorkspace stays intact.
-func TestMembershipCache_InvalidatedOnDeleteWorkspace(t *testing.T) {
-	if testHandler == nil {
-		t.Skip("database not available")
-	}
-	installFreshMembershipCache(t)
-	ctx := context.Background()
-
-	const slug = "membership-cache-delete-ws"
-	_, _ = testPool.Exec(ctx, `DELETE FROM workspace WHERE slug = $1`, slug)
-	wsID := dbfx.Insert(t, "workspace", testutil.Cols{
-		"name":         "Membership Cache Delete WS",
-		"slug":         slug,
-		"description":  "DeleteWorkspace cache invalidation test",
-		"issue_prefix": "MCD",
-	})
-
-	// testUser must be an owner of the isolated workspace to call
-	// DeleteWorkspace.
-	dbfx.Exec(t, `
-		INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'owner')
-	`, wsID, testUserID)
-
-	extraUserID, _ := createEphemeralMember(t, wsID, "ws-delete-extra", "admin")
-
-	testHandler.MembershipCache.Set(ctx, testUserID, wsID)
-	testHandler.MembershipCache.Set(ctx, extraUserID, wsID)
-
-	req := newRequest("DELETE", "/api/workspaces/"+wsID, nil)
-	req = withURLParam(req, "id", wsID)
-	testutil.Call(t, testHandler.DeleteWorkspace, req).Want(http.StatusNoContent)
-
-	if testHandler.MembershipCache.Get(ctx, testUserID, wsID) {
-		t.Fatal("DeleteWorkspace handler did not invalidate owner cache entry")
-	}
-	if testHandler.MembershipCache.Get(ctx, extraUserID, wsID) {
-		t.Fatal("DeleteWorkspace handler did not invalidate extra-member cache entry")
-	}
-}
 
 // createCommentTriggeredClaimTask seeds a queued comment-triggered task whose
 // trigger comment is rooted under parentID (nil → trigger is itself a root).

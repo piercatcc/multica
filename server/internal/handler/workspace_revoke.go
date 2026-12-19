@@ -385,10 +385,6 @@ func (h *Handler) publishRevocation(ctx context.Context, result revocationResult
 		return
 	}
 
-	for _, hash := range result.RevokedTokenHashes {
-		h.DaemonTokenCache.Invalidate(ctx, hash)
-	}
-
 	// Per-task cancellation: TaskService handles status reconciliation and
 	// per-task event broadcast. Run this before the agent:archived burst so
 	// subscribers see "task cancelled" before the parent agent disappears
@@ -475,7 +471,7 @@ func (h *Handler) RevokeMembership(ctx context.Context, workspaceID, userID, mem
 	}
 	wsID, uid := uuidToString(workspaceID), uuidToString(userID)
 	h.Hub.DisconnectMember(wsID, uid, uuidToString(memberID))
-	h.MembershipCache.Invalidate(ctx, uid, wsID)
+
 	logRevocation(result, wsID, uid, "reason", "membership_revoked")
 	h.publishRevocation(ctx, result, wsID, "member", uid)
 	h.publish(protocol.EventMemberRemoved, wsID, "member", uid, map[string]any{

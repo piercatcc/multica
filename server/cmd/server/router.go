@@ -17,10 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/redis/go-redis/v9"
 
 	"github.com/multica-ai/multica/server/internal/agentsecret"
-	"github.com/multica-ai/multica/server/internal/analytics"
 	"github.com/multica-ai/multica/server/internal/attachmentpreview"
 	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/cloudclient"
@@ -237,14 +235,8 @@ func normalizeServerVersion(v string) string {
 }
 
 // NewRouter creates the fully-configured Chi router with all middleware and routes.
-// rdb is optional: when non-nil the runtime local-skill request stores are
-// swapped for Redis-backed implementations so multiple API nodes share the
-// same pending queue (required for multi-node prod). This should be a request
-// path Redis client, not the realtime relay's blocking read client. A nil rdb
-// keeps the default in-memory stores which are fine for single-node dev and
-// tests.
-func NewRouter(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analyticsClient analytics.Client, rdb redis.UniversalClient) chi.Router {
-	r, _ := NewRouterWithOptions(pool, hub, bus, analyticsClient, rdb, RouterOptions{})
+func NewRouter(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus) chi.Router {
+	r, _ := NewRouterWithOptions(pool, hub, bus, RouterOptions{})
 	return r
 }
 
@@ -256,12 +248,9 @@ type RouterOptions struct {
 	HTTPMetrics         *obsmetrics.HTTPMetrics
 	BusinessMetrics     *obsmetrics.BusinessMetrics
 	ChannelLeaseMetrics *obsmetrics.ChannelLeaseMetrics
-	// ChannelLeaseRedis is a dedicated non-blocking Redis client/pool. It is
-	// required only when CHANNEL_WS_LEASE_BACKEND=redis.
-	ChannelLeaseRedis redis.UniversalClient
-	DaemonHub         *daemonws.Hub
-	DaemonWakeup      service.TaskWakeupNotifier
-	FeatureFlags      *featureflag.Service
+	DaemonHub           *daemonws.Hub
+	DaemonWakeup        service.TaskWakeupNotifier
+	FeatureFlags        *featureflag.Service
 	// HeartbeatScheduler, when non-nil, replaces the default synchronous
 	// passthrough scheduler on the constructed Handler. main.go injects a
 	// BatchedHeartbeatScheduler here so the caller can also drive Run/Stop;
@@ -279,10 +268,6 @@ type RouterOptions struct {
 	// than read here, for the same fail-the-boot-in-main-only reason: the raw
 	// value is validated by parseLLMDisableThinking before the router exists.
 	LLMDisableThinking bool
-	// APIRateLimitRedis is the API rate limiter's client. It must honor
-	// context deadlines (ContextTimeoutEnabled) so a slow Redis admits
-	// requests instead of delaying them. Nil falls back to the store client.
-	APIRateLimitRedis redis.UniversalClient
 }
 
 func buildChannelSupervisor(
@@ -298,56 +283,17 @@ func buildChannelSupervisor(
 		return nil
 	}
 
-	backend := strings.ToLower(strings.TrimSpace(os.Getenv("CHANNEL_WS_LEASE_BACKEND")))
-	if backend == "" {
-		backend = "postgres"
-	}
-	var leases engine.LeaseStore
-	switch backend {
-	case "postgres":
-		leases = postgresLeases
-	case "redis":
-		if opts.ChannelLeaseRedis == nil {
-			slog.Error("channel engine: Redis lease backend selected but REDIS_URL is missing or invalid; supervisor disabled")
-			return nil
-		}
-		namespace := strings.TrimSpace(os.Getenv("CHANNEL_WS_LEASE_NAMESPACE"))
-		redisLeases, err := engine.NewRedisLeaseStore(opts.ChannelLeaseRedis, namespace)
-		if err != nil {
-			slog.Error("channel engine: Redis lease configuration invalid; supervisor disabled", "error", err)
-			return nil
-		}
-		readyCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err = redisLeases.Ready(readyCtx)
-		cancel()
-		if err != nil {
-			slog.Error("channel engine: Redis lease backend unavailable; supervisor disabled", "error", err)
-			return nil
-		}
-		leases = redisLeases
-	default:
-		slog.Error("channel engine: unsupported CHANNEL_WS_LEASE_BACKEND; supervisor disabled", "backend", backend)
-		return nil
-	}
-
 	slog.Info("channel engine: lease backend configured",
-		"backend", backend,
 		"ttl", cfg.LeaseTTL.String(),
 		"renew_interval", cfg.LeaseRenewInterval.String(),
 		"poll_interval", cfg.PollInterval.String(),
 	)
-	return engine.NewSupervisor(installations, leases, registry, inbound, cfg)
+	return engine.NewSupervisor(installations, postgresLeases, registry, inbound, cfg)
 }
 
 // channelLeasePollInterval is how often a Supervisor scans for installations
 // it should be holding, and therefore how long a WebSocket lease takes to
 // finish moving to another replica.
-//
-// Read through one function because two places are sized by it: the supervisor
-// itself, and the WeCom cross-replica dispatcher's re-offer chain — a frame
-// that arrives mid-move has to stay offerable until the move completes, and
-// pinning that to a constant of its own would let the two drift apart on any
-// deployment that tunes the knob.
 func channelLeasePollInterval() (time.Duration, error) {
 	return strictPositiveDurationEnv("CHANNEL_WS_LEASE_POLL_INTERVAL", 30*time.Second)
 }
@@ -407,26 +353,19 @@ func strictPositiveDurationEnv(name string, fallback time.Duration) (time.Durati
 // context, calling Wait on shutdown) use the returned handler;
 // callers that only need the HTTP handler (tests, the simple
 // NewRouter shim) discard the second value.
-func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, analyticsClient analytics.Client, rdb redis.UniversalClient, opts RouterOptions) (chi.Router, *handler.Handler) {
+func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus, opts RouterOptions) (chi.Router, *handler.Handler) {
 	queries := db.New(pool)
 	daemonHub := opts.DaemonHub
 	if daemonHub == nil {
 		daemonHub = daemonws.NewHub()
 	}
 
-	// Initialize storage with S3 as primary, fallback to local
 	var store storage.Storage
-	s3 := storage.NewS3StorageFromEnv()
-	if s3 != nil {
-		store = s3
-	} else {
-		local := storage.NewLocalStorageFromEnv()
-		if local != nil {
-			store = local
-		}
+	local := storage.NewLocalStorageFromEnv()
+	if local != nil {
+		store = local
 	}
 
-	cfSigner := auth.NewCloudFrontSignerFromEnv()
 	origins := allowedOrigins()
 
 	serverConfig := handler.Config{
@@ -437,8 +376,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		CloudURL:                 strings.TrimSpace(os.Getenv("MULTICA_CLOUD_URL")),
 		CloudServiceToken:        strings.TrimSpace(os.Getenv("MULTICA_CLOUD_SERVICE_TOKEN")),
 		CloudTimeout:             35 * time.Second,
-		AttachmentDownloadMode:   os.Getenv("ATTACHMENT_DOWNLOAD_MODE"),
-		AttachmentDownloadURLTTL: envDuration("ATTACHMENT_DOWNLOAD_URL_TTL", 30*time.Minute),
 		MaxPreviewSizeBytes:      attachmentpreview.ConfiguredMaxSizeBytes(os.Getenv("MULTICA_MAX_PREVIEW_SIZE")),
 		AttachmentFrameAncestors: origins,
 		PluginSurfaceOrigin:      strings.TrimRight(strings.TrimSpace(os.Getenv("MULTICA_PLUGIN_SURFACE_ORIGIN")), "/"),
@@ -450,7 +387,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		ServerVersion:            normalizeServerVersion(version),
 		GitExtraCACerts:          gitca.Load(slog.Default()),
 	}
-	h := handler.New(queries, pool, hub, bus, store, cfSigner, analyticsClient, serverConfig, daemonHub)
+	h := handler.New(queries, pool, hub, bus, store, serverConfig, daemonHub)
 	h.Metrics = opts.BusinessMetrics
 	if opts.BusinessMetrics != nil {
 		h.PRRefresh.SetRecorder(opts.BusinessMetrics)
@@ -493,22 +430,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		if notifier, ok := opts.DaemonWakeup.(handler.RuntimeGoneNotifier); ok {
 			h.DaemonRuntimeGone = notifier
 		}
-	}
-	// Report interval for transcripts nobody is reading (MUL-11279). Setting it
-	// to the daemon default (150ms) turns the slow tier off without a release.
-	h.TaskMessageSlowFlushInterval = envDuration("MULTICA_TASK_MESSAGE_SLOW_FLUSH_INTERVAL", handler.DefaultTaskMessageSlowFlushInterval)
-	if rdb != nil {
-		h.UpdateStore = handler.NewRedisUpdateStore(rdb)
-		h.ModelListStore = handler.NewRedisModelListStore(rdb)
-		h.ModelCatalogCache = handler.NewRedisModelCatalogCache(rdb)
-		h.TaskSupplementClaimGate = handler.NewRedisTaskSupplementClaimGate(rdb)
-		h.TaskTranscriptWatch = handler.NewRedisTaskTranscriptWatch(rdb)
-		h.LocalSkillListStore = handler.NewRedisLocalSkillListStore(rdb)
-		h.LocalSkillImportStore = handler.NewRedisLocalSkillImportStore(rdb)
-		h.LivenessStore = handler.NewRedisLivenessStore(rdb)
-		h.WebhookRateLimiter = handler.NewRedisWebhookRateLimiter(rdb, handler.DefaultWebhookRateLimit())
-		h.WebhookIPRateLimiter = handler.NewRedisWebhookIPRateLimiter(rdb, handler.DefaultWebhookIPRateLimit())
-		h.WebhookAbsoluteIPRateLimiter = handler.NewRedisWebhookAbsoluteIPRateLimiter(rdb, handler.DefaultWebhookAbsoluteIPRateLimit())
 	}
 
 	// Register only configured channel adapters. The supervisor skips historical
@@ -731,23 +652,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 					// connection badge refreshes on every workspace client, not just
 					// the tab that polls the install status to success.
 					regSvc.SetEventBus(bus)
-					// In-flight bind sessions must be readable by every
-					// replica: the dialog polls the status endpoint every
-					// ~5s and any replica can receive that poll. With the
-					// state in one process's memory, a poll routed
-					// elsewhere 404'd and the dialog reported "session
-					// lost" ~5s after the QR rendered (MUL-7340).
-					//
-					// Without Redis the service keeps its in-process
-					// store. That is correct for local development and a
-					// single replica, and wrong for a multi-replica deploy
-					// — which is why this says so out loud instead of
-					// failing quietly at the first status poll.
-					if rdb != nil {
-						regSvc.SetInstallSessionStore(lark.NewRedisInstallSessionStore(rdb))
-					} else {
-						slog.Warn("lark device-flow install: no Redis; bind sessions are per-process and will not survive a multi-replica deployment")
-					}
 					h.LarkRegistration = regSvc
 					slog.Info("lark device-flow install enabled")
 				}
@@ -878,29 +782,6 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	if opts.HeartbeatScheduler != nil {
 		h.HeartbeatScheduler = opts.HeartbeatScheduler
 	}
-	// Auth caches: PAT cache is shared between the regular Auth middleware,
-	// the DaemonAuth fallback (mul_) path, and the revoke handler
-	// (invalidate). DaemonTokenCache backs the DaemonAuth mdt_ path. Both
-	// constructors return nil when rdb is nil — every consumer handles that
-	// as "no cache, always hit DB".
-	patCache := auth.NewPATCache(rdb)
-	daemonTokenCache := auth.NewDaemonTokenCache(rdb)
-	h.PATCache = patCache
-	h.DaemonTokenCache = daemonTokenCache
-	h.MembershipCache = auth.NewMembershipCache(rdb)
-
-	// Empty-claim cache: lets the daemon poll path skip a Postgres
-	// scan when a recent check confirmed the runtime had no queued
-	// task. Returns nil when rdb is nil — TaskService treats that
-	// as "no cache, always hit DB" (existing behavior).
-	h.TaskService.EmptyClaim = service.NewEmptyClaimCache(rdb)
-	// Stale-dispatch reclaim has a separate schedule because an empty queued
-	// verdict cannot represent a claim response lost after commit. Missing or
-	// failed Redis state keeps the historical PostgreSQL fallback.
-	h.TaskService.ReclaimCheck = service.NewReclaimCheckCache(rdb)
-
-	// Wire WS heartbeat after stores are finalized so the WS path uses the
-	// same (possibly Redis-backed) stores as the HTTP path.
 	daemonHub.SetHeartbeatHandler(h.HandleDaemonWSHeartbeat)
 	// WS-first claim (MUL-4257): route daemon:rpc_request frames (e.g.
 	// tasks.claim) through the same handlers as the HTTP endpoints.
@@ -960,7 +841,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// WebSocket
 	mc := &membershipChecker{queries: queries, handler: h}
 	hub.SetMembershipChecker(mc)
-	pr := &patResolver{queries: queries, cache: patCache}
+	pr := &patResolver{queries: queries}
 	slugResolver := realtime.SlugResolver(func(ctx context.Context, slug string) (string, error) {
 		ws, err := queries.GetWorkspaceBySlug(ctx, slug)
 		if err != nil {
@@ -1001,26 +882,8 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	r.Get("/plugin-surfaces/{token}", h.ServePluginSurface)
 
 	// Auth (public) — per-IP rate limiting (IPv6 aggregated by /64).
-	// When Redis is configured (or REDIS_URL is set), auth routes fail closed
-	// with 503 if Redis is unavailable so an outage cannot disable brute-force
-	// protection. When REDIS_URL is unset (single-node self-host or local dev),
-	// fall back to a bounded in-memory per-IP limiter instead of a no-op.
 	trustedProxies := middleware.ParseTrustedProxies(os.Getenv("RATE_LIMIT_TRUSTED_PROXIES"))
-	redisConfigured := strings.TrimSpace(os.Getenv("REDIS_URL")) != ""
-	if rdb == nil {
-		if redisConfigured {
-			slog.Error("auth rate limiting failing closed: REDIS_URL is set but Redis client is unavailable")
-		} else {
-			slog.Info("auth rate limiting using in-memory per-IP limiter: REDIS_URL not configured")
-		}
-	}
 	authRateLimiter := func(limit int, window time.Duration) func(http.Handler) http.Handler {
-		if rdb != nil {
-			return middleware.RateLimitFailClosed(rdb, limit, window, trustedProxies)
-		}
-		if redisConfigured {
-			return middleware.RateLimitFailClosed(nil, limit, window, trustedProxies)
-		}
 		return middleware.MemoryRateLimit(limit, window, trustedProxies)
 	}
 	authVerifyRL := authRateLimiter(envPositiveInt("RATE_LIMIT_AUTH_VERIFY", 20), time.Minute)
@@ -1058,7 +921,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	// Daemon API routes (require daemon token or valid user token)
 	r.Route("/api/daemon", func(r chi.Router) {
-		r.Use(middleware.DaemonAuth(queries, patCache, daemonTokenCache))
+		r.Use(middleware.DaemonAuth(queries))
 		r.Use(h.PersonalScope)
 
 		r.Post("/register", h.DaemonRegister)
@@ -1136,7 +999,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		AppURL:       appURLFromEnv(),
 		PublicAPIURL: mcpPublicURL,
 	})
-	mcpOAuthDCRRL := middleware.RateLimit(rdb, envPositiveInt("RATE_LIMIT_MCP_OAUTH_DCR", 20), time.Hour, trustedProxies)
+	mcpOAuthDCRRL := middleware.MemoryRateLimit(envPositiveInt("RATE_LIMIT_MCP_OAUTH_DCR", 20), time.Hour, trustedProxies)
 	r.Group(func(r chi.Router) {
 		r.Use(mcpoauth.PublicCORS)
 		r.Get("/.well-known/oauth-protected-resource", mcpOAuthService.HandleProtectedResourceMetadata)
@@ -1163,9 +1026,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	})
 	r.Group(func(r chi.Router) {
 		r.Use(mcpoauth.PublicCORS)
-		r.Use(middleware.MCPAuthWithPublicURL(queries, patCache, mcpPublicURL))
+		r.Use(middleware.MCPAuthWithPublicURL(queries, mcpPublicURL))
 		r.Use(h.PersonalScope)
-		r.Use(middleware.MCPRateLimit(rdb, envPositiveInt("RATE_LIMIT_PUBLIC_MCP", 120), time.Minute))
+		r.Use(middleware.MCPRateLimit(envPositiveInt("RATE_LIMIT_PUBLIC_MCP", 120), time.Minute))
 		r.Handle("/mcp", mcpService)
 		r.Handle("/w/{slug}/mcp", mcpService)
 		r.Handle("/api/mcp", mcpService)
@@ -1178,7 +1041,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// boundary even when both hostnames route to the same Go service.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.PluginBearerOnly)
-		r.Use(middleware.PluginRateLimit(rdb, envPositiveInt("RATE_LIMIT_PLUGIN_API", 120), time.Minute))
+		r.Use(middleware.PluginRateLimit(envPositiveInt("RATE_LIMIT_PLUGIN_API", 120), time.Minute))
 		r.Route(publicapiv1.BasePath, func(r chi.Router) {
 			registerPluginActionRoutes(r, h)
 			r.NotFound(publicapiv1.NotFound)
@@ -1189,11 +1052,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// Per-caller limit on every authenticated REST route below (MUL-11336).
 	// Mounted on each group, so a route added to one is limited without more
 	// configuration; TestAPIRateLimitCoversRESTRoutes holds that.
-	apiRateLimitRedis := opts.APIRateLimitRedis
-	if apiRateLimitRedis == nil {
-		apiRateLimitRedis = rdb
-	}
-	apiRateLimiter := newAPIRateLimiter(apiRateLimitConfigFromEnv(trustedProxies), apiRateLimitRedis, queries, opts.BusinessMetrics)
+	apiRateLimiter := newAPIRateLimiter(apiRateLimitConfigFromEnv(trustedProxies), queries, opts.BusinessMetrics)
 
 	// Browser-session relay for sandboxed plugin surfaces. The iframe talks to
 	// the host over MessagePort; the host calls this internal route with the
@@ -1201,7 +1060,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	// /v1 prevents the Public API from accepting session cookies.
 	r.Group(func(r chi.Router) {
 		r.Use(apiRateLimiter.AuthFailures)
-		r.Use(middleware.Auth(queries, patCache, cfSigner))
+		r.Use(middleware.Auth(queries))
 		r.Use(apiRateLimiter.Middleware)
 		r.Use(h.PersonalScope)
 		r.Route(pluginBridgePrefix, func(r chi.Router) {
@@ -1214,10 +1073,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 	r.Group(func(r chi.Router) {
 		r.Use(apiRateLimiter.AuthFailures)
-		r.Use(middleware.Auth(queries, patCache, cfSigner))
+		r.Use(middleware.Auth(queries))
 		r.Use(apiRateLimiter.Middleware)
 		r.Use(h.PersonalScope)
-		r.Use(middleware.RefreshCloudFrontCookies(cfSigner))
 
 		// Plugin Action API. Called by the HOST PAGE on the signed-in user's
 		// session after a surface asks for something over the postMessage
@@ -2308,12 +2166,8 @@ func newPublicMCPBackendRouter(h *handler.Handler, queries *db.Queries) http.Han
 	return r
 }
 
-// patCache is shared with the Auth and DaemonAuth middlewares so a token
-// revoke through any path invalidates the cache for all of them. Nil
-// cache is supported and degrades to direct DB lookups.
 type patResolver struct {
 	queries *db.Queries
-	cache   *auth.PATCache
 }
 
 func (pr *patResolver) ResolveToken(ctx context.Context, token string) (string, bool) {
@@ -2322,16 +2176,6 @@ func (pr *patResolver) ResolveToken(ctx context.Context, token string) (string, 
 
 func (pr *patResolver) ResolveTokenForWorkspace(ctx context.Context, token, workspaceID string) (string, bool) {
 	hash := auth.HashToken(token)
-
-	if entry, ok := pr.cache.GetEntry(ctx, hash); ok {
-		if !auth.PATAllowsREST(entry.Scopes) {
-			return "", false
-		}
-		if entry.WorkspaceID != "" && (workspaceID == "" || entry.WorkspaceID != workspaceID) {
-			return "", false
-		}
-		return entry.UserID, true
-	}
 
 	pat, err := pr.queries.GetPersonalAccessTokenByHash(ctx, hash)
 	if err != nil {
@@ -2343,18 +2187,6 @@ func (pr *patResolver) ResolveTokenForWorkspace(ctx context.Context, token, work
 	if pat.WorkspaceID.Valid {
 		wsID = util.UUIDToString(pat.WorkspaceID)
 	}
-	entry := auth.CachedPAT{
-		UserID:      userID,
-		TokenPrefix: pat.TokenPrefix,
-		Scopes:      pat.Scopes,
-		WorkspaceID: wsID,
-	}
-
-	var expiresAt time.Time
-	if pat.ExpiresAt.Valid {
-		expiresAt = pat.ExpiresAt.Time
-	}
-	pr.cache.SetEntry(ctx, hash, entry, auth.TTLForExpiry(time.Now(), expiresAt))
 
 	if !auth.PATAllowsREST(pat.Scopes) {
 		return "", false
@@ -2363,8 +2195,6 @@ func (pr *patResolver) ResolveTokenForWorkspace(ctx context.Context, token, work
 		return "", false
 	}
 
-	// Cache miss = first WS auth in this TTL window. Refresh last_used_at;
-	// subsequent connects within the window skip the write.
 	go pr.queries.UpdatePersonalAccessTokenLastUsed(context.Background(), pat.ID)
 
 	return userID, true
