@@ -16,6 +16,7 @@ import type { AgentTask } from "@multica/core/types";
 import { TranscriptButton } from "../../common/task-transcript";
 import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { ActiveTaskRow } from "./execution-log-section";
+import { useQuietRun, useRunProgressText } from "../../common/run-progress";
 import { useT } from "../../i18n";
 import { compareActiveIssueTasks } from "./active-task-order";
 import { groupExecutionTasksByActor } from "../surface/execution-actors";
@@ -184,7 +185,10 @@ function ActiveChip({
     isSingle && anyRunning && handoffRound && agentIds.length === 1 && handoffRound.agentId === agentIds[0]
       ? handoffRound.round
       : null;
-  const label = singleLabel !== null
+  const quiet = useQuietRun(issueId);
+  const progressText = useRunProgressText();
+  const warning = quiet && running.some((task) => task.id === quiet.task.id) ? progressText(quiet) : null;
+  const label = warning ? warning.summary : singleLabel !== null
     ? round !== null
       ? t(($) => $.agent_live.is_working_round, { label: singleLabel, round })
       : singleLabel
@@ -227,7 +231,7 @@ function ActiveChip({
             aria-label={label}
             className={cn(
               "flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-md px-2 text-muted-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring md:h-7 md:min-w-0 md:justify-start md:px-1.5",
-              round !== null ? "max-w-[14rem]" : "max-w-[11rem]",
+              warning || round !== null ? "max-w-[14rem]" : "max-w-[11rem]",
               anyRunning
                 ? "relative bg-brand/4 hover:bg-brand/8 aria-expanded:bg-brand/8 dark:bg-brand/8 dark:hover:bg-brand/14 dark:aria-expanded:bg-brand/14"
                 : "hover:bg-accent/60 aria-expanded:bg-accent/60",
@@ -245,12 +249,12 @@ function ActiveChip({
         <span
           className={cn(
             "hidden min-w-0 truncate text-caption md:inline",
-            anyRunning ? "text-brand" : "text-muted-foreground",
+            warning && quiet?.level !== "waiting" ? "text-destructive" : anyRunning ? "text-brand" : "text-muted-foreground",
           )}
         >
-          {label}
+          {warning?.label ?? label}
         </span>
-        {anyRunning && <BorderBeam variant="brand" />}
+        {anyRunning && !warning && <BorderBeam variant="brand" />}
       </PopoverTrigger>
       <PopoverContent align="end" keepMounted className="w-80">
         <div className="text-caption font-medium text-muted-foreground">
@@ -266,6 +270,7 @@ function ActiveChip({
                 { count: agentIds.length },
               )}
         </div>
+        {warning && <p className="mt-1 text-caption text-muted-foreground">{warning.summary}</p>}
         {hasSquadGroup ? (
           <div className="mt-1.5 flex flex-col gap-2">
             {groupedActors.map((group) =>

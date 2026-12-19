@@ -321,6 +321,8 @@ export interface TaskCancellationActor {
 }
 
 export interface AgentTask {
+  /** Only available on visible running tasks in the workspace snapshot. */
+  progress?: { at: string; seq: number; event: string; quiet_minutes: number };
   /** Owning issue labels supplied by subtree execution-history reads. */
   issue_identifier?: string;
   issue_title?: string;

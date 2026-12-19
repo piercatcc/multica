@@ -957,6 +957,23 @@
       "note_placeholder": "添加意见..."
     }
   },
+  "run_progress": {
+    "waiting": "等待输出",
+    "stalled": "疑似停滞",
+    "prolonged": "长时间无进展",
+    "quiet": "{{minutes}} 分钟无新输出",
+    "last": "最后活动时间 {{time}}",
+    "tool": "工具调用",
+    "result": "工具返回",
+    "model": "模型输出",
+    "started": "开始执行",
+    "view": "查看运行",
+    "wait": "继续等待",
+    "issue": "打开任务",
+    "chat": "打开聊天",
+    "stop": "停止运行",
+    "note": "智能体可能仍在工作。"
+  },
   "agent_activity": {
     "hover_header_other": "{{count}} 个智能体工作中",
     "hover_header_tasks_other": "{{count}} 次运行进行中",

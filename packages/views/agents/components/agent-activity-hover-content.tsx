@@ -12,6 +12,7 @@ import { deriveAgentPresenceDetail } from "@multica/core/agents/derive-presence"
 import type { AgentTask, Issue } from "@multica/core/types";
 import { groupExecutionTasksByActor } from "../../issues/surface/execution-actors";
 import { workloadConfig } from "../presence";
+import { useRunProgressText, useTaskQuietRun } from "../../common/run-progress";
 import { useT } from "../../i18n";
 
 interface AgentActivityHoverContentProps {
@@ -79,6 +80,8 @@ function AgentActivityTaskRow({
     ? deriveAgentPresenceDetail({ agent, runtime, tasks: [], now })
         .availability
     : "offline";
+  const quiet = useTaskQuietRun(task);
+  const progressText = useRunProgressText();
   const isRunning = task.status === "running";
   // queued/dispatched both read as "queued" in the user-facing copy —
   // `dispatched` is the daemon-acked sub-state of queued and not
@@ -87,12 +90,12 @@ function AgentActivityTaskRow({
   // queued + online → muted gray (transient race, no warning);
   // queued + offline/unstable → keep warning amber from workloadConfig.
   // Mirrors agent-presence-indicator.tsx.
-  const dotClass = isRunning
+  const dotClass = quiet ? "bg-warning" : isRunning
     ? "bg-brand"
     : availability === "online"
       ? "bg-muted-foreground/40"
       : "bg-warning";
-  const labelClass = isRunning
+  const labelClass = quiet ? "text-warning" : isRunning
     ? wl.textClass
     : availability === "online"
       ? "text-muted-foreground"
@@ -117,7 +120,7 @@ function AgentActivityTaskRow({
       <span className="flex shrink-0 items-center gap-1.5">
         <span className={`h-1.5 w-1.5 rounded-full ${dotClass}`} />
         <span className={labelClass}>
-          {isRunning
+          {quiet ? progressText(quiet).quiet : isRunning
             ? t(($) => $.agent_activity.status_running)
             : t(($) => $.agent_activity.status_queued)}
         </span>

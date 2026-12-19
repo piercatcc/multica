@@ -25,6 +25,7 @@ import {
   skillListOptions,
   squadListOptions,
 } from "@multica/core/workspace/queries";
+import { RunProgressMonitor } from "./run-progress-monitor";
 import { RouteDataPrefetchProvider } from "../navigation/route-data-prefetch";
 
 type WarmRoute = (qc: QueryClient, wsId: string, userId: string | null) => void;
@@ -196,7 +197,7 @@ export function ShellRouteDataPrefetch({ children }: { children: ReactNode }) {
   const guest = useIsGuest(wsId);
   return (
     <RouteDataPrefetch wsId={guest ? undefined : wsId} userId={userId}>
-      {children}
+      {wsId && !guest ? <RunProgressMonitor key={wsId} wsId={wsId}>{children}</RunProgressMonitor> : children}
     </RouteDataPrefetch>
   );
 }

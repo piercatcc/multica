@@ -2800,7 +2800,8 @@ export class ApiClient {
   // derivation; one fetch backs every per-agent presence read in the app.
   // Workspace is resolved server-side from the X-Workspace-Slug header.
   async getAgentTaskSnapshot(): Promise<AgentTask[]> {
-    return this.fetch(`/api/agent-task-snapshot`);
+    const endpoint = "/api/agent-task-snapshot";
+    return parseWithFallback<AgentTask[]>(await this.fetch<unknown>(endpoint), AgentTaskListSchema, [], { endpoint });
   }
 
   // Independent workspace-level projection. Unlike the task snapshot, this

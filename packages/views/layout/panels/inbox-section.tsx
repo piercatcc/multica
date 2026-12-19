@@ -1,6 +1,7 @@
 "use client";
 
-import { memo, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { RunProgressContext, useRunProgressText } from "../../common/run-progress";
+import { memo, useContext, type ReactNode, type Ref, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -156,6 +157,9 @@ export function InboxSection({
   const { t } = useT("layout");
   const { t: tInbox } = useT("inbox");
   const p = useWorkspacePaths();
+  const { runs, inspect } = useContext(RunProgressContext);
+  const progressText = useRunProgressText();
+  const alerts = runs.filter((run) => run.level !== "waiting");
   const collapsed = useSidebarTreeStore((s) => s.inboxCollapsed);
   const setCollapsed = useSidebarTreeStore((s) => s.setInboxCollapsed);
   const showCount = useSidebarTreeStore((s) => s.inboxSettings.showCount);
@@ -508,6 +512,18 @@ export function InboxSection({
       }
     >
       <InboxTabBody tab={tab} loading={tabLoading} compact={compact}>
+        {tab === "inbox" && alerts.map((run) => (
+          <button
+            key={run.episode}
+            type="button"
+            className={cn(PANEL_ROW_CLASS, "w-full text-left text-caption text-destructive hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring")}
+            onClick={() => inspect(run.task.id)}
+            title={progressText(run).summary}
+          >
+            <span className="min-w-0 flex-1 truncate">{run.task.issue_title || progressText(run).label}</span>
+            <span className="shrink-0 text-micro">{progressText(run).quiet}</span>
+          </button>
+        ))}
         <InboxContextMenuProvider view={contextView} actions={contextMenuActions}>
         {tab === "snoozed" ? (
           <SnoozedSectionList
@@ -558,7 +574,7 @@ export function InboxSection({
               {tInbox(($) => $.filters.clear)}
             </button>
           </div>
-        ) : list.load === "loaded" ? (
+        ) : list.load === "loaded" && alerts.length === 0 ? (
           <p className={cn(PANEL_ROW_CLASS, "pl-[2.375rem] text-caption text-faint-foreground")}>
             {t(($) => $.panels.work.inbox_empty)}
           </p>

@@ -22,6 +22,7 @@ import { IconButton } from "@multica/ui/components/common/icon-button";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@multica/ui/components/ui/tooltip";
 import { cn } from "@multica/ui/lib/utils";
 import { TruncatedTooltip } from "@multica/ui/components/common/truncated-tooltip";
+import { useRunProgressText, useTaskQuietRun } from "../../common/run-progress";
 import { AgentTranscriptDialog, StepBody } from "../../common/task-transcript/agent-transcript-dialog";
 import { buildTimeline } from "../../common/task-transcript/build-timeline";
 import { callDetailsHidden, HiddenDetails, HiddenDetailsNotice } from "../../common/task-transcript/tool-details-hidden";
@@ -274,7 +275,10 @@ function InlineCommentRunBody({ run, className, viewState, showIdentity = false,
     : t(($) => $.inline_run.waiting_response);
   const wsId = useWorkspaceId();
   const queuedSummary = useQueuedWaitSummary(wsId, task, name);
-  const summary = task.status === "queued" ? queuedSummary
+  const quiet = useTaskQuietRun(task);
+  const progressText = useRunProgressText();
+  const summary = quiet ? progressText(quiet).summary + " · " + activitySummary
+    : task.status === "queued" ? queuedSummary
     : task.status === "dispatched" ? t(($) => $.inline_run.starting)
     : task.status === "waiting_local_directory" ? t(($) => $.inline_run.waiting_directory)
     : activitySummary;
@@ -403,7 +407,7 @@ function InlineCommentRunBody({ run, className, viewState, showIdentity = false,
           aria-expanded={expanded} aria-controls={expanded ? regionId : undefined}
           onClick={(event) => { state.disclosure.onTrigger(event); setExpanded(!expanded); }}>
           {showProgress
-            ? <><RunActivityIndicator status={task.status} animate={animationVisibility.visible} />
+            ? <><RunActivityIndicator status={task.status} animate={!quiet && animationVisibility.visible} />
                 <RunActivitySummary summary={summary} /></>
             : <span className={cn(showIdentity && "@max-[32rem]/run:sr-only")}>{activityLabel}</span>}
           {!showProgress && stepLabel && <span className="text-faint-foreground @max-[32rem]/run:hidden">· {stepLabel}</span>}

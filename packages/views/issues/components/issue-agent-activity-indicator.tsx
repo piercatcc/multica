@@ -20,6 +20,7 @@ import { AgentAvatarStack } from "../../agents/components/agent-avatar-stack";
 import { AgentActivityHoverContent } from "../../agents/components/agent-activity-hover-content";
 import { selectIssueTasks, type IssueTaskGroups } from "../surface/activity";
 import { groupExecutionTasksByActor } from "../surface/execution-actors";
+import { useQuietRun, useRunProgressText } from "../../common/run-progress";
 import { useT } from "../../i18n";
 import { useWakeupText } from "./wakeup-presentation";
 
@@ -153,6 +154,9 @@ export const IssueAgentActivityIndicator = memo(
       };
     }, [groups, knownSquadIds]);
 
+    const quiet = useQuietRun(issueId);
+    const progressText = useRunProgressText();
+    const warning = quiet && groups.running.some((task) => task.id === quiet.task.id) ? progressText(quiet) : null;
     const wakeupCount = wakeups[0]?.active_count ?? 0;
     const hasTasks = agentIds.length > 0;
     const hoverTasks = [...groups.running, ...groups.queued];
@@ -166,7 +170,7 @@ export const IssueAgentActivityIndicator = memo(
       : paused
         ? t(($) => $.wakeups.wait.paused)
         : "";
-    const label = hasTasks
+    const label = warning ? warning.summary : hasTasks
       ? isRunning
         ? t(($) => $.agent_activity.status_running)
         : t(($) => $.agent_activity.status_queued)
@@ -182,12 +186,10 @@ export const IssueAgentActivityIndicator = memo(
           max={3}
         />
         <ShimmerText
-          active={isRunning}
-          className="text-micro text-muted-foreground"
+          active={isRunning && !warning}
+          className={cn("text-micro", warning && quiet?.level !== "waiting" ? "text-destructive" : "text-muted-foreground")}
         >
-          {isRunning
-            ? t(($) => $.agent_activity.status_running)
-            : t(($) => $.agent_activity.status_queued)}
+          {warning?.label ?? label}
         </ShimmerText>
         {wakeupTriggered && (
           <Bell

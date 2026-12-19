@@ -986,6 +986,23 @@
       "note_placeholder": "Add a comment..."
     }
   },
+  "run_progress": {
+    "waiting": "Waiting for output",
+    "stalled": "Possibly stalled",
+    "prolonged": "Extended silence",
+    "quiet": "{{minutes}} min without new output",
+    "last": "Last event at {{time}}",
+    "tool": "Tool started",
+    "result": "Tool returned",
+    "model": "Model output",
+    "started": "Run started",
+    "view": "View run",
+    "wait": "Keep waiting",
+    "issue": "Open issue",
+    "chat": "Open chat",
+    "stop": "Stop run",
+    "note": "The agent may still be working."
+  },
   "agent_activity": {
     "hover_header_one": "{{count}} active agent",
     "hover_header_other": "{{count}} active agents",

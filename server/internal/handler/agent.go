@@ -401,6 +401,8 @@ type TaskCancellationActor struct {
 }
 
 type AgentTaskResponse struct {
+	Progress *runProgress `json:"progress,omitempty"`
+
 	// Restricted marks a run on an issue in a private project the caller
 	// cannot see (MUL-8472): only identity, status, timing and usage remain.
 	Restricted bool `json:"restricted,omitempty"`
@@ -3628,6 +3630,7 @@ func (h *Handler) ListWorkspaceAgentTaskSnapshot(w http.ResponseWriter, r *http.
 		return
 	}
 	h.hydrateSnapshotIssueMetadata(r.Context(), workspaceID, resp)
+	h.hydrateRunProgress(r.Context(), workspaceID, h.privateViewerID(r), resp)
 	h.hydrateTaskAttributions(r.Context(), attributionsOf(resp))
 
 	writeJSON(w, http.StatusOK, resp)
